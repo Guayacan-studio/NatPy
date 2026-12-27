@@ -45,12 +45,12 @@ class Verifier {
 public:
     explicit Verifier(natpy::diagnostics::DiagnosticSink& sink) : sink_(sink) {}
 
-    bool run(const TypedNode& body) {
+    void run(const TypedNode& body) {
         cursors_.clear();
         collect_cursors(body);
         visit(body, nullptr, nullptr);
-        return ok_;
     }
+    bool ok() const { return ok_; }
 
 private:
     void collect_cursors(const TypedNode& n) {
@@ -127,10 +127,10 @@ private:
 
 bool verify_ownership(const natpy::ir::TypedModule& module, natpy::diagnostics::DiagnosticSink& sink) {
     Verifier verifier(sink);
-    bool ok = verifier.run(module.top_level);
-    for (const auto& [name, body] : module.functions) ok = verifier.run(body.body) && ok;
-    for (const auto& [ast, value] : module.default_values) ok = verifier.run(value.value) && ok;
-    return ok;
+    verifier.run(module.top_level);
+    for (const auto& [name, body] : module.functions) verifier.run(body.body);
+    for (const auto& [ast, value] : module.default_values) verifier.run(value.value);
+    return verifier.ok();
 }
 
 }  // namespace natpy::analysis

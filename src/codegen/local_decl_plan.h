@@ -34,7 +34,7 @@ namespace natpy::codegen {
 struct PlannedLocalDecl {
     std::string name;
     // The type of the function's own `x: T` for the local, else the one read off one of its bindings.
-    std::optional<natpy::sema::ResolvedType> type;
+    natpy::sema::ResolvedType type;
 };
 
 struct LocalDeclPlan {
@@ -44,13 +44,10 @@ struct LocalDeclPlan {
     // Bare `x: T` AnnAssign statements (no value) whose local this plan
     // declares itself -- S6b emits nothing at the annotation's own position.
     std::unordered_set<const natpy::frontend::AstNode*> subsumed_bare_annotations;
-    // Function body Blocks already planned (a nested `def`'s body is planned
-    // together with its enclosing function's).
-    std::unordered_set<const natpy::ir::TypedNode*> planned_bodies;
 };
 
 // Plans `body` (a function/method body Block) and every nested `def` body
-// inside it, adding the result to `plan`. A no-op for a body already planned.
+// inside it, adding the result to `plan`. `body` is no nested `def`'s own.
 void plan_local_declarations(const natpy::ir::TypedNode& body, LocalDeclPlan& plan);
 
 }  // namespace natpy::codegen

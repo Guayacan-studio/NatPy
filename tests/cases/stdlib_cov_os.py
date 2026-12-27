@@ -123,13 +123,14 @@ def test_rename_and_prune() -> None:
     os.makedirs(root + "/a/b")
     os.makedirs(root + "/keep")
     _write(root + "/a/b/f", "x")
-    _write("stdlib_cov_os_plain", "y")
-    os.renames("stdlib_cov_os_plain", "stdlib_cov_os_plain2")
-    os.remove("stdlib_cov_os_plain2")
+    pid: str = str(os.getpid())
+    _write("stdlib_cov_os_plain" + pid, "y")
+    os.renames("stdlib_cov_os_plain" + pid, "stdlib_cov_os_moved" + pid)
+    os.remove("stdlib_cov_os_moved" + pid)
     os.renames(root + "/a/b/f", root + "/new/g")
     assert os.path.exists(root + "/new/g") and not os.path.exists(root + "/a")
-    os.mkdir("stdlib_cov_os_alone")
-    os.removedirs("stdlib_cov_os_alone")
+    os.mkdir("stdlib_cov_os_alone" + pid)
+    os.removedirs("stdlib_cov_os_alone" + pid)
     assert _error(lambda: os.rename(root + "/no", root + "/x")) == "FileNotFoundError"
     assert _error(lambda: os.replace(root + "/no", root + "/x")) == "FileNotFoundError"
     assert _error(lambda: os.utime(root + "/no")) == "FileNotFoundError"
@@ -234,6 +235,10 @@ def test_move() -> None:
     assert shutil.move(root + "/f", root + "/shut/g") == root + "/shut/g"
     assert _read(root + "/shut/g") == "other" and not os.path.exists(root + "/f")
     _sh("chmod 755 " + root + "/shut")
+    # A rename does not make the directories above its target, the copy that replaces it does.
+    assert shutil.move(root + "/d", root + "/made/here/d") == root + "/made/here/d"
+    assert _read(root + "/made/here/d/f") == "f" and not os.path.exists(root + "/d")
+    os.rename(root + "/made/here/d", root + "/d")
     # Another device, where the system has one at hand.
     if os.path.isdir("/dev/shm"):
         away: str = "/dev/shm/" + root

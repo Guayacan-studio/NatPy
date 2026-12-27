@@ -1,0 +1,8 @@
+kind = "error"
+expect = "error"
+error-stage = "check"
+main = "main"
+source-paths = ["."]
+summary = "a module's own name reached through its package is reported where a scope of the module binds the bare name"
+exercises = ["modules.md"]
+expect-error = "the type of this expression is not known"

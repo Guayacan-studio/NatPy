@@ -119,6 +119,9 @@ against the slot of its pair. A narrowed read and an unpacking's target are
 judged against their own type. A branch's `Unwrap` is accepted only on an `or`'s operand
 before the last.
 
+A builtin container whose type leaves out its type arguments fails the check wherever it stands, but in the body of a
+lambda with no type of its own, which each call completes.
+
 Anything else is an `internal error` diagnostic that names the value's type, the
 slot and the steps: the checker let through a flow that codegen would have to
 guess about, or that the C++ compiler would reject. Types that only an

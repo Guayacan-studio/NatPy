@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "functions of another module named like the builtins `len` and `ord` are calls like any other: with effects, of any number of arguments and of any range"
+exercises = ["04-compiler-internals/ownership-ir.md §4"]

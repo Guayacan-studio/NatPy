@@ -43,6 +43,7 @@ def test_64_bits() -> None:
     low: int = -0x7FFFFFFFFFFFFFFF - 1
     assert _overflows(lambda: math.gcd(low, 1)) and _overflows(lambda: math.prod([low, -1])) and _overflows(lambda: math.prod([low, 2]))
     assert _overflows(lambda: math.floor(9.3e18)) and _overflows(lambda: math.ceil(-9.3e18))
+    assert _overflows(lambda: int.from_bytes(b"\xff" * 20, "big")) and _overflows(lambda: int.from_bytes(b"\x7f" + b"\xff" * 8, "big"))
     assert math.round(2.5) == 3.0 and math.round(2.345, 2) == 2.35 and math.round(-2.5) == -3.0 and math.round(7.4, 0) == 7.0
 
 

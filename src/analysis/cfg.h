@@ -93,25 +93,6 @@ struct BasicBlock {
 
 struct LivenessResult;
 
-// Opt-in extras a consumer other than the refcount-elision pass can ask the
-// builder for. Every option defaults off, and with all of them off the CFG is
-// bit-identical to what that pass has always seen.
-struct CfgOptions {
-    // Also emit a Def event for every `<receiver>.<attr> = ...` store, named
-    // "<receiver>.<attr>" and collected in FunctionCfg::field_def_names --
-    // deliberately NOT merged into ref_names, so SSA/liveness/escape keep
-    // seeing exactly the reference locals they always have. Used by the
-    // definite-field-initialization analysis over `__init__`
-    // (definite_init.h).
-    bool track_receiver_field_defs = false;
-    // Also emit a Read event, named "<receiver>.<attr>", for every load of
-    // `<receiver>.<attr>` (a field or property read, or the `<receiver>.<m>`
-    // of a method call, recorded after the call's arguments). A store's own
-    // target is not a read. Used with track_receiver_field_defs by the
-    // definite-field-initialization analysis.
-    bool track_receiver_field_reads = false;
-};
-
 struct FunctionCfg {
     std::string qualified_name;
     std::vector<BasicBlock> blocks;
@@ -128,18 +109,13 @@ struct FunctionCfg {
     // from), yet a parameter of the same spelling still reaches a nested closure by capture, so the
     // borrowed-parameter pass must read this set and keep that parameter Owned.
     std::vector<std::string> shared_names;
-    // "<receiver>.<attr>" for every receiver-field store the builder saw,
-    // when CfgOptions::track_receiver_field_defs was set. Kept separate from
-    // ref_names on purpose -- see CfgOptions.
-    std::vector<std::string> field_def_names;
-
     // A readable multi-line dump (blocks, edges, events) for the
     // NATPY_DUMP_REFCOUNT debug path and the e2e analysis test. When `live`
     // is given, a read that is a true last use is tagged ` LAST`.
-    std::string dump(const LivenessResult* live = nullptr) const;
+    std::string dump(const LivenessResult& live) const;
 };
 
-// Builds the CFG for `body`. `rf` (may be null) supplies the parameter list;
+// Builds the CFG for `body`. `rf` (never null) supplies the parameter list;
 // `types` maps a raw AST node to its TypedNode so the builder can tell a
 // reference-typed name from any other. `receiver_name` is the method's
 // `self`/`cls` spelling (empty for a free/static function) -- it is a
@@ -148,13 +124,10 @@ FunctionCfg build_function_cfg(const natpy::ir::TypedFunctionBody& body,
                                const natpy::sema::ResolvedFunction* rf,
                                const std::string& receiver_name,
                                const std::unordered_map<const natpy::frontend::AstNode*,
-                                                        natpy::ir::TypedNode*>& types,
-                               const CfgOptions& options = {});
+                                                        natpy::ir::TypedNode*>& types);
 
 // The lambdas, nested `def`s and bound-method reads of `body` that never outlive the call of `body` that creates
 // them, by AST node (refcount-elision.md "Escape helper"). Anything not proven is left out.
-std::unordered_set<const natpy::frontend::AstNode*> closures_within_frame(const natpy::ir::TypedFunctionBody& body,
-                                                                          const natpy::sema::ResolvedFunction* rf,
-                                                                          const std::string& receiver_name);
+std::unordered_set<const natpy::frontend::AstNode*> closures_within_frame(const natpy::ir::TypedFunctionBody& body);
 
 }  // namespace natpy::analysis

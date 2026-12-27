@@ -755,7 +755,8 @@ There are special cases that are optimized on lowering:
    `Perm(3)` finds the member with that value; there is no `Perm.R | Perm.W` member synthesized
    for a combination not declared, which is what `IntFlag` would add. Anything else on the
    right-hand side -- a call, an object, a tuple (`MERCURY = (3.303e23, 2.4397e6)`), a string in an
-   `IntEnum` -- is rejected with a diagnostic that says so. To attach an object or several
+   `IntEnum` -- is rejected with a diagnostic that says so, and so is an enum that declares `__init__`: its members are
+   constants, which nothing constructs. To attach an object or several
    fields to a member, keep them in a `dict` keyed by the member, or in a method that returns
    them for `self`:
 

@@ -214,6 +214,7 @@ class ExceptionEntry:
     reason: str
     argument: str
     lines: list[str]
+    places: set[int] = field(default_factory=set)  # the numbers of its lines, once exception_marks has found them
 
 
 def _normal(text: str) -> str:
@@ -252,20 +253,19 @@ def exception_marks(entries: list[ExceptionEntry], sources: dict[str, str]) -> t
         if len(places) != 1:
             problems.append(f"{entry.file}: `{entry.lines[0]}`: these lines are in the file {len(places)} times, not once")
             continue
-        for n, _ in rows[places[0]:places[0] + size]:
+        entry.places = {n for n, _ in rows[places[0]:places[0] + size]}
+        for n in entry.places:
             marks.setdefault(entry.file, {})[n] = "~" if entry.reason == "race" else "!"
     return marks, problems
 
 
-def stale_exceptions(entries: list[ExceptionEntry], marks: dict[str, dict[int, str]], measured: Files,
-                     present: Sequence[int]) -> list[str]:
-    """The entries whose code some test covers after all."""
+def stale_exceptions(entries: list[ExceptionEntry], measured: Files, present: Sequence[int]) -> list[str]:
+    """The entries whose code some test covers after all: every line, and every condition on them both ways."""
     problems = []
     for entry in entries:
-        rows = set(entry.lines)
         verdicts = {item.verdict(metric, present)[0]
                     for metric in METRICS for item in measured.get(entry.file, {}).get(metric, [])
-                    if marks.get(entry.file, {}).get(item.line) == "!" and _normal(item.text) in rows}
+                    if item.line in entry.places}
         if entry.reason != "race" and "covered" in verdicts and not verdicts & {"excused", "uncovered"}:
             problems.append(f"{entry.file}: `{entry.lines[0]}`: a test covers this, so remove the entry")
     return problems
@@ -596,7 +596,7 @@ def _read(project: Project, paths: list[Path]) -> Judged:
     marks, problems = exception_marks(entries, sources)
     measured = join(measurements, order, sources, marks)
     present = [i for i, p in enumerate(order) if p in measurements]
-    problems += stale_exceptions(entries, marks, measured, present)
+    problems += stale_exceptions(entries, measured, present)
     return Judged(baseline, order, present, measured, problems)
 
 
@@ -739,8 +739,24 @@ def self_test() -> None:
                 [10, 10, 0, True, True, False], [10, 22, 0, False, False, False]]
     branches = [[2, 9, 2, 10, 2, 0, 0, 0, 4], [2, 9, 2, 15, 1, 1, 0, 0, 4], [2, 14, 2, 15, 1, 1, 0, 0, 4],
                 [5, 9, 5, 11, 0, 2, 0, 0, 4]]
-    counts = coverage_measure.line_counts(segments)
+    counts = coverage_measure.line_counts(segments, source.splitlines())
     expect(counts == {1: 2, 2: 2, 3: 1, 4: 1, 5: 2, 6: 0, 7: 0, 8: 2, 10: 0}, "line counts")
+    # A line one instantiation discards, inside code that runs: what another ran of it, the arm no other ran, no other.
+    skipped = [[1, 1, 9, True, True, False], [2, 5, 0, False, True, False], [2, 30, 4, True, True, False],
+               [2, 39, 9, True, False, False], [3, 5, 0, False, True, False], [3, 30, 0, True, True, False],
+               [3, 39, 9, True, False, False], [4, 5, 0, False, True, False], [4, 39, 9, True, False, False],
+               [5, 2, 0, False, False, False]]
+    counts_skipped = coverage_measure.line_counts(skipped, [])
+    expect(counts_skipped == {1: 9, 2: 4, 3: 0, 5: 9}, f"lines that start skipped {counts_skipped}")
+    # The arm of line 1 never ran, and an instantiation without that arm ran line 2. No instantiation ran line 4.
+    after_gap = [[1, 40, 0, True, True, False], [1, 49, 0, True, False, True], [2, 5, 2, True, False, False],
+                 [3, 40, 0, True, True, False], [3, 49, 0, True, False, True], [4, 5, 0, True, False, False],
+                 [5, 3, 0, True, True, False], [5, 9, 0, True, False, True], [6, 6, 7, True, False, False],
+                 [7, 2, 0, False, False, False]]
+    # Line 6 is the `}` of the arm of line 5, which never ran: the code after it did.
+    after_gap_source = ["", "    two();", "", "    four();", "  five();", "    }", "}"]
+    counts_after_gap = coverage_measure.line_counts(after_gap, after_gap_source)
+    expect([counts_after_gap.get(n) for n in (1, 2, 4, 6)] == [0, 2, 0, 0], f"lines after a gap {counts_after_gap}")
     spans: coverage_measure.Spans = {}
     coverage_measure.add_conditions(spans, branches)
     lines, conditions = coverage_measure.cpp_states(source, counts, spans)
@@ -766,6 +782,8 @@ def self_test() -> None:
     generated = "\n".join(["void f() {", '#line 2 "m.py"', "    int a = 1;", "    for (;;) {", "        auto x = next();",
                            "#line 4", "        if (x > a) {", "            use(x);", "        }", '#line 9 "m.cpp"', "}"])
     origin = [o and o[1] for o in coverage_source.python_lines(generated)]
+    windows = coverage_source.python_lines('#line 7 "os\\\\path.py"\n    f();')
+    assert windows[1] == ("os/path.py", 7), windows
     expect(origin == [None, None, 2, 3, 3, None, 4, 5, 6, None, None], f"python lines {origin}")
     python = "def f():\n    a = 1\n    for x in y:\n        if x > a:\n            use(x)\n"
     states, found = coverage_measure.python_states(
@@ -876,6 +894,10 @@ def self_test() -> None:
             "src/a.cpp: invariant: never\n    if (!a) {\n        two();\n    }\n", encoding="utf-8")
         expect(quietly(check, project, [mac], out) == 0 and quietly(check, project, [mac, win], out) == 1,
                "an exception for code that a test covers is refused")
+        # The line itself runs wherever its check does, so what such an entry is for is the side nothing sees.
+        (project.directory / EXCEPTIONS_FILE).write_text("src/a.cpp: system: never\n    if (!a) {\n", encoding="utf-8")
+        expect(quietly(check, project, [mac], out) == 0 and quietly(check, project, [mac, win], out) == 1,
+               "an exception for the missing side of a condition stands until a test sees it")
         (project.directory / EXCEPTIONS_FILE).unlink()
         (project.directory / BADGE_FILE).write_text("x", encoding="utf-8")
         expect(quietly(check, project, [mac, win], out) == 1, "a badge of another baseline")

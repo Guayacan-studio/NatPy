@@ -25,7 +25,8 @@ private:
 template <>
 class ReturnSlot<void> {
 public:
-    void emplace() {}
+    template <typename... None>
+    void emplace(None&&...) {}
     void take() {}
 };
 

@@ -36,8 +36,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 PROJECT = {
     "sfmod.py": '''from __future__ import annotations
+import os
 from dataclasses import dataclass
-from typing import final
+from typing import Callable, final
 from natpy import value_type
 import sfother
 from sfother import Slot, refill
@@ -76,6 +77,28 @@ class Sprite:
 class Open:
     def poke(self) -> int:
         return 1
+
+    def poke_twice(self) -> int:
+        return self.poke() + self.poke()
+
+
+def shown[T](value: T) -> str:
+    return str(value)
+
+
+def process() -> int:
+    return os.getpid()
+
+
+@final
+class Button:
+    on_click: Callable[[], None]
+
+    def __init__(self, on_click: Callable[[], None]) -> None:
+        self.on_click = on_click
+
+    def click(self) -> None:
+        self.on_click()
 
 
 _current: Sprite = Sprite("current")
@@ -403,6 +426,15 @@ def main() -> int:
     want(s.startswith(" top"), f"a call through an overridable method is top: {s}")
     s = summary("sfmod::Scene.hot")
     want("top" not in s and "hero" not in s and "items" not in s, f"Scene.hot stores no Scene field: {s}")
+    s = summary("sfmod::shown")
+    want(s.startswith(" callbacks fields="), f"a generic body may run its type arguments' dunders, nothing else: {s}")
+    s = summary("sfmod::Open.poke_twice")
+    want(s.startswith(" receiver-callbacks fields="), f"a call through an open `self` runs the caller's class: {s}")
+    s = summary("sfmod::process")
+    want(s.startswith(" synchronizes fields="), f"the glue of `os` may order this thread with another: {s}")
+    # The dump names each read that is held; a Callable called out of a field is held by the call.
+    click = PROJECT["sfmod.py"].splitlines().index("        self.on_click()") + 1
+    want(f"[store-effects] pin {click}:" in p.stderr, f"the call at line {click} must hold its Callable")
 
     # ---- -fno-store-effect-pins ----------------------------------------------------------------------------------
     flag = "-fno-store-effect-pins"

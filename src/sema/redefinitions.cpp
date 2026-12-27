@@ -12,6 +12,7 @@ bool is_tracked_dunder(const std::string& name) {
         "__rpow__",      "__rmatmul__",  "__rand__",     "__ror__",     "__rxor__",    "__rlshift__",  "__rrshift__",
         "__rdivmod__",   "__iadd__",     "__isub__",     "__imul__",    "__itruediv__", "__ifloordiv__", "__imod__",
         "__ipow__",      "__imatmul__",  "__iand__",     "__ior__",     "__ixor__",    "__ilshift__",  "__irshift__",
+        "__call__",
     };
     return names.count(name) != 0;
 }

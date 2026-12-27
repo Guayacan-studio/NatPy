@@ -68,8 +68,6 @@ std::string to_string(const Version& version);
 /// components are insignificant; dev < pre < final < post; a local segment sorts after the public version).
 int compare_versions(const Version& a, const Version& b);
 
-inline bool operator<(const Version& a, const Version& b) { return compare_versions(a, b) < 0; }
-
 /// Maps the output of `git describe --tags [--dirty]` (or the `NATPY_VERSION` natpy is stamped with) to a PEP 440
 /// version string. Rules, in order:
 ///   - a trailing `-dirty` is stripped and adds the local segment `dirty`;

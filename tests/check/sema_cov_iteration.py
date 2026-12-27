@@ -175,10 +175,10 @@ def loops_into_narrower_slots[T](a: Iterable[C], b: T, c: C, n: None, u: T | Non
         pass
     for u in [b]:  # ERR the loop stores 'int' into 'u', which already holds 'T | None' -- use another name
         pass
-    for z in ([] for _ in [1]):  # ERR cannot infer element type of empty list literal '[]' -- add an explicit annotation, e.g. 'x: list[int] = []'
+    for z in ([] for _ in [1]):
         pass
     y: list[int] = []
-    for y in ([] for _ in [1]):  # ERR the loop stores 'list' into 'y', which already holds 'list[int]' -- use another name
+    for y in ([] for _ in [1]):  # ERR the loop stores 'list[object]' into 'y', which already holds 'list[int]' -- use another name
         pass
     for c.x, w in missing:  # ERR name 'missing' is not defined  # ERR cannot unpack a value whose type is not known
         pass

@@ -334,7 +334,8 @@ compile-time error:
   (the closure attempting to mutate the *outer* scope's variable through its
   copy).
 - The enclosing scope reassigns or otherwise mutates a captured name at any
-  point *after* a closure that captured it was created (the outer scope
+  point *after* a closure that captured it was created, in a nested block
+  (`if c: a = 3`) too (the outer scope
   mutating a name the closure already snapshotted, where Python would make
   that mutation visible through the closure and NatPy's copy cannot).
 
@@ -410,13 +411,18 @@ C++ parameters are `auto`, and its body is typed with the argument types the cal
 (`called_lambda_params_`, `checker.cpp`), so that the list it builds is a `list[str]`. A parameter that gets several types
 (`twice(2)`, `twice("a")`) stays untyped.
 
+A lambda called where it stands (`(lambda s, t: s - t)(5, t=1)`), or returned by the call of another
+(`(lambda s: lambda t: s + t)(1)(2)`), takes its parameters' types from that call's arguments in the same way, and binds
+keywords by parameter name, as does a call of a lambda bound to a name without an annotation. Only one called where it
+stands may have defaults, and those are literals: anything longer-lived needs a nested `def`.
+
 ### 2a. Nested function definitions (`def` inside `def`)
 
 A `def` nested inside another `def` (as opposed to a `lambda`) lowers the same
 way: a local, `[=]`-capturing closure bound to a `NatPy::rt::Function`-typed
 variable (the `Callable` representation, `natpy_rt/function.h`), declared at the point of the nested `def` in program order so a call
 later in the enclosing body resolves to it like any other local `Callable`.
-Unlike a `lambda`, a nested `def`'s parameters and return are explicitly
+Unlike a `lambda`, a nested `def`'s parameters (each needs an annotation) and return are explicitly
 annotated in source, so its C++ signature is rendered directly from those
 annotations rather than inferred from an assignment/return target.
 
@@ -841,8 +847,12 @@ for (const rt::Ref<Order>& o : *orders) {
   Over a list display (`any([...])`) CPython evaluates them all first, and so does NatPy.
 - `sum` of `float`s adds them in order, without CPython's compensation ([operators-dunders.md §5](operators-dunders.md)).
 - `min` and `max` keep the first of equal elements and raise CPython's `ValueError` when there is none. With a `key`, a
-  `default` or `start` that is not a constant, or a list display of elements with a user `__lt__`, the call runs over
-  the list as before.
+  `default` or `start` of another type than the items, or a list display of elements with a user `__lt__`, the call runs
+  over the list.
+- The other arguments of `sum`, `min`, `max` and `next` (a start, a key, a default) are evaluated where CPython evaluates
+  them: after the outermost iterable of the generator expression and its `__iter__`, before the first item
+  (`hold_before_items`). What the iterable only reads (`self.items`, `range(self.n)`) is held in a local where one of
+  those arguments has effects, so the loop runs over what was there before them. A list display is evaluated whole first.
 - `sep.join(...)` appends to one buffer; an f-string element is added piece by piece, never built as a `str`.
 
 The callee must be the builtin itself, not a name that shadows it.

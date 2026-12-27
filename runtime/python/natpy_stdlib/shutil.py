@@ -27,7 +27,7 @@ from __future__ import annotations
 import io
 import os
 from builtins import _PathLike as PathLike
-from os.path import abspath, basename, dirname, exists, isdir, isfile, islink, join
+from os.path import abspath, basename, dirname, exists, isdir, isfile, islink, join, samestat
 from typing import Final
 
 
@@ -64,7 +64,7 @@ def _same_file(a: str, b: str) -> bool:
     first: os.stat_result = os.stat(a)
     second: os.stat_result = os.stat(b)
     if first.st_ino != 0:
-        return first.st_ino == second.st_ino and first.st_dev == second.st_dev
+        return samestat(first, second)
     return abspath(a) == abspath(b)
 
 

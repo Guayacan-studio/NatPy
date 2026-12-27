@@ -3,7 +3,7 @@
 #   isinstance(), which takes no parameterized generic
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import cast
 
 
@@ -26,6 +26,11 @@ def ident[T](x: T) -> T:
     return x
 
 
+def squares(n: int) -> Iterator[int]:
+    for i in range(n):
+        yield i * i
+
+
 def through[T](x: T) -> T:
     return cast(Callable[[T], T], ident)(x)
 
@@ -34,6 +39,7 @@ def test_cast_of_values_a_slot_takes() -> None:
     assert repr(cast(tuple[int, ...], (1, 2))) == "(1, 2)" and through(3) == 3 and through("a") == "a"
     some = len(repr(through(1))) == 1
     assert list(cast(Iterator[int], ((i * i for i in range(3)) if some else iter((4, 5))))) == [0, 1, 4]
+    assert list(cast(Iterable[int], squares(3))) == [0, 1, 4]
 
 
 def __main__() -> int:

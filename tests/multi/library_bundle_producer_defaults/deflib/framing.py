@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+
 
 def header(magic: bytes = b"NP\x00", width: int = 2, pad: bytes = b".") -> bytes:
     return magic * width + pad
@@ -30,3 +32,27 @@ type Pair[T] = tuple[T, T]
 
 def swap(p: Pair[int]) -> Pair[int]:
     return (p[1], p[0])
+
+
+class Holder:
+    frame: Frame
+
+    def __init__(self) -> None:
+        self.frame = Frame(b"old")
+
+
+holder: Holder = Holder()
+
+
+def replace_frame() -> list[int]:
+    holder.frame = Frame(b"new")
+    return [len(holder.frame.tag)]
+
+
+@dataclass
+class Record:
+    sizes: list[int] = field(default_factory=replace_frame)
+
+
+def tag_with(frame: Frame, record: Record) -> str:
+    return f"{frame.tag!r} {record.sizes}"

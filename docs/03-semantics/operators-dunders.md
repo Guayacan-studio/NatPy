@@ -492,26 +492,20 @@ bool has_b = NatPy::rt::natpy_seq_contains(names, natpy_make_ref<builtins::str>(
 
 ## 6. Subscripting (`__getitem__` / `__setitem__`)
 
-`__getitem__` maps to `operator[]` returning by value or `const` reference;
-`__setitem__` maps to an overloaded `operator[]` returning a mutable reference,
-or to a dedicated internal setter method.
+`__getitem__` maps to `operator[]` of a value type; `__setitem__` and `__delitem__`, which have no C++ operator that takes
+their arguments, are members of those names on either kind of class, as `__getitem__` is on a reference type.
 
 ### Value types
 
 ```cpp
-// Example: a fixed-size lookup cache structure.
-struct CustomBuffer {
-    double data[4] = {0.0, 0.0, 0.0, 0.0};
+// @value_type class Grid: a view of a list, which its methods write to.
+struct Grid {
+    Ref<list<int64_t>> cells;
 
-    // __getitem__ → constant lookups.
-    double operator[](int64_t index) const {
-        return data[index];
-    }
-
-    // __setitem__ → in-place modification hook.
-    double& operator[](int64_t index) {
-        return data[index];
-    }
+    int64_t operator[](int64_t i) const;               // g[i]
+    void __setitem__(int64_t i, int64_t v) const;      // g[i] = v   ->  g.__setitem__(i, v)
+    void __delitem__(int64_t i) const;                 // del g[i]   ->  g.__delitem__(i)
+    bool __contains__(int64_t v) const;                // v in g     ->  g.__contains__(v)
 };
 ```
 
@@ -713,8 +707,10 @@ class's `NatpyDynOps`, [runtime-type-info.md §3a](../01-type-system/runtime-typ
 — the runtime type's own `__eq__`
 (a compiled class's, a `str`'s content, a boxed value's value: `1 == 1.0`
 across `int`/`float`/`bool` as in CPython), else identity — and
-`<`/`<=`/`>`/`>=` order two numbers or two strings held as `object` and raise CPython's `TypeError` for anything else
-(`natpy_dynamic_order`). The runtime hook casts `other` to the class `__eq__` declares as its parameter (a base such as
+`<`/`<=`/`>`/`>=` order two numbers or two strings held as `object`, or ask the ordering dunder of the left object's
+class, declared or synthesized by `@dataclass(order=True)`, and then the reflected one of the right's (a generic class's is
+not reached, nor is a `list`'s or a `tuple`'s order; two boxes of one `@value_type` compare by its own), and raise CPython's `TypeError` for
+anything else (`natpy_dynamic_order`). The runtime hook casts `other` to the class `__eq__` declares as its parameter (a base such as
 `bytes`/`bytearray`'s shared `_ByteSeq`, so sibling classes compare through it), and to the
 class itself otherwise. `hash()` of an `object`-typed value dispatches the same way
 (`natpy_dynamic_hash`), so equal boxed values hash equal. `str` and value types are
@@ -729,7 +725,7 @@ declared, `a >= b` is `b.__le__(a)`, and the other way round. Nothing else is de
 it at compile time; a `@value_type` struct gets the missing member (`bool operator>(const
 M& other) const { return other < *this; }`), and, for a comparison declared on `other:
 object`, one that takes the class itself and boxes it, which is what containers compare
-with. Ordering a `@value_type` that has neither dunder is a compile error. `!=` is the one derived case, mirroring
+with (and for `other: C | None` one that takes the class). Ordering a `@value_type` that has neither dunder is a compile error. `!=` is the one derived case, mirroring
 CPython's own default `object.__ne__` (`not __eq__`) — a class with no
 `__ne__` override still gets `!=` from `__eq__`'s negation, and one that declares `__ne__` is asked for it, also
 through `object`.
@@ -739,7 +735,11 @@ derives from the left one's. A comparison does the same, on the operands' dynami
 class declares that dunder ([classes-inheritance.md §5e](../01-type-system/classes-inheritance.md)): `P() == S()` runs
 `S.__eq__`. A dunder that only such a subclass declares is reached too. Where the subclass merely inherits the dunder the
 left operand's runs first, which only a class whose `__lt__` and `__gt__` (or `a == b` and `b == a`) disagree can show.
-Two operands typed `object`, and the elements a container compares by `==`, are asked left first.
+Two operands typed `object`, and the elements a container compares by `==`, are asked left first, and the right one where
+the left one's class has no answer (`natpy_objects_eq`): its `__eq__` is `object`'s own, or takes a class that the right
+one is not an instance of. An answer of `False` is final. None is asked of a class whose `__eq__` takes it, so `None in xs`
+may find an element that says it equals None. So `3 == e` through two `object`s runs `E.__eq__`. Two lists held as `object`, or as sequences of different
+items, are equal when their items are, whatever their element types.
 
 **A comparison dunder that returns no `bool`** (`def __lt__(self, v: object) -> Expr`, the shape of a query builder)
 gives the comparison its declared type, `==` and `!=` included: `(col >= 18) & (col < 65)` is an `Expr`. It is called by
@@ -754,13 +754,22 @@ other: int)`, `other: Vec` for a `@value_type`) is ordered through that dunder, 
 by name: `a < 3` is `a->operator<(3)`. With the class on the right, CPython's reflected
 order applies -- a built-in left operand returns `NotImplemented` -- so `3 < a` is
 `a.__gt__(3)` (`<=` reflects to `__ge__`, and so on), with `3` still evaluated first.
+Against an operand typed `object`, a dunder declared on `other: object` is called the same way; without one the runtime
+decides (`natpy_dynamic_order`).
 A declared dunder that accepts neither operand is a compile error naming the pair
 (checker.cpp's `resolve_compare_dunder`); an aggregate operand is bound as an
 ordinary call's argument is (value-vs-reference.md §4a).
 
+**A None operand of an arithmetic or bitwise operator.** `a + None` calls a `__add__` whose parameter admits None
+(`other: A | None`), and `None + a` such a `__radd__`, also where a forward `__add__` leaves
+the reflected operator out for two values of the class; any other is a compile error.
+Any expression whose type is None is such an operand -- a variable, what a `-> None` call returns -- and is still evaluated.
+
 **Against None.** `x == None` calls the class's `__eq__` when its parameter admits None
 (`other: object | None`), and is what `x is None` answers otherwise: an `__eq__(self, other:
-object)` has no way to receive None, where CPython would pass it. `!=` negates either.
+object)` has no way to receive None, where CPython would pass it. `!=` asks a `__ne__` that admits None first, and negates
+the answer of `==` without one. An operand that turns out to be None (`a == b` with `b: C | None`, an element of a
+container, an `object`) is answered alike at run time (`natpy_equals_none`); two Nones are equal.
 
 **Compile-time "incompatible types" error.** The two operands must share a
 common ancestor along the single-inheritance chain (either direction is
@@ -822,9 +831,10 @@ C++ classes, so they compare by value, element by element, with Python's `==`
 can be ordered (numbers, or classes sharing an ancestor that defines
 `__lt__`); any other ordering, and any between two dicts of different types,
 is a compile-time error. Two containers of different kinds are never equal
-(`[1.0] == {1: 2}` is `False`). An `int` container next to an interface over
-`float` (`list[int] == Sequence[float]`) is a compile-time error: the one has no
-view as the other, and what the interface holds may well be equal to it.
+(`[1.0] == {1: 2}` is `False`). A container next to an interface over other
+items (`list[int] == Sequence[float]`, `list[Cat] == Sequence[Animal]`,
+`d.values() == some_set`) is a compile-time error: the one has no view as the
+other, and what the interface holds may well be equal to it.
 
 `is` between a bool or an enum member and a value of another type is a
 compile-time error, as it is between numbers; next to an `object` or a
@@ -863,10 +873,11 @@ identity-based callable equality:
   identity is also the same in every shared-library image.
 - **A bound method of a `@value_type`** holds a copy of its receiver, which has no identity, so
   neither has the callable: comparing or hashing two raises `ValueError`, like closures below.
-- **A `@staticmethod` or `@classmethod`** read through an instance is the plain function.
+- **A `@staticmethod` or `@classmethod`** read through its class or an instance is the plain function.
 - **A lambda or other closure** has no identity; comparing two of those raises `ValueError` at
   runtime rather than silently answering `False` for what may actually be the same callable. When
-  only one side has an identity the answer is known (`False`).
+  only one side has an identity the answer is known (`False`), and so it is for one variable read twice
+  (`f == f`, `f is f`: `True`).
 
 A variance conversion between two `Callable` types (generic-variance.md) keeps the source's
 identity, so the converted value still compares equal to the original.

@@ -196,9 +196,8 @@ cannot, and the rules mirror codegen's lowering.
   `else` and `finally` count unprotected.
 
 S5.7 also stamps `TypedAnnotations::may_throw` on every node it classifies;
-S5.5's CFG adds an exception edge only where that bit (or, without it, its
-own coarse rule) says a node may throw, so a call that cannot throw no longer
-blocks a move.
+S5.5's CFG adds an exception edge only for a statement whose bit says it may
+throw (or that has none), so a call that cannot throw blocks no move.
 
 ## 7. Fixpoint
 

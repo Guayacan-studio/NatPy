@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a default that a call of another module leaves out, or skips, where the overloads give its parameter different types: (), a computed value, an enum member, a class variable, a function; one evaluated once, though the implementation takes an object; in a generic class; of a Protocol's method"
+exercises = ["03-semantics/functions-and-calls.md §2, §6, §11"]

@@ -174,8 +174,8 @@ public:
     template <typename It, typename = typename std::iterator_traits<It>::iterator_category>
     iterator insert(const_iterator pos, It first, It last) {
         const size_t i = index_of(pos);
-        if constexpr (std::is_base_of_v<std::forward_iterator_tag,
-                                        typename std::iterator_traits<It>::iterator_category>) {
+        using Category = typename std::iterator_traits<It>::iterator_category;
+        if constexpr (std::is_base_of_v<std::forward_iterator_tag, Category>) {
             // Copied out first: the range may be this storage's own, which the gap moves.
             RefListStorage copy;
             copy.reserve(static_cast<size_t>(std::distance(first, last)));
@@ -228,20 +228,10 @@ public:
         *this = std::move(fresh);
     }
 
-    // Growing needs a default handle: a NullableRef's None. A list of Refs only ever shrinks this way (std::vector's
-    // resize would not compile for it at all).
-    void resize(size_t n) {
-        if (n <= size()) {
-            v_.close_gap(n, size() - n);
-            return;
-        }
-        if constexpr (std::is_default_constructible_v<R>) {
-            const size_t added = n - size();
-            R* gap = static_cast<R*>(v_.open_gap(size(), added));
-            for (size_t k = 0; k < added; ++k) ::new (gap + k) R();
-        } else {
-            std::terminate();
-        }
+    void resize(size_t n)
+        requires std::is_default_constructible_v<R>  // a NullableRef's None
+    {
+        resize(n, R());
     }
     void resize(size_t n, const R& value) {
         if (n <= size()) {

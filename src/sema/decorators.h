@@ -55,6 +55,8 @@ struct DecoratorSchema {
     // The metadata attributes (`__name__`, `__qualname__`, `__module__`,
     // `__doc__`) read off the callable parameter inside the wrapper body.
     std::set<std::string> read_metadata;
+    // The wrapper has a `return` without a value, which no function that returns one may be wrapped in.
+    bool bare_return = false;
     natpy::diagnostics::SourceSpan span;
 };
 

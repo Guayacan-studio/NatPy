@@ -36,6 +36,13 @@ void test_blanking() {
     NATPY_CHECK_EQ(blank_comments_and_literals("R\"({"), std::string("R\" {"));
 }
 
+void test_directives_are_not_code() {
+    using natpy::codegen::blank_all_but_code;
+    NATPY_CHECK_EQ(blank_all_but_code("a {\n  #if X {\nb } // }\n\n#define Y \\\n  { \\\n  {\nc"),
+                   std::string("a {\n         \nb }     \n\n           \n     \n   \nc"));
+    NATPY_CHECK_EQ(blank_all_but_code("#line 3 \"x.py\""), std::string("              "));
+}
+
 void test_outermost_lambdas_lose_the_default() {
     NATPY_CHECK_EQ(strip_capture_default("[&] { return 1; }()"), std::string("[] { return 1; }()"));
     NATPY_CHECK_EQ(strip_capture_default("[=](auto n) { return n; }"), std::string("[](auto n) { return n; }"));
@@ -127,7 +134,12 @@ void test_redundant_parens() {
     dropped("while (!(ok(x)) || (a && b))", "while (!ok(x) || (a && b))");
     dropped("int64_t n = ((a + b));", "int64_t n = a + b;");
     dropped("this->s = (t + \"x, y\"_s);", "this->s = t + \"x, y\"_s;");
+    dropped("x = (f<p->q>(z) && y);", "x = f<p->q>(z) && y;");
+    dropped("x = (f()<g);", "x = f()<g;");
+    dropped("x = (operator);", "x = operator;");
+    dropped("x;\nreturn (a);", "x;\nreturn a;");
     for (const char* kept : {
+             "f((a; b))", "x = (a ==);", "x = (a<b);", "f((<a, b))",
              "f((a, b))", "(void)(x);", "((void)(f(x)), 3)", "x = (a + b) * c;", "if (!(a == b))", "T v((U(y)));",
              "auto s = \"( (a) )\"; // (a) (b)", "return (a = b);", "x = (a & b) == c;", "a && (b || c)", "a || (b && c)",
              "#define M(x) f((x))", "(*p).x", "f((a > b) ? c : d) * (e)", "T (*)(int)", "return ([&] { return 1; }());",
@@ -171,6 +183,9 @@ void test_this_as_a_local() {
                    std::string("o[0] + o.x + f(&o) + g(o) + h<T>(o) + g(o) + &o"));
     NATPY_CHECK_EQ(with_this("(*this_) + athis + this1 + (*this + 1) + [] {}(*this)", "o"),
                    std::string("(*this_) + athis + this1 + (o + 1) + [] {}(o)"));
+    NATPY_CHECK_EQ(with_this("this->a", "o"), std::string("o.a"));
+    NATPY_CHECK_EQ(with_this("*this", "o"), std::string("o"));
+    NATPY_CHECK_EQ(with_this("a**this", "o"), std::string("a*o"));
 }
 
 void test_module_names() {
@@ -194,6 +209,7 @@ int main() {
     test_redundant_parens();
     test_line_directives();
     test_blanking();
+    test_directives_are_not_code();
     test_outermost_lambdas_lose_the_default();
     test_nested_lambdas_keep_the_default();
     test_brackets_that_open_no_lambda();

@@ -53,6 +53,8 @@ std::pair<std::string, std::string> class_public_name(const std::string& module,
 // none of which are in either set), so it is safe to route every emission
 // site through it unconditionally.
 std::string cpp_safe_identifier(const std::string& name);
+// Whether C++ itself, or a macro, takes `name`: no class or type parameter can have it (validate.cpp).
+bool is_reserved_in_cpp(const std::string& name);
 
 // "a.b.c" -> "a/b/c" (module_map.h's own convention, mirrored here so
 // codegen doesn't need to depend on discovery/module_map.h).
@@ -121,16 +123,8 @@ struct HeaderDepsPlan;     // header_deps.h
 std::string qualified_class_name(const natpy::sema::TypeId& id, const std::string& current_module,
                                  const AnnotationContext* ctx);
 
-// Resolves a bare class name (e.g. "list") through `ctx`'s own-module
-// symbol table (exactly like resolve_class_name, file-local to
-// type_mapping.cpp, which this wraps) and returns its fully-qualified C++
-// spelling with no generic-argument suffix (e.g. "list" if `ctx`'s own
-// module owns it, "NatPy::builtins::list" otherwise). Used by emit_source.cpp
-// call sites that need to construct a real, resolved stdlib class by name
-// (e.g. `list[T]`'s literal/comprehension/constructor-call codegen) without
-// hardcoding a raw runtime-library template name. Returns `name` itself,
-// unqualified, if it cannot be resolved (best-effort fallback, mirrors this
-// file's other "unknown name" fallbacks).
+// The C++ name of the builtins class `name` in `ctx`'s module, which may have a class of that name of its own, without
+// type arguments: `list` where a local alias or builtins itself says so, else `NatPy::builtins::list`.
 std::string qualified_generic_class_name(const std::string& name, const AnnotationContext& ctx);
 
 // Maps a resolved type to its C++ *storage* spelling -- fields, locals,
@@ -454,9 +448,8 @@ struct HomogeneousTupleShape {
 std::optional<HomogeneousTupleShape> constexpr_homogeneous_tuple_shape(const natpy::sema::ResolvedType& type);
 
 // How this module spells `name` as `module` reads it, following its imports: the text of a `Final` constant
-// (ResolvedInterface::constexpr_final_var_text), or the qualified name of a variable. nullopt when it is neither.
-std::optional<std::string> render_foreign_name(const std::string& name, const std::string& module,
-                                               const AnnotationContext& ctx);
+// (ResolvedInterface::constexpr_final_var_text), or the qualified name of any other variable.
+std::string render_foreign_name(const std::string& name, const std::string& module, const AnnotationContext& ctx);
 
 // --- Keyword-only parameter struct/bitfield lowering ---------------------
 // docs/03-semantics/functions-and-calls.md's keyword-only-parameter section:

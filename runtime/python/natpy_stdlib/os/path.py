@@ -62,8 +62,7 @@ def isabs(s: PathLike) -> bool:
     UNC path (`//host/share`); `/x` alone is not absolute."""
     p: str = _p(s)
     if _WINDOWS:
-        head: str = p[:3]
-        return head[:2] == "//" or (len(head) == 3 and head[1:2] == ":" and head[2:3] == "/" and _is_drive_letter(head[0:1]))
+        return p[:2] == "//" or p[1:3] == ":/"
     return p.startswith(sep)
 
 
@@ -229,32 +228,22 @@ def _p(path: PathLike) -> str:
     return text
 
 
-def _is_drive_letter(c: str) -> bool:
-    return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z")
-
-
 def _nt_splitroot(s: str) -> tuple[str, str, str]:
     """ntpath.splitroot for a path whose separators are all `/`: `C:`, `//host/share` or nothing as the
     drive, `/` or nothing as the root."""
-    if len(s) >= 2 and s[1:2] == ":" and _is_drive_letter(s[0:1]):
-        rest: str = s[2:]
-        if rest[:1] == "/":
-            return (s[:2], "/", rest[1:])
-        return (s[:2], "", rest)
-    if s[:2] == "//" and s[2:3] != "/":
-        host_end: int = s.find("/", 2)
-        if host_end > 2:
-            share_end: int = s.find("/", host_end + 1)
-            if share_end < 0:
-                share_end = len(s)
-            if share_end > host_end + 1:
-                unc_rest: str = s[share_end:]
-                if unc_rest[:1] == "/":
-                    return (s[:share_end], "/", unc_rest[1:])
-                return (s[:share_end], "", unc_rest)
+    if s[:2] == "//":
+        host_end: int = s.find("/", 8 if s[:8].upper() == "//?/UNC/" else 2)
+        share_end: int = s.find("/", host_end + 1) if host_end >= 0 else -1
+        if share_end < 0:
+            return (s, "", "")
+        return (s[:share_end], "/", s[share_end + 1:])
     if s[:1] == "/":
         return ("", "/", s[1:])
-    return ("", "", s)
+    if s[1:2] != ":":
+        return ("", "", s)
+    if s[2:3] == "/":
+        return (s[:2], "/", s[3:])
+    return (s[:2], "", s[2:])
 
 
 def _nt_join(first: str, rest: list[str]) -> str:
@@ -266,7 +255,7 @@ def _nt_join(first: str, rest: list[str]) -> str:
     for b in rest:
         p: tuple[str, str, str] = _nt_splitroot(b)
         if p[1] != "":
-            if p[0] != "" or result_drive == "":
+            if p[0] != "":
                 result_drive = p[0]
             result_root = p[1]
             result_path = p[2]

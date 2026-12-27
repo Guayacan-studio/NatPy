@@ -57,6 +57,7 @@ void test_division_helpers() {
     NATPY_CHECK(check("return NatPy::rt::natpy_truediv(a, 0e5);").has_value());
     NATPY_CHECK(check("return NatPy::rt::natpy_imod(a, 2 + b);").has_value());
     NATPY_CHECK(check("return NatPy::rt::natpy_imod(a, -);").has_value());
+    NATPY_CHECK(check("return NatPy::rt::natpy_imod(a, 0u);").has_value());
     NATPY_CHECK(check("return NatPy::rt::natpy_imod();").has_value());
     NATPY_CHECK(check("return NatPy::rt::natpy_imod(a, static_cast<b);").has_value());
     // The helper as a value, called who knows where.

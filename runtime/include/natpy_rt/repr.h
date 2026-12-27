@@ -329,7 +329,6 @@ void natpy_float_shortest_digits(F v, std::string& digits, int& decpt) {
     }
     int exp10 = 0;
     std::from_chars(s.data() + e + 1 + (s[e + 1] == '+' ? 1 : 0), s.data() + s.size(), exp10);
-    while (digits.size() > 1 && digits.back() == '0') digits.pop_back();
     decpt = exp10 + 1;
 }
 
@@ -824,6 +823,25 @@ std::string natpy_str_utf8(const T& v) {
     } else {
         return natpy_repr_utf8(v);
     }
+}
+
+// `type(f)` of a callable: a function's name, a closure and a `Callable` alike.
+template <typename F>
+Ref<type> natpy_callable_class(const F& f) {
+    if constexpr (requires { f.natpy_identity(); }) {
+        if (f.natpy_identity().kind == NatpyCallableIdentity::Kind::Bound) return natpy_method_class();
+    }
+    return natpy_function_class();
+}
+
+// `f == g` of two functions or lambdas named directly, whose C++ types may differ. A lambda equals its own copy only.
+template <typename F, typename G>
+bool natpy_same_function(const F&, const G&) {
+    return std::is_same_v<F, G>;
+}
+template <typename R, typename... A, typename Q, typename... B>
+bool natpy_same_function(R (&f)(A...), Q (&g)(B...)) {
+    return reinterpret_cast<const void*>(&f) == reinterpret_cast<const void*>(&g);
 }
 
 // A callable: what it is and where, as CPython writes it, without a name, which a C++ function does not carry.

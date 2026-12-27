@@ -49,6 +49,12 @@ bool returns_name(const AstNode& return_stmt, const std::string& name) {
     return value != nullptr && is_name(*value, name);
 }
 
+// `s` returns without a value, a nested function's own `return` aside.
+bool has_bare_return(const AstNode& s) {
+    if (s.kind() == "Return") return s.child("value") == nullptr;
+    return s.kind() != "FunctionDef" && any_child(s, has_bare_return);
+}
+
 // A call's or a decorator's only positional argument is `name`.
 bool takes_only(const AstNode& call, const std::string& name) {
     const std::vector<AstValue>& args = call.list("args");
@@ -211,7 +217,10 @@ private:
         }
         schema_.args_param = *vararg->string_field("arg");
         schema_.kwargs_param = *kwarg->string_field("arg");
-        for (const AstNode& s : wrapper.nodes("body")) collect_metadata_reads(s, schema_.func_param, schema_.read_metadata);
+        for (const AstNode& s : wrapper.nodes("body")) {
+            collect_metadata_reads(s, schema_.func_param, schema_.read_metadata);
+            schema_.bare_return |= has_bare_return(s);
+        }
         return true;
     }
 

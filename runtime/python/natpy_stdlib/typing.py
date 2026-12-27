@@ -202,10 +202,11 @@ TYPE_CHECKING: bool = False
 def cast(typ: type, val: object) -> object:
     """Runtime-checked cast with compile-time narrowing.
 
-    Recognized as a compiler intrinsic by the bare name `cast`
-    (checker.cpp's `type_of_call`) -- this body is never type-checked or
-    emitted. `cast(T, o)` narrows the call's static type to `T` and lowers
+    Recognized as a compiler intrinsic by the bare name `cast` or an import
+    alias of it (checker.cpp's `type_of_call`). Called through the module,
+    `typing.cast(T, o)` runs this body: the value itself, unchecked and typed
+    `object`. `cast(T, o)` narrows the call's static type to `T` and lowers
     to `NatPy::rt::natpy_cast_object<T>`, raising on a genuine mismatch
     (value-vs-reference.md §6).
     """
-    raise NotImplementedError("typing.cast is a compiler intrinsic")
+    return val

@@ -10,8 +10,8 @@
 //
 // This pass rejects, at compile time, an `__init__` that can reach the end of
 // its body, or a `return`, with such a field still unassigned. It is a forward
-// *must*-analysis over the S5.5 CFG (cfg.h), which already models structured
-// control flow and exception edges; it needs no SSA and no liveness.
+// *must*-analysis: the walk that checks locals (definite_assign.h), following
+// the receiver's fields too.
 //
 // The guarantee is deliberately "by the time `__init__` returns", not "before
 // `self` can be observed". Handing `self` to a child's constructor while a

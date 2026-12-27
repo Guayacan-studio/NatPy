@@ -1157,8 +1157,9 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
             validate_conditional_import_block(stmt, diagnostics);
             continue;
         }
-        if (kind == "Expr" && is_module_cpp_include_stmt(stmt)) {
-            std::optional<CppIncludeSpec> spec = interpret_cpp_include(stmt.node("value"));
+        const AstNode* call = kind == "Expr" && stmt.node("value").kind() == "Call" ? &stmt.node("value") : nullptr;
+        if (call != nullptr && call->node("func").string_field("id") == "__cpp_include__") {
+            std::optional<CppIncludeSpec> spec = interpret_cpp_include(*call);
             if (!spec.has_value()) {
                 report_malformed_cpp_include(stmt.span(), diagnostics);
             } else {
@@ -1273,12 +1274,6 @@ bool overload_stub_has_own_body(const AstNode& func_def) {
         if (!stub) return true;
     }
     return false;
-}
-
-bool is_module_cpp_include_stmt(const AstNode& stmt) {
-    if (stmt.kind() != "Expr") return false;
-    const AstNode& value = stmt.node("value");
-    return value.kind() == "Call" && value.node("func").string_field("id") == "__cpp_include__";
 }
 
 namespace {

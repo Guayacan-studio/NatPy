@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <set>
 #include <type_traits>
 #include <vector>
 
@@ -15,6 +16,7 @@ using natpy::frontend::ImportDecl;
 using natpy::frontend::ImportKind;
 using natpy::frontend::ImportedSymbol;
 using natpy::frontend::ModuleOutline;
+using natpy::frontend::NameBinding;
 using natpy::diagnostics::SourceSpan;
 
 using ExistsFn = std::function<bool(const std::string&)>;
@@ -110,26 +112,28 @@ private:
     void name_own_symbol(AstNode& chain_root, const std::vector<std::string>& names, size_t own) {
         AstNode& target = spelled(chain_root, names, own + 1);
         const std::string& symbol = names[own + 1];
-        if (target.node("ctx").kind() != "Load" || !defines_symbol_(outline_.dotted_name, symbol) || binds_locally(outline_.ast, symbol, false)) return;
+        if (target.node("ctx").kind() != "Load" || !defines_symbol_(outline_.dotted_name, symbol) ||
+            binds_locally(outline_.ast, symbol)) return;
         AstNode name("Name", target.span());
         name.set_field("id", AstValue(symbol));
         name.set_field("ctx", AstValue(std::make_unique<AstNode>("Load", target.span())));
         target = std::move(name);
     }
 
-    static bool binds_locally(const AstNode& node, const std::string& name, bool in_function) {
-        if (in_function && node.kind() == "Name" && node.string_field("id") == name && node.node("ctx").kind() == "Store") return true;
-        if (node.kind() == "arg" && node.string_field("arg") == name) return true;
-        if (in_function && node.kind() == "FunctionDef" && node.string_field("name") == name) return true;
-        const bool inside = in_function || node.kind() == "FunctionDef";
-        for (const auto& [field, value] : node.fields()) {
-            if (value.is_node() && binds_locally(value.as_node(), name, inside)) return true;
-            if (!value.is_list()) continue;
-            for (const AstValue& e : value.as_list()) {
-                if (e.is_node() && binds_locally(e.as_node(), name, inside)) return true;
+    // Whether a function, lambda or comprehension of `node` binds `name`.
+    static bool binds_locally(const AstNode& node, const std::string& name) {
+        static const std::set<std::string> kScopes = {"FunctionDef", "Lambda", "ListComp", "SetComp", "DictComp", "GeneratorExp"};
+        bool bound = false;
+        for_each_child(node, [&](const AstNode& child) {
+            if (kScopes.count(node.kind()) == 0) {
+                if (binds_locally(child, name)) bound = true;
+                return;
             }
-        }
-        return false;
+            natpy::frontend::visit_name_bindings(child, /*nested=*/true, [&](NameBinding kind, const std::string& other) {
+                if (other == name && kind != NameBinding::Global) bound = true;
+            });
+        });
+        return bound;
     }
 
     void rewrite_chain(AstNode& chain_root) {

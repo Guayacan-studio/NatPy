@@ -19,7 +19,7 @@ inline constexpr const char* kBundleManifestFile = "natpylib-manifest.json";
 // bundle of another epoch is refused rather than linked, since a layout mismatch would otherwise be silent memory
 // corruption. Deliberately not bumped for ordinary feature work. Every triple shares one epoch until one of them needs
 // to diverge.
-inline constexpr std::int64_t kNatpyAbiEpoch = 8;
+inline constexpr std::int64_t kNatpyAbiEpoch = 9;
 
 // The highest manifest `schema_version` this compiler reads (library-bundles.md §6, "Manifest compatibility").
 inline constexpr std::int64_t kManifestSchemaMax = 4;

@@ -20,13 +20,9 @@ inline std::filesystem::path extended_path(const std::filesystem::path& p) {
     const std::wstring& given = p.native();
     if (given.empty()) return p;
     if (given.rfind(L"\\\\?\\", 0) == 0 || given.rfind(L"\\\\.\\", 0) == 0) return p;
-    std::error_code ec;
-    fs::path abs = fs::absolute(p, ec).lexically_normal();
-    std::wstring w = abs.native();
-    if (ec || w.size() < 150) return p;
-    for (wchar_t& c : w) {
-        if (c == L'/') c = L'\\';
-    }
+    std::error_code ec;  // an error leaves the empty path
+    const std::wstring w = fs::absolute(p, ec).lexically_normal().make_preferred().native();
+    if (w.size() < 150) return p;
     if (w.rfind(L"\\\\", 0) == 0) return fs::path(L"\\\\?\\UNC\\" + w.substr(2));
     return fs::path(L"\\\\?\\" + w);
 #else

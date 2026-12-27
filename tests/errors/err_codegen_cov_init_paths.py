@@ -7,8 +7,10 @@
 # expect-error: field 'pair' of class 'Partly' is not assigned on every path through '__init__'
 # expect-error: field 'derived' of class 'Partly' is not assigned on every path through '__init__'
 # expect-error: field 'x' of class 'Twice'
+# expect-error: field 'v' of class 'ByLength' is not assigned on every path through '__init__'
 from __future__ import annotations
 
+from collections.abc import Sized
 from dataclasses import dataclass
 
 from natpy import value_type
@@ -31,6 +33,19 @@ class Named:
 @dataclass(frozen=True)
 class Derived(Named):
     n: int
+
+
+class ByLength:
+    v: list[int]
+
+    def __init__(self, t: Sized) -> None:
+        try:
+            if t:  # its own `__len__` may raise
+                self.v = [1]
+            else:
+                self.v = [2]
+        except ValueError:
+            print("caught")
 
 
 class ThroughMethods:

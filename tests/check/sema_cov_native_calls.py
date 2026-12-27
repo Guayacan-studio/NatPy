@@ -122,7 +122,7 @@ def cython_functions_rejected(o: object, c: bool, it: int | None, ptr: cython.po
     cy.cast(int, fn)  # ERR cython.cast to 'int' needs a number, not 'a function'
     cy.cast(int, Mode.A)  # ERR cython.cast to 'int' needs a number, not 'Mode'
     cy.cast(missing, 1)  # ERR unresolved type name 'missing'
-    cy.sizeof(list[missing])  # ERR sizeof() of the generic class 'list' needs its type arguments  # ERR name 'missing' is not defined  # ERR unresolved type name 'missing'
+    cy.sizeof(list[missing])  # ERR name 'missing' is not defined  # ERR unresolved type name 'missing'
     cy.sizeof(Box)  # ERR sizeof() of the generic class 'Box' needs its type arguments
     cy.address(C)  # ERR cython.address() takes the address of a variable, a field or an element, not of a temporary value
     cy.address(missing[0])  # ERR name 'missing' is not defined  # ERR cython.address() takes the address of a variable, a field or an element, not of a temporary value

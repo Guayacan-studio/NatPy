@@ -1,0 +1,8 @@
+kind = "native-only"
+expect = "run"
+main = "main"
+source-paths = ["."]
+natpy-flags = ["-fnative-numbers"]
+summary = "-fnative-numbers and a program's own module math, whose overloads are its own to choose"
+exercises = ["01-type-system/primitives.md"]
+expect-stdout = ["3.0 4.0"]

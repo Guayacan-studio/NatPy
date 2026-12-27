@@ -151,20 +151,12 @@ def walrus_default(a: list[int] = [(x := 1)]) -> int:  # ERR unsupported default
     return 1
 
 
-def lambda_default[T](a: T, b: Callable[[T], T] = lambda x: x, c: int = 1, *d: int) -> int:
-    return c
-
-
 depth: Final = 3
 
 
 def a_final_of_its_own() -> int:
     depth: Final = "a"
     return depth  # ERR incompatible type: 'str' is not assignable to 'int'
-
-
-def fills_defaults() -> int:
-    return untyped_default(b=3) + lambda_default(1, c=2)  # ERR unsupported default value expression: the default of parameter 'b' depends on a type parameter and is too complex to be filled in
 
 
 only_none: None = None

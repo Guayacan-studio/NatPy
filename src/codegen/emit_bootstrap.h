@@ -1,44 +1,8 @@
 #pragma once
 
-#include "graph/import_graph.h"
-
 #include <string>
-#include <vector>
 
 namespace natpy::codegen {
-
-/// Description of the bootstrap TU the driver builds. Initialization is
-/// explicit (modules.md §6.4): the emitted `main()` calls the entry
-/// module's `__natpy_init_module__()` first, which recursively initializes
-/// every direct import's own module (each guarded by its own static
-/// "already initialized" flag) before placement-newing this module's own
-/// module-level variables -- guaranteeing that a module-level initializer
-/// reading another module's global always observes it fully constructed,
-/// matching CPython's own import-order guarantee. Only then does `main()`
-/// call `__main__()`. Modules not reachable from `--main` are never
-/// initialized.
-struct BootstrapRequest {
-    /// The import graph, retained for the driver's wave-order contract.
-    /// The emitted bootstrap does not iterate waves directly, but the driver
-    /// needs the graph for S3/S4 ordering, so it is carried on the request.
-    const natpy::graph::ImportGraph* import_graph = nullptr;
-
-    /// The entry module (the `--main` value, dotted). Its `__main__()` is
-    /// the single function `main()` calls. Must be present in
-    /// `all_modules`; if not, render throws.
-    std::string main_module;
-
-    /// The list of every module dotted name. Used only to validate that
-    /// `main_module` is a member; the emitted TU includes just the entry
-    /// module's header, not every module's.
-    std::vector<std::string> all_modules;
-
-    /// The C symbol of the entry function. Empty or "main" emits the ordinary `int main(int argc, char** argv)`;
-    /// any other (valid: cli::is_valid_entry_name) name emits `extern "C" int <name>(int argc, char** argv)` with
-    /// the same body, for a host whose own `main` calls it (modules.md §6.5). `extern "C"` only accompanies a
-    /// renamed entry because C++ forbids a linkage specification on `main`.
-    std::string entry_name;
-};
 
 /// The body (braces included) of an entry function `(int argc, char** argv)` running `main_module` as a program, one
 /// process lifecycle (shared-libraries.md I6): `natpy_rt_process_init` publishes argv for `sys.argv`; the entry
@@ -69,9 +33,13 @@ std::string emit_uncaught_handlers(const std::string& indent, const std::string&
 /// guard), then its own module-level variables -- matching CPython's import
 /// semantics.
 ///
-/// Throws `std::invalid_argument` if `main_module` is empty or not present
-/// in `all_modules`.
-std::string emit_bootstrap(const BootstrapRequest& req);
+/// `main_module`: the entry module (the `--main` value, dotted), which the driver found to be one of the build's.
+///
+/// `entry_name`: the C symbol of the entry function. Empty or "main" emits the ordinary `int main(int argc, char** argv)`;
+/// any other (valid: cli::is_valid_entry_name) name emits `extern "C" int <name>(int argc, char** argv)` with
+/// the same body, for a host whose own `main` calls it (modules.md §6.5). `extern "C"` only accompanies a
+/// renamed entry because C++ forbids a linkage specification on `main`.
+std::string emit_bootstrap(const std::string& main_module, const std::string& entry_name);
 
 }  // namespace natpy::codegen
 

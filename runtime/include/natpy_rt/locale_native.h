@@ -28,10 +28,7 @@ inline std::string natpy_rt_user_default_locale() {
     wchar_t buffer[85];
     const int n = GetUserDefaultLocaleName(buffer, 85);
     std::string out;
-    for (int i = 0; i + 1 < n; ++i) {
-        const wchar_t c = buffer[i];
-        out.push_back(c < 0x80 ? static_cast<char>(c) : '?');
-    }
+    for (int i = 0; i + 1 < n; ++i) out.push_back(static_cast<char>(buffer[i]));  // a BCP 47 tag is ASCII
     return out;
 #else
     return std::string();

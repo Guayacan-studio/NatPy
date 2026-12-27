@@ -1,7 +1,7 @@
 # natpy-test: kind=error expect=error error-stage=check
-# summary: a generator stored into an `Iterable` or `Iterator` that names no item type
-# expect-error: '_Iterable' does not say what it yields: write 'Iterable[int]'
-# expect-error: '_Iterator' does not say what it yields: write 'Iterable[int]'
+# summary: a variable annotated with an `Iterable` or `Iterator` that names no item type
+# expect-error: generic class '_Iterable' needs its type arguments here: '_Iterable[T]'
+# expect-error: generic class '_Iterator' needs its type arguments here: '_Iterator[T]'
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator

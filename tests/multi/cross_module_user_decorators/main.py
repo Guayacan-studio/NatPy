@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from decorated import defaulted, decorated_none, from_imported, qualified, same_named, stacked
+from decorated import defaulted, decorated_none, from_imported, loud, qualified, same_named, silenced, stacked
 
 
 def __main__() -> int:
@@ -10,4 +10,6 @@ def __main__() -> int:
     assert defaulted(4) == 8
     assert stacked(5) == 5
     decorated_none("hello")
+    silenced("a")
+    loud("b")
     return 0

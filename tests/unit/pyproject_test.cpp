@@ -4831,7 +4831,7 @@ void test_docs_and_assets() {
                           position_of(toml, "\"notes.md\"").second, "ship in the umbrella wheel, which only a library has");
         EXPECT_WARNING_AT(loaded.diagnostics, 9, 11, "variant 'app' builds no library");
         NATPY_CHECK(!loaded.project->files.docs.empty());
-        NATPY_CHECK(loaded.project->variants[0].files.empty());
+        NATPY_CHECK(loaded.project->variants[0].files == natpy::project::AssetFiles{});
     }
 }
 

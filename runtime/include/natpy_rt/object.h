@@ -49,21 +49,47 @@ class type;
 /// observable (shared-libraries.md I2).
 NATPY_RT_API NatPy::rt::Ref<type> __type();
 
+// The dunders of a number, called by name on a value of a type parameter (format_spec.h).
+template <typename T>
+struct NatpyNumberMembers;
+
+// `x` of a type parameter that may stand for a handle, a value type or a number, as what `->` reaches a member through.
+template <typename T>
+decltype(auto) natpy_member_access(const T& x) {
+    if constexpr (requires { x.operator->(); }) return (x);
+    else if constexpr (std::is_arithmetic_v<T>) return NatpyNumberMembers<T>{x};
+    else return std::addressof(x);
+}
+// `x[i]` of a type parameter whose Protocol declares `__getitem__`.
+template <typename T, typename I>
+decltype(auto) natpy_bound_getitem(const T& x, I&& i) {
+    if constexpr (requires { x.operator->(); }) return x->__getitem__(std::forward<I>(i));
+    else return x[std::forward<I>(i)];
+}
+
+// `a OP b` of two types, one a type parameter whose bound declares the ordering against the other: a number or a
+// `@value_type` has the operator, a class only the member, the right operand's the reflected one.
+#define NATPY_RT_BOUND_ORDER(NAME, OP, REFLECTED)                                                     \
+    template <typename A, typename B>                                                                \
+    decltype(auto) NAME(const A& a, const B& b) {                                                    \
+        if constexpr (requires { a OP b; }) return a OP b;                                           \
+        else if constexpr (requires { a->operator OP(b); }) return a->operator OP(b);                \
+        else return natpy_member_access(b)->operator REFLECTED(a);                                   \
+    }
+NATPY_RT_BOUND_ORDER(natpy_bound_lt, <, >)
+NATPY_RT_BOUND_ORDER(natpy_bound_le, <=, >=)
+NATPY_RT_BOUND_ORDER(natpy_bound_gt, >, <)
+NATPY_RT_BOUND_ORDER(natpy_bound_ge, >=, <=)
+#undef NATPY_RT_BOUND_ORDER
+
 // The builtin `type` class. Every NatPy reference type inherits this virtually.
 // Every object's `__class__()` returns one of these (NatpyDynOps, type_info.h).
 // `__name__`/`__module__` are always compile-time string-literal constants
 // (every constructor call below passes a narrow literal), so a
 // non-owning `string_view` is safe for the descriptor's whole lifetime.
-// `x` of a type parameter that may stand for a handle or a value type, as what `->` reaches a member through.
-template <typename T>
-decltype(auto) natpy_member_access(const T& x) {
-    if constexpr (requires { x.operator->(); }) return (x);
-    else return std::addressof(x);
-}
-
 class type : virtual public NatPy::rt::object {
 public:
-    NATPY_RT_TYPE_INFO(type)
+    NATPY_RT_TYPE_INFO_OF_OWNER(type)
     static constexpr uint64_t natpy_type_id = natpy_type_hash("builtins.type");
     static constexpr bool natpy_primary = true;
     static constexpr const char* natpy_qualname = "type";
@@ -75,7 +101,6 @@ public:
     type(std::string_view name, std::string_view module) : __name__(name), __module__(module) {}
     type(std::string_view name, std::string_view module, const TypeInfo* described)
         : __name__(name), __module__(module), natpy_described(described) {}
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
     static NatPy::rt::Ref<NatPy::rt::type> s__class__() { return NatPy::rt::__type(); }
 };
 
@@ -84,14 +109,13 @@ public:
 // no descriptor of its own. A descriptor that keeps members derives from it where its class derives from such a class.
 class generic_type : public virtual type {
 public:
-    NATPY_RT_TYPE_INFO(generic_type)
+    NATPY_RT_TYPE_INFO_OF_OWNER(generic_type)
     static constexpr uint64_t natpy_type_id = natpy_type_hash("builtins.generic_type");
     static constexpr bool natpy_primary = false;  // a base of stateful and stateless classes' descriptors alike
     using natpy_bases = natpy_type_list<type>;
     static constexpr const char* natpy_qualname = "type";
     generic_type(std::string_view name, std::string_view module, const TypeInfo* described)
         : type(name, module, described) {}
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
 
 protected:
     // Only as a base: the most-derived descriptor initializes the virtual `type` itself.
@@ -106,8 +130,9 @@ NATPY_RT_API Ref<generic_type> natpy_generic_class_of(const TypeInfo* described,
 // `isinstance(p, t)` for a class known only at run time: `t` a descriptor, `p` an object (null is no instance).
 template <class U>
 bool natpy_isinstance_type(const type* t, U* p) noexcept {
-    if (t == nullptr || t->natpy_described == nullptr || p == nullptr) return false;
+    if (t == nullptr || p == nullptr) return false;
     object* o = const_cast<object*>(static_cast<const object*>(p));
+    if (t->natpy_described == nullptr) return o->natpy_is_tuple() && t == natpy_tuple_class().get();
     if (natpy_try_cast_dynamic(o, t->natpy_described) != nullptr) return true;
     // A boxed `bool` is an `int`; the boxes themselves are unrelated classes.
     return t->natpy_described->id == natpy_type_id_v<int64_t> && natpy_exact_type_info(o)->id == natpy_type_id_v<bool>;
@@ -117,13 +142,17 @@ bool natpy_isinstance_type(const type* t, U* p) noexcept {
 // `V`'s own derives, as the value types derive), or `int` for a `bool`.
 template <class V>
 bool natpy_isinstance_type_value(const type* t) {
-    if (t == nullptr || t->natpy_described == nullptr) return false;
+    if (t == nullptr) return false;
+    // A fixed tuple's class, one for every shape, describes none.
+    if (t->natpy_described == nullptr) return natpy_is_std_tuple_v<V> && t == natpy_tuple_class().get();
     const uint64_t target = t->natpy_described->id;
     if (target == object::natpy_type_id || target == natpy_type_id_v<V>) return true;
     if constexpr (std::is_same_v<V, bool>) {
         return target == natpy_type_id_v<int64_t>;
     } else if constexpr (requires { V::s__class__(); }) {
-        return natpy_try_cast_dynamic(V::s__class__().operator->(), t->__natpy_ti__()) != nullptr;
+        // A primitive's descriptor is a plain `type`, which every descriptor is one of.
+        const TypeInfo* const cls = t->__natpy_ti__();
+        return cls->id != type::natpy_type_id && natpy_try_cast_dynamic(V::s__class__().operator->(), cls) != nullptr;
     } else {
         return false;
     }
@@ -158,6 +187,8 @@ NATPY_RT_API NatPy::rt::Ref<type> natpy_float_class();
 NATPY_RT_API NatPy::rt::Ref<type> natpy_bool_class();
 NATPY_RT_API NatPy::rt::Ref<type> natpy_tuple_class();  // a fixed tuple's
 NATPY_RT_API NatPy::rt::Ref<type> natpy_none_class();
+NATPY_RT_API NatPy::rt::Ref<type> natpy_function_class();
+NATPY_RT_API NatPy::rt::Ref<type> natpy_method_class();  // a bound method's
 
 // A `def f[T](t: type[T])` takes its `t` as `Ref<D>` with `D` the class's nested descriptor `C::type_npy7`; this
 // recovers the storage type of the class's instances (`Ref<C>`, or a value type's own struct), which each
@@ -182,13 +213,12 @@ using type_instance_t = typename D::natpy_instance;
 // emit_type_descriptor).
 class EnumType : public virtual type {
 public:
-    NATPY_RT_TYPE_INFO(EnumType)
+    NATPY_RT_TYPE_INFO_OF_OWNER(EnumType)
     static constexpr uint64_t natpy_type_id = natpy_type_hash("enum.EnumType");
     static constexpr bool natpy_primary = true;
     static constexpr const char* natpy_qualname = "type";
     using natpy_bases = natpy_type_list<type>;
     EnumType() : type("Enum", "enum") {}
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
 };
 
 // The compile-time counterpart of the marker descriptor above: "may this type argument bind an `Enum`-annotated
@@ -253,32 +283,36 @@ inline std::string object::natpy_default_repr_utf8() {
 // Comparison overloads for mixed NullableRef<T> and Ref<T> operands, plus
 // both-sides-NullableRef<T> (needed e.g. by a dataclass's auto-generated
 // `__eq__` comparing a `SomeInterface | None` field).
+// `x == None` and `x != None`, which a class answers whose `__eq__`/`__ne__` takes None (dunder_concepts.h).
+template <typename T>
+bool natpy_equals_none(const Ref<T>& x);
+template <typename T>
+bool natpy_differs_from_none(const Ref<T>& x);
 template <typename T>
 bool operator==(const NullableRef<T>& lhs, const Ref<T>& rhs) {
-    if (lhs.is_none()) return false;
-    return lhs.unwrap() == rhs;
+    return lhs.is_none() ? natpy_equals_none(rhs) : lhs.unwrap() == rhs;
 }
 template <typename T>
 bool operator==(const Ref<T>& lhs, const NullableRef<T>& rhs) {
-    return !rhs.is_none() && lhs == rhs.unwrap_unchecked();
+    return rhs.is_none() ? natpy_equals_none(lhs) : lhs == rhs.unwrap_unchecked();
 }
 template <typename T>
 bool operator==(const NullableRef<T>& lhs, const NullableRef<T>& rhs) {
-    if (lhs.is_none() || rhs.is_none()) return lhs.is_none() && rhs.is_none();
-    return lhs.unwrap() == rhs.unwrap();
+    if (lhs.is_none()) return rhs.is_none() || natpy_equals_none(rhs.unwrap());
+    return lhs.unwrap() == rhs;
 }
 template <typename T>
 bool operator!=(const NullableRef<T>& lhs, const Ref<T>& rhs) {
-    return lhs.is_none() || lhs.unwrap_unchecked() != rhs;
+    return lhs.is_none() ? natpy_differs_from_none(rhs) : lhs.unwrap_unchecked() != rhs;
 }
 template <typename T>
 bool operator!=(const Ref<T>& lhs, const NullableRef<T>& rhs) {
-    return rhs.is_none() || lhs != rhs.unwrap_unchecked();
+    return rhs.is_none() ? natpy_differs_from_none(lhs) : lhs != rhs.unwrap_unchecked();
 }
 template <typename T>
 bool operator!=(const NullableRef<T>& lhs, const NullableRef<T>& rhs) {
-    if (lhs.is_none() || rhs.is_none()) return lhs.is_none() != rhs.is_none();
-    return lhs.unwrap_unchecked() != rhs.unwrap_unchecked();
+    if (lhs.is_none()) return !rhs.is_none() && natpy_differs_from_none(rhs.unwrap());
+    return lhs.unwrap_unchecked() != rhs;
 }
 
 // Traits distinguishing reference handles (plain and nullable) from value
@@ -548,6 +582,20 @@ struct NatpyReturning {
 template <typename R, typename F>
 NatpyReturning<R, F> natpy_returning(F f) {
     return {std::move(f)};
+}
+
+// What a decorator's wrapper stores of the call it forwards (function-decorators.md §8): the result, or None for a
+// `-> None` function, whose `R` is `void`.
+template <typename R>
+using natpy_stored_result_t = std::conditional_t<std::is_void_v<R>, NullableRef<object>, R>;
+template <typename F>
+natpy_stored_result_t<std::invoke_result_t<F&>> natpy_stored_result(F&& call) {
+    if constexpr (std::is_void_v<std::invoke_result_t<F&>>) {
+        call();
+        return {};
+    } else {
+        return call();
+    }
 }
 
 // One element of a container display built up statement by statement (a PEP

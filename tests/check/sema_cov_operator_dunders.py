@@ -281,7 +281,7 @@ def through_a_bound[T: Ops, S: SubOps, U: (int, str), N](t: T, s: S, u: U, n: N)
     f = t // 1
     g: int = u + u
     h = n + n  # ERR '__add__' is not available on type parameter 'N' -- give it a bound, e.g. '[N: SomeBase]'
-    i = 1 + n  # ERR '__add__' is not available on type parameter 'N' -- give it a bound, e.g. '[N: SomeBase]'
+    i = 1 + n  # ERR '__radd__' is not available on type parameter 'N' -- give it a bound, e.g. '[N: SomeBase]'
 
 
 def through_a_reflected_dunder[T: Reflected](t: T, r: Reflected) -> None:
@@ -325,7 +325,7 @@ def containers_compared(
 ) -> None:
     a = {"a": [1]} != [(1, 2)]
     b = (1, 2) > e
-    d = f < [[1]]
+    d = f < [[1]]  # ERR cannot compare 'frozenset[int]' and 'list[list[int]]' with '<'
     g = [(1, 2)] == l
     h = t != (1, None)
     i = n > (1 if c else "a")
@@ -512,7 +512,7 @@ def bounded_by_what_says_little[T: C, O: object](t: T, o: O) -> None:
 
 
 def negated_by_a_subclass[T: C](t: T) -> None:
-    a = -t
+    a = -t  # ERR '__neg__' is not available on type parameter 'T': its bound 'C' does not declare it
 
 
 def __main__() -> int:

@@ -91,7 +91,9 @@ namespace {
 //  42: dropped ResolvedFunction::super_init_call and ResolvedField::should_hoist_default.
 //  43: ResolvedFunction::is_stub (a `super()` call of an abstract method runs its body, or has none to run).
 //  44: DecoratorCustomArg::default_expr is written as any other default, and GenericAliasInfo::value always.
-constexpr uint64_t kNtpiFormatVersion = 44;
+//  45: ResolvedParam::default_type_args; a default that depends on a type parameter has a cell too.
+//  46: DecoratorSchema::bare_return.
+constexpr uint64_t kNtpiFormatVersion = 46;
 
 // A netstring-token writer: every atomic value is emitted as
 // "<byte-length>:<bytes>", so no delimiter character anywhere in a name,
@@ -333,8 +335,8 @@ ResolvedTypeParam read_type_param(Reader& r) {
 
 // A parameter default is a raw AstNode* into the producing module's outline, so the
 // wire carries a deep copy: a call that skips an earlier defaulted parameter has the
-// consumer render the callee's default expression at the call site (checker.cpp
-// note_explicit_default_fills). Spans are dropped; the copy is owned for the process
+// consumer render the callee's default expression at the call site where it has no cell (interface.cpp's
+// default_is_spelled_inline). Spans are dropped; the copy is owned for the process
 // lifetime like the other synthesized default nodes (interface.cpp make_default_*).
 enum class AstTag : uint64_t { Null, Bool, Int, Double, String, Bytes, Node, List };
 
@@ -431,6 +433,7 @@ void write_param(Writer& w, const ResolvedParam& p) {
     if (p.default_expr != nullptr) write_ast_node(w, *p.default_expr);
     w.str(p.default_cell);  // format 30+
     w.str(p.default_module);
+    w.vec(p.default_type_args, [](Writer& w2, const ResolvedType& t) { write_resolved_type(w2, t); });  // format 45+
 }
 
 ResolvedParam read_param(Reader& r) {
@@ -449,6 +452,7 @@ ResolvedParam read_param(Reader& r) {
     }
     p.default_cell = r.str();  // format 30+
     p.default_module = r.str();
+    p.default_type_args = r.vec<ResolvedType>([](Reader& r2) { return read_resolved_type(r2); });  // format 45+
     return p;
 }
 
@@ -813,6 +817,7 @@ void write_decorator(Writer& w, const DecoratorSchema& schema) {
     });
     std::vector<std::string> metadata(schema.read_metadata.begin(), schema.read_metadata.end());
     w.vec(metadata, [](Writer& w2, const std::string& attr) { w2.str(attr); });
+    w.boolean(schema.bare_return);  // format 46+
 }
 
 DecoratorSchema read_decorator(Reader& r, const std::string& local_name) {
@@ -835,6 +840,7 @@ DecoratorSchema read_decorator(Reader& r, const std::string& local_name) {
     });
     std::vector<std::string> metadata = r.vec<std::string>([](Reader& r2) { return r2.str(); });
     schema.read_metadata.insert(metadata.begin(), metadata.end());
+    schema.bare_return = r.boolean();  // format 46+
     return schema;
 }
 

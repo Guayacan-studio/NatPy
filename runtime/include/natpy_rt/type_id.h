@@ -169,7 +169,7 @@ template <class D>
 inline TypeInfo* natpy_type_info() noexcept;
 namespace ti_detail {
 template <class D>
-NatpyDynTarget dyn_target_of(D* d) noexcept;
+void set_dyn_target(D* d, NatpyDynTarget& out) noexcept;
 }
 template <class D>
 void natpy_bind_type(D* d) noexcept;
@@ -197,12 +197,18 @@ constexpr const char* natpy_ti_name() noexcept {
 // instantiated, the accessor overrides (NATPY_RT_TYPE_INFO, which includes the marker).
 #define NATPY_RT_TYPE_SELF(D) using natpy_type_self = D;
 // The accessor's body; `D` is complete where it expands, and it names every template a class's TypeInfo needs.
-#define NATPY_RT_TYPE_INFO_BODY(D)                                                                            if (op & ::NatPy::rt::NATPY_TI_OP_DESTROY) {                                                                  ::NatPy::rt::natpy_rt_destroy(const_cast<D*>(this));                                                      return nullptr;                                                                                       }                                                                                                         if (op & ::NatPy::rt::NATPY_TI_OP_BIND) ::NatPy::rt::natpy_bind_type<D>(const_cast<D*>(this));           if (dyn != nullptr) *dyn = ::NatPy::rt::ti_detail::dyn_target_of<D>(const_cast<D*>(this));               return ::NatPy::rt::natpy_type_info<D>();
+#define NATPY_RT_TYPE_INFO_BODY(D)                                                                            if (op & ::NatPy::rt::NATPY_TI_OP_DESTROY) {                                                                  ::NatPy::rt::natpy_rt_destroy(const_cast<D*>(this));                                                      return nullptr;                                                                                       }                                                                                                         if (op & ::NatPy::rt::NATPY_TI_OP_BIND) ::NatPy::rt::natpy_bind_type<D>(const_cast<D*>(this));           if (dyn != nullptr) ::NatPy::rt::ti_detail::set_dyn_target<D>(const_cast<D*>(this), *dyn);               return ::NatPy::rt::natpy_type_info<D>();
 #define NATPY_RT_TYPE_INFO(D)                                                                                 NATPY_RT_TYPE_SELF(D)                                                                                     using natpy_ti_owner = D;                                                                                 const ::NatPy::rt::TypeInfo* __natpy_ti__(unsigned op = ::NatPy::rt::NATPY_TI_OP_NONE,                                                             ::NatPy::rt::NatpyDynTarget* dyn = nullptr) const noexcept override {         NATPY_RT_TYPE_INFO_BODY(D)                                                                            }
 // A non-template class's `__natpy_ti__` is declared in its body (the emitter adds the declaration, with the library's
 // export attribute) and defined by NATPY_RT_TYPE_INFO_DEFINE in the module's .cpp: a translation unit that only
 // includes the header then instantiates none of the class's TypeInfo templates (runtime-type-info.md §3).
 #define NATPY_RT_TYPE_INFO_OWNED(D) NATPY_RT_TYPE_SELF(D) using natpy_ti_owner = D;
+// The same for a class of the runtime, whose NATPY_RT_TYPE_INFO_DEFINE is in the `builtins` owner (detail/state_impl.h).
+// Its first out-of-line virtual, so it anchors the class's vtable there (shared-libraries.md, "Key functions").
+#define NATPY_RT_TYPE_INFO_OF_OWNER(D)                                                                                \
+    NATPY_RT_TYPE_INFO_OWNED(D)                                                                                       \
+    NATPY_RT_API const ::NatPy::rt::TypeInfo* __natpy_ti__(unsigned op = ::NatPy::rt::NATPY_TI_OP_NONE,               \
+                                                           ::NatPy::rt::NatpyDynTarget* dyn = nullptr) const noexcept override;
 #define NATPY_RT_TYPE_INFO_DEFINE(D)                                                                           const ::NatPy::rt::TypeInfo* D::__natpy_ti__(unsigned op, ::NatPy::rt::NatpyDynTarget* dyn) const noexcept {         NATPY_RT_TYPE_INFO_BODY(D)                                                                            }
 
 }  // namespace rt

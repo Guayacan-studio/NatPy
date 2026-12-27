@@ -211,6 +211,11 @@ private:
     }
     bool eq_nothrow(const TypeId& id) const { return analysis::eq_nothrow(interfaces_, id); }
 
+    // Hashing the items of the set, or the keys of the dict, of type `t` cannot throw; it may for one not known.
+    bool item_hash_nothrow(const std::optional<ResolvedType>& t) const {
+        return t.has_value() && !t->id.args.empty() && hash_nothrow(t->id.args[0]);
+    }
+
     // Hashing a value of type `id` cannot throw (and neither can the `==` a hash container pairs it with).
     bool hash_nothrow(const TypeId& id) const {
         if (!eq_nothrow(id)) return false;
@@ -273,11 +278,7 @@ private:
     }
 
     void callee_into(const TypedNode& n, Effect& e) {
-        if (!n.annotations.callee.has_value()) {
-            e.raise("dunder@" + span_text(n));
-            return;
-        }
-        callee_ref_into(*n.annotations.callee, n.annotations.selected_overload, n, e);
+        callee_ref_into(n.annotations.callee.value(), n.annotations.selected_overload, n, e);
     }
 
     void callee_ref_into(const CalleeRef& c, std::optional<size_t> selected_overload, const TypedNode& n, Effect& e) {
@@ -287,12 +288,8 @@ private:
             return;
         }
         std::string key = c.key;
-        const ResolvedFunction* rf = find_function(interfaces_, key);
-        if (rf == nullptr) {
-            e.raise("unresolved-callee@" + span_text(n));
-            return;
-        }
-        if (!rf->overloads.empty()) {
+        const ResolvedFunction& rf = function_of(interfaces_, key);
+        if (!rf.overloads.empty()) {
             if (!selected_overload.has_value()) {
                 e.raise("overload-set@" + span_text(n));
                 return;
@@ -300,7 +297,7 @@ private:
             key += "#" + std::to_string(*selected_overload);
         }
         bool has_defaults = false;
-        for (const natpy::sema::ResolvedParam& p : rf->params) has_defaults |= p.has_default;
+        for (const natpy::sema::ResolvedParam& p : rf.params) has_defaults |= p.has_default;
         if (has_defaults) e.deps.insert({DepKind::Defaults, key});
         e.deps.insert({c.exact ? DepKind::Body : DepKind::Slot, key});
     }
@@ -313,9 +310,6 @@ private:
 
     // A builtin intrinsic codegen lowers by name (emit_source.cpp's emit_call); nullopt when not one.
     std::optional<bool> intrinsic_nothrow(TypedNode& n, const std::string& fname) {
-        auto arg_type = [&](size_t i) -> std::optional<ResolvedType> {
-            return i < n.children.size() ? n.children[i].type : std::nullopt;
-        };
         auto all_args = [&](const std::function<bool(const ResolvedType&)>& pred) {
             for (const TypedNode& c : n.children) {
                 if (!c.type.has_value() || !pred(*c.type)) return false;
@@ -330,7 +324,7 @@ private:
             return true;
         }
         if (fname == "len") {
-            std::optional<ResolvedType> t = arg_type(0);
+            const std::optional<ResolvedType>& t = n.children[0].type;
             return t.has_value() && !t->is_type_param && (is_builtin_container(t->id) || is_text(t->id));
         }
         if (fname == "abs") return all_args([](const ResolvedType& t) { return is_py_number(t); });
@@ -343,7 +337,7 @@ private:
         if (fname == "float") {
             return n.children.size() == 1 && all_args([](const ResolvedType& t) { return is_py_number(t); });
         }
-        if (fname == "bool") return n.children.size() == 1 && truthiness_nothrow(arg_type(0));
+        if (fname == "bool") return n.children.size() == 1 && truthiness_nothrow(n.children[0].type);
         if (fname == "print" || fname == "str" || fname == "repr") return all_args(primitive);
         if (fname == "min" || fname == "max") {
             return n.annotations.is_multi_arg_max_min_call &&
@@ -351,7 +345,7 @@ private:
         }
         // round() of a float raises like int() of one (natpy_round_half_even).
         if (fname == "round") {
-            return n.children.size() == 1 && !n.annotations.round_ndigits &&
+            return !n.annotations.round_ndigits &&
                    all_args([](const ResolvedType& t) { return is_py_number(t) && !is_builtin_named(t, "float"); });
         }
         return std::nullopt;
@@ -424,8 +418,7 @@ private:
         }
         if (a.is_typing_cast) {
             // An identity cast emits its operand; anything else checks at run time.
-            if (n.children.empty() || !n.type.has_value() || !n.children.back().type.has_value() ||
-                n.children.back().type->id != n.type->id) {
+            if (!n.type.has_value() || !n.children.back().type.has_value() || n.children.back().type->id != n.type->id) {
                 e.raise("cast@" + span_text(n));
             }
             return e;
@@ -443,7 +436,7 @@ private:
         if (a.callee.has_value()) {
             callee_into(n, e);
         } else if (auto c = closures_.find(fname); !fname.empty() && c != closures_.end() &&
-                                                   !a.callee_narrowed_from.has_value() && !a.call_binding.has_value()) {
+                                                   !a.callee_narrowed_from.has_value()) {
             e.deps.insert({DepKind::Body, c->second});
         } else {
             e.raise("call@" + span_text(n));
@@ -521,16 +514,10 @@ private:
                 e.raise("compare-dunder@" + span_text(n));
                 continue;
             }
-            if (!l.has_value() || !r.has_value()) {
-                e.raise("compare@" + span_text(n));
-                continue;
-            }
             if (op == "In" || op == "NotIn") {
-                if (is_builtin_named(*r, "str") && is_builtin_named(*l, "str")) continue;
-                bool hashed = is_builtin_named(*r, "dict") || is_builtin_named(*r, "set") ||
-                              is_builtin_named(*r, "frozenset") || is_builtin_named(*r, "_OrderedDict");
-                bool sequence = is_builtin_named(*r, "list") || is_builtin_named(*r, "tuple") ||
-                                is_builtin_named(*r, "_VarTuple");
+                if (is_builtin(r, {"str"}) && is_builtin(l, {"str"})) continue;
+                const bool hashed = is_builtin(r, {"dict", "set", "frozenset", "_OrderedDict"});
+                const bool sequence = is_builtin(r, {"list", "tuple", "_VarTuple"});
                 if ((hashed || sequence) && !r->id.args.empty() &&
                     (hashed ? hash_nothrow(r->id.args[0]) : eq_nothrow(r->id.args[0]))) {
                     if (!is_builtin_named(*r, "tuple") || std::all_of(r->id.args.begin(), r->id.args.end(),
@@ -539,6 +526,10 @@ private:
                     }
                 }
                 e.raise("in@" + span_text(n));
+                continue;
+            }
+            if (!l.has_value() || !r.has_value()) {  // a function
+                e.raise("compare@" + span_text(n));
                 continue;
             }
             if ((is_py_number(*l) || l->is_native_cpp) && (is_py_number(*r) || r->is_native_cpp)) continue;
@@ -558,7 +549,7 @@ private:
     // Whether `n` is a call of the builtin one-argument `iter`.
     bool is_builtin_iter_call(const TypedNode& n) const {
         return n.kind == TypedNodeKind::Call && n.children.size() == 1 && n.annotations.callee.has_value() &&
-               n.annotations.callee->key == "builtins::iter" && !n.children[0].annotations.is_spread_arg;
+               n.annotations.callee->key == "builtins::iter";
     }
 
     // What advancing `src`, the first argument of `next(src, default)`, may do: the `for`-loop iteration rule applied
@@ -618,8 +609,7 @@ private:
             e.raise("attribute-store@" + span_text(target));
             return;
         case TypedNodeKind::TupleExpr:
-        case TypedNodeKind::ListExpr:
-            if (target.annotations.unpack.has_value() && !target.annotations.unpack->fixed) {
+            if (!target.annotations.unpack.value().fixed) {
                 e.raise("unpack@" + span_text(target));
             }
             for (TypedNode& c : target.children) store_into(c, e);
@@ -627,9 +617,7 @@ private:
         case TypedNodeKind::Subscript: {
             children_into(target, e);
             const std::optional<ResolvedType>& base = target.children[0].type;
-            bool dict_store =
-                base.has_value() && (is_builtin_named(*base, "dict") || is_builtin_named(*base, "_OrderedDict")) &&
-                !base->id.args.empty() && hash_nothrow(base->id.args[0]) && !target.annotations.callee.has_value();
+            const bool dict_store = is_builtin(base, {"dict", "_OrderedDict"}) && item_hash_nothrow(base);
             if (!dict_store) e.raise("item-store@" + span_text(target));
             return;
         }
@@ -693,8 +681,7 @@ private:
         }
         children_into(n, e, i);
         if (n.kind != TypedNodeKind::ListComp) {
-            const std::optional<ResolvedType>& t = n.type;
-            if (!t.has_value() || t->id.args.empty() || !hash_nothrow(t->id.args[0])) e.raise("hash@" + span_text(n));
+            if (!item_hash_nothrow(n.type)) e.raise("hash@" + span_text(n));
         }
         return e;
     }
@@ -903,7 +890,7 @@ private:
         case TypedNodeKind::SetExpr:
         case TypedNodeKind::DictExpr:
             children_into(n, e);
-            if (!n.type.has_value() || n.type->id.args.empty() || !hash_nothrow(n.type->id.args[0])) {
+            if (!item_hash_nothrow(n.type)) {
                 e.raise("hash@" + span_text(n));
             }
             return e;
@@ -935,7 +922,7 @@ private:
         auto bind = [&](const TypedNode& t, auto& self) -> void {
             if (t.kind == TypedNodeKind::Name) {
                 frame_names_.insert(t.ast->string_field("id").value_or(""));
-            } else if (t.kind == TypedNodeKind::TupleExpr || t.kind == TypedNodeKind::ListExpr) {
+            } else if (t.kind == TypedNodeKind::TupleExpr) {
                 for (const TypedNode& c : t.children) self(c, self);
             }
         };
@@ -965,11 +952,7 @@ private:
     Effect default_expr_effect(TypedModule& typed, const AstNode* expr) {
         // The checker typed every default but a literal (TypedModule::default_values).
         if (expr == nullptr || expr->kind() == "Constant") return {};
-        const auto found = typed.default_values.find(expr);
-        if (found != typed.default_values.end()) return classify(found->second.value);
-        Effect e;
-        e.raise("default@" + std::to_string(expr->span().line.value_or(0)));
-        return e;
+        return classify(typed.default_values.at(expr).value);
     }
 
     // Every binding of a name in a function's own scope, from the source. A name declared global counts twice, which
@@ -1110,7 +1093,7 @@ private:
         for (auto& [cname, ci] : iface.classes) {
             Fact f;
             for (const natpy::sema::ResolvedField& field : ci.fields) {
-                if (!field.has_default && !field.has_default_factory) continue;
+                if (!field.has_default) continue;
                 f.local.merge(default_expr_effect(typed, field.default_expr));
                 if (field.has_default_factory) f.local.raise("default-factory");
             }
@@ -1188,30 +1171,25 @@ private:
         auto it = facts_.find(d);
         if (it != facts_.end()) return it->second.value;
         if (d.kind == DepKind::Fields) {
-            const ClassInterface* ci = class_of(interfaces_, d.key);
-            return ci != nullptr && ci->field_defaults_nothrow;
+            return class_of(interfaces_, d.key).field_defaults_nothrow;
         }
         ClassInterface* owner = nullptr;
-        const ResolvedFunction* rf = find_function(interfaces_, d.key, &owner);
-        if (rf == nullptr) return false;
-        if (d.kind == DepKind::Slot) return slot_noexcept(d.key, *rf, owner);
-        if (d.kind == DepKind::Gen) return rf->gen_body_nothrow;
-        return d.kind == DepKind::Body ? rf->nothrow : rf->defaults_nothrow;
+        const ResolvedFunction& rf = function_of(interfaces_, d.key, &owner);
+        if (d.kind == DepKind::Slot) return slot_noexcept(rf, *owner);  // a method's: only those are overridden
+        if (d.kind == DepKind::Gen) return rf.gen_body_nothrow;
+        return d.kind == DepKind::Body ? rf.nothrow : rf.defaults_nothrow;
     }
 
     // Whether the vtable slot `rf` (declared on `owner`) occupies is `noexcept`: explicit, or a getter whose
     // root is (noexcept-inference.md §4).
-    bool slot_noexcept(const std::string& key, const ResolvedFunction& rf, const ClassInterface* owner) {
+    bool slot_noexcept(const ResolvedFunction& rf, const ClassInterface& owner) {
         if (rf.noexcept_spec == NoexceptSpec::On) return true;
-        if (owner == nullptr) return false;
         if (!is_getter(rf) &&
-            natpy::sema::is_noexcept_slot(*owner, rf, [&](const TypeId& id) { return find_class(id); })) {
+            natpy::sema::is_noexcept_slot(owner, rf, [&](const TypeId& id) { return find_class(id); })) {
             return true;
         }
         if (rf.noexcept_spec == NoexceptSpec::Off || !is_getter(rf)) return false;
-        std::set<std::string> roots = root_getter_keys(*owner, rf.name);
-        if (roots.count(key) != 0 && roots.size() == 1) return getter_root_noexcept(key, rf);
-        return any_root_noexcept(*owner, rf.name);
+        return any_root_noexcept(owner, rf.name);
     }
 
     static bool is_getter(const ResolvedFunction& rf) { return rf.name.rfind("__natpy_get_", 0) == 0; }
@@ -1348,10 +1326,7 @@ private:
                 if (it == facts_.end()) continue;
                 const Effect& local = it->second.local;
                 std::string why = local.checked_reason;
-                for (const Dep& d : local.deps) {
-                    if (!why.empty()) break;
-                    if (!holds(d)) why = "calls " + d.key.substr(d.key.find("::") + 2) + ", which may raise";
-                }
+                if (why.empty()) why = failing_call(local);
                 if (why.empty()) {
                     if (std::optional<std::string> glue = glue_violation(body.body)) {
                         why = "its __emit_cpp__ glue calls `" + *glue + "`";
@@ -1409,14 +1384,18 @@ private:
         return reason.substr(0, at) + " at line " + reason.substr(at + 1, reason.find(':', at) - at - 1);
     }
 
+    // The first dependency of `e` that does not hold, in words; "" when all do.
+    std::string failing_call(const Effect& e) {
+        for (const Dep& d : e.deps) {
+            if (!holds(d)) return "calls " + d.key.substr(d.key.find("::") + 2) + ", which may raise";
+        }
+        return "";
+    }
+
     // Why `key`'s body may raise, in words: its first own source, else the first dependency that fails.
     std::string reason_suffix(const std::string& key) {
         const Effect& local = facts_.at({DepKind::Body, key}).local;
-        if (!local.reason.empty()) return " (" + describe_reason(local.reason) + ")";
-        for (const Dep& d : local.deps) {
-            if (!holds(d)) return " (calls " + d.key.substr(d.key.find("::") + 2) + ", which may raise)";
-        }
-        return "";
+        return " (" + (local.reason.empty() ? failing_call(local) : describe_reason(local.reason)) + ")";
     }
 
     void dump(TypedModule& typed) {
@@ -1427,12 +1406,8 @@ private:
             const Fact& f = facts_[{DepKind::Body, key}];
             std::string reason = f.local.reason;
             if (reason.empty() && !f.value) {
-                for (const Dep& d : f.local.deps) {
-                    if (!holds(d)) {
-                        reason = "dep:" + d.key;
-                        break;
-                    }
-                }
+                reason = "dep:" + std::find_if(f.local.deps.begin(), f.local.deps.end(),
+                                               [&](const Dep& d) { return !holds(d); })->key;
             }
             std::cerr << "noexcept: " << key << " nothrow=" << rf->nothrow << " emitted=" << emits_noexcept(*rf)
                       << " reason=" << reason << "\n";

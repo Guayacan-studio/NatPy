@@ -124,6 +124,13 @@ def test_popen_nonzero_exit_status() -> None:
         assert rc == 3
     else:
         assert rc == (3 << 8)          # CPython's os._wrap_close: returncode << 8
+        assert os.popen("kill -9 $$").close() == -9 << 8
+        assert os.popen("kill -1 $$").close() == -1 << 8
+
+
+def test_the_null_device_exists() -> None:
+    assert os.path.exists(os.devnull) and not os.path.isfile(os.devnull) and not os.path.isdir(os.devnull)
+    assert os.stat(os.devnull).st_size == 0
 
 
 def test_discovery(registry: ITestRegistry) -> None:
@@ -136,3 +143,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_kill_signal_zero_is_a_noop_on_posix, test_kill_signal_zero_is_a_noop_on_posix.__name__)
     registry.add_test_method(test_popen_reads_output_and_close_is_none_on_clean_exit, test_popen_reads_output_and_close_is_none_on_clean_exit.__name__)
     registry.add_test_method(test_popen_nonzero_exit_status, test_popen_nonzero_exit_status.__name__)
+    registry.add_test_method(test_the_null_device_exists, test_the_null_device_exists.__name__)

@@ -34,3 +34,18 @@ class Box[T]:
 
     def zip_with[U](self, *, other: U) -> tuple[T, U]:
         return (self.value, other)
+
+
+# Generic static and class methods, called through an instance of a class that another project may derive from.
+class Echo:
+    @staticmethod
+    def same[T](a: T) -> T:
+        return a
+
+    @classmethod
+    def also[T](cls, a: T) -> T:
+        return a
+
+
+def echoed(e: Echo) -> int:
+    return e.same(1) + e.also(2)

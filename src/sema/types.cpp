@@ -125,6 +125,10 @@ bool is_builtin_exception_name(const std::string& name) {
     return kBuiltinExceptions.count(name) != 0;
 }
 
+bool is_builtin_exception_id(const TypeId& id) {
+    return id.module.empty() && is_builtin_exception_name(id.name);
+}
+
 bool is_descriptorless_builtin_class(const ResolvedType& t) {
     if (t.is_none_marker) return true;
     if (!t.id.args.empty() || !(t.id.module.empty() || t.id.module == "builtins")) return false;
@@ -319,7 +323,7 @@ bool is_native_cpp_module(const std::string& module) {
 std::string type_id_display(const TypeId& id, bool with_nullable) {
     // `cython.float` and Python `float` share a bare name.
     std::string out = is_native_cpp_module(id.module) ? id.module + "." + id.name : id.name;
-    if (id.module.empty() && id.name == "Callable" && !id.args.empty()) {
+    if (id.module.empty() && id.name == "Callable") {
         // Spelled as written: `Callable[[A, B], R]`.
         out += "[[";
         for (size_t i = 0; i + 1 < id.args.size(); ++i) {
@@ -1082,16 +1086,19 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
     std::vector<TypeId> args;
     // `None` as a class's type argument (`Future[None]`, `list[None]`) is the value type `builtins._NoneType`
     // (generics.md §7a); a `Callable`'s result keeps its own.
-    size_t written = 0;
+    bool unresolved = false;
     const std::function<void(const AstNode&)> push_arg = [&](const AstNode& elt) {
         // The parameter list of a `Callable[[A, B], R]`, whose arguments are `A, B, R`.
         if (elt.kind() == "List") {
             for (const AstNode& param : elt.nodes("elts")) push_arg(param);
             return;
         }
-        ++written;
         std::optional<ResolvedType> r = resolve(&elt, diagnostics);
-        if (!r.has_value()) return;
+        if (!r.has_value()) {  // it has its own diagnostic
+            unresolved = true;
+            args.push_back(TypeId{"", "object", {}});
+            return;
+        }
         args.push_back(r->is_none_marker && form != "Callable" ? TypeId{"builtins", "_NoneType", {}} : r->id);
     };
     if (slice.kind() == "Tuple") {
@@ -1101,7 +1108,7 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
     }
     const auto wrong_count = [&](size_t expected) {
         error("'" + base_name + "[...]' expects " + std::to_string(expected) + " type argument(s), got " +
-              std::to_string(written));
+              std::to_string(args.size()));
     };
 
     if (native != nullptr && native->is_template()) {
@@ -1115,8 +1122,7 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
     // so this is the one place a constrained parameter's set is enforced (§6).
     const std::vector<std::string> param_names = class_type_params_by_name(base_name);
     if (!param_names.empty()) {
-        // An argument that did not resolve has its own diagnostic.
-        if (args.size() == written && (!append_default_type_args(base_name, args) || args.size() > param_names.size())) {
+        if (!append_default_type_args(base_name, args) || args.size() > param_names.size()) {
             wrong_count(param_names.size());
             args.resize(param_names.size(), TypeId{"", "object", {}});
         }
@@ -1136,8 +1142,8 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
 
     // `type Pair[T] = tuple[T, T]`; `Pair[int]` here.
     if (std::optional<GenericAliasInfo> alias = find_generic_alias(base_name, diagnostics, node.span())) {
-        if (!alias->resolved.has_value() || args.size() != written) return std::nullopt;
-        if (written < alias->type_param_names.size()) {
+        if (!alias->resolved.has_value() || unresolved) return std::nullopt;
+        if (args.size() < alias->type_param_names.size()) {
             wrong_count(alias->type_param_names.size());
             return std::nullopt;
         }
@@ -1171,7 +1177,8 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
         diagnostics.insert(diagnostics.end(), unnamed.begin(), unnamed.end());
         return std::nullopt;
     }
-    if (args.size() != written) return std::nullopt;
+    if (unresolved) return std::nullopt;
+    if (form == "Callable" && args.empty()) return error("'Callable' names no result here: write 'Callable[[], None]'");
     ResolvedType rt;
     rt.id = TypeId{container ? "builtins" : "", container ? base_name : form, std::move(args)};
     rt.category = TypeCategory::Reference;  // always heap-allocated

@@ -10,6 +10,8 @@ namespace natpy::codegen {
 // braces, brackets and identifiers inside them are not seen. Same length as `code`, so an index into the result is
 // one into `code`. A `'` after a digit is a digit separator, not a literal.
 std::string blank_comments_and_literals(std::string code);
+// The same with every preprocessor line blanked too, the lines it continues on included.
+std::string blank_all_but_code(const std::string& code);
 
 // `text`, a rendered C++ expression, with the capture-default (`[&]` -> `[]`, `[=, x = e]` -> `[x = e]`) of every
 // lambda that is outside every lambda body. C++ allows a capture-default only on a lambda whose innermost enclosing

@@ -21,6 +21,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -37,6 +38,9 @@
 #include "type_id.h"
 
 namespace NatPy {
+namespace builtins {
+class str;
+}
 namespace rt {
 
 class type;
@@ -65,7 +69,7 @@ struct NatpyDynOps {
     std::string (*repr)(void* self);
     std::string (*str)(void* self);
     std::string (*format)(void* self, std::string_view spec);
-    bool (*eq)(void* self, object* other);
+    int (*eq)(void* self, object* other);  // 0 or 1, -1 when its `==` takes no such operand
     size_t (*hash)(void* self);
     bool (*truthy)(void* self);  // null: every instance is true
     NatpyItems (*items)(void* self, NatpyItemSink& sink);  // null: no builtin container
@@ -73,6 +77,8 @@ struct NatpyDynOps {
     // class outside the hierarchies that dispatch comparisons (classes-inheritance.md §5e).
     int (*compare)(void* self, object* other, unsigned op);
     bool eq_is_identity;  // `==` is `object`'s own, which runs none of the user's code
+    bool eq_takes_none;  // `==` may answer for None: any other is not asked
+    bool eq_is_builtin;  // `==` of a number or a str, which runs none of the user's code either
 };
 
 struct alignas(64) TypeInfo {
@@ -363,12 +369,56 @@ struct layout {
 // agree: identity is the id, never the address).
 [[noreturn]] inline void natpy_format_unsupported(const std::string& type_name);  // format_spec.h
 
+// The operand of a comparison dunder whose parameter admits None and names a base of the operand's class
+// (`other: object | None`): C++ does not chain Ref<T> -> Ref<U> -> NullableRef<U>.
+template <typename T>
+struct NatpyNullableOperand {
+    const Ref<T>& ref;
+    template <typename U>
+        requires std::is_convertible_v<Ref<T>, Ref<U>>
+    operator NullableRef<U>() const {
+        return NullableRef<U>(Ref<U>(ref));
+    }
+};
+// `self.operator OP(other)`, the class's own comparison dunder; no candidate where it takes no such operand.
+#define NATPY_RT_CALL_COMPARISON(NAME, OP)                                              \
+    template <typename T, typename U>                                                  \
+        requires requires(T& t, const Ref<U>& o) { t.operator OP(o); }                 \
+    NATPY_RT_FORCE_INLINE decltype(auto) NAME(T& self, const Ref<U>& other) {          \
+        return self.operator OP(other);                                                \
+    }                                                                                  \
+    template <typename T, typename U>                                                  \
+        requires(!requires(T& t, const Ref<U>& o) { t.operator OP(o); } &&             \
+                 requires(T& t, NatpyNullableOperand<U> o) { t.operator OP(o); })      \
+    NATPY_RT_FORCE_INLINE decltype(auto) NAME(T& self, const Ref<U>& other) {          \
+        return self.operator OP(NatpyNullableOperand<U>{other});                       \
+    }
+NATPY_RT_CALL_COMPARISON(natpy_call_eq, ==)
+NATPY_RT_CALL_COMPARISON(natpy_call_ne, !=)
+NATPY_RT_CALL_COMPARISON(natpy_call_lt, <)
+NATPY_RT_CALL_COMPARISON(natpy_call_le, <=)
+NATPY_RT_CALL_COMPARISON(natpy_call_gt, >)
+NATPY_RT_CALL_COMPARISON(natpy_call_ge, >=)
+#undef NATPY_RT_CALL_COMPARISON
+
+// Asked where the other operand turned out to be None. Neither side is an instance of the other's class.
+template <typename T>
+concept NatpyEqTakesNone = requires(T& t) {
+    { t.operator==(nullptr) } -> std::same_as<bool>;
+};
+
 namespace ti_detail {
 // `D`'s NatpyDynOps entries: its own hooks when `D` itself declares them (`using natpy_own_dyn = D;`: a box, a variance
 // view), else the dunder-or-default helpers every compiled class used (repr.h, format_spec.h, collections.h).
 template <class D>
 consteval bool has_own_dyn() {
     if constexpr (requires { typename D::natpy_own_dyn; }) return std::is_same_v<typename D::natpy_own_dyn, D>;
+    else return false;
+}
+
+template <class D>
+consteval bool is_number_box() {
+    if constexpr (has_own_dyn<D>() && requires(D& x) { x.value; }) return std::is_arithmetic_v<std::remove_cvref_t<decltype(std::declval<D&>().value)>>;
     else return false;
 }
 
@@ -402,12 +452,17 @@ struct dyn_entries {
             return natpy_dynamic_format_utf8_of(d(self), spec);
         }
     }
-    static bool eq(void* self, object* other) {
+    static int eq(void* self, object* other) {
         if constexpr (own) return d(self)->natpy_own_eq(other);
-        else return natpy_dynamic_eq_of(d(self), other);
+        else return natpy_eq_answer(d(self), other);
     }
     static constexpr bool eq_is_identity =
-        !own && !requires(D& x, const Ref<D>& o) { { x.operator==(o) } -> std::convertible_to<bool>; };
+        !own && !requires(D& x, const Ref<D>& o) { { natpy_call_eq(x, o) } -> std::convertible_to<bool>; };
+    static constexpr bool eq_takes_none = [] {
+        if constexpr (own) return !is_number_box<D>();
+        else return NatpyEqTakesNone<D>;
+    }();
+    static constexpr bool eq_is_builtin = is_number_box<D>() || std::is_same_v<D, NatPy::builtins::str>;
     static size_t hash(void* self) {
         if constexpr (own) return d(self)->natpy_own_hash();
         else return natpy_dynamic_hash_of(d(self));
@@ -422,10 +477,8 @@ struct dyn_entries {
         if constexpr (own) return d(self)->natpy_own_items(sink);
         else return d(self)->natpy_put_items(sink);
     }
-    static constexpr bool has_items = [] {
-        if constexpr (own) return requires(D& x, NatpyItemSink& sink) { x.natpy_own_items(sink); };
-        else return requires(D& x, NatpyItemSink& sink) { x.natpy_put_items(sink); };
-    }();
+    static constexpr bool has_items = own ? requires(D& x, NatpyItemSink& sink) { x.natpy_own_items(sink); }
+                                          : requires(D& x, NatpyItemSink& sink) { x.natpy_put_items(sink); };
 };
 
 // `D`'s comparison dunders for NatpyDynOps::compare: each called with `other` as the class its parameter names.
@@ -446,33 +499,54 @@ struct dyn_compare {
         P* const o = natpy_try_cast<P>(other);
         return o == nullptr ? -1 : static_cast<int>(op(*self, natpy_self_ref(o)));
     }
-#define NATPY_RT_DYN_COMPARE(BIT, OP)                                                                                 \
-    if (op == BIT) {                                                                                                  \
-        if constexpr (requires(D& x, const Ref<D>& o) { { x.operator OP(o) } -> std::same_as<bool>; }) {              \
-            const auto run = [](D& x, const auto& o) { return x.operator OP(o); };                                    \
-            if constexpr (requires { param_of(&D::operator OP); }) {                                                  \
-                return call(self, other, [] { return &D::operator OP; }, run);                                        \
-            } else {                                                                                                  \
-                return call(self, other, [] { return static_cast<bool (D::*)(Ref<D>)>(nullptr); }, run);              \
-            }                                                                                                         \
-        }                                                                                                             \
-        return -1;                                                                                                    \
+#define NATPY_RT_DYN_COMPARE(BIT, OP, CALL)                                                                            \
+    if (op == BIT) {                                                                                                   \
+        if constexpr (requires(D& x, const Ref<D>& o) { { CALL(x, o) } -> std::same_as<bool>; }) {                     \
+            const auto run = [](D& x, const auto& o) { return CALL(x, o); };                                           \
+            if constexpr (requires { param_of(&D::operator OP); }) {                                                   \
+                return call(self, other, [] { return &D::operator OP; }, run);                                         \
+            } else {                                                                                                   \
+                return call(self, other, [] { return static_cast<bool (D::*)(Ref<D>)>(nullptr); }, run);               \
+            }                                                                                                          \
+        }                                                                                                              \
+        return -1;                                                                                                     \
     }
     static int entry(void* p, object* other, unsigned op) {
         D* const self = static_cast<D*>(p);
-        NATPY_RT_DYN_COMPARE(NATPY_BELOW_EQ, ==)
-        NATPY_RT_DYN_COMPARE(NATPY_BELOW_NE, !=)
-        NATPY_RT_DYN_COMPARE(NATPY_BELOW_LT, <)
-        NATPY_RT_DYN_COMPARE(NATPY_BELOW_LE, <=)
-        NATPY_RT_DYN_COMPARE(NATPY_BELOW_GT, >)
-        NATPY_RT_DYN_COMPARE(NATPY_BELOW_GE, >=)
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_EQ, ==, natpy_call_eq)
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_NE, !=, natpy_call_ne)
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_LT, <, natpy_call_lt)
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_LE, <=, natpy_call_le)
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_GT, >, natpy_call_gt)
+        NATPY_RT_DYN_COMPARE(NATPY_BELOW_GE, >=, natpy_call_ge)
         return -1;
     }
 #undef NATPY_RT_DYN_COMPARE
 };
+// The orderings a value type declares, for its box: two boxes of the one type.
+template <class T>
+concept orders_values = requires(T& a, const T& b) { { a.operator<(b) } -> std::same_as<bool>; } ||
+                        requires(T& a, const T& b) { { a.operator<=(b) } -> std::same_as<bool>; } ||
+                        requires(T& a, const T& b) { { a.operator>(b) } -> std::same_as<bool>; } ||
+                        requires(T& a, const T& b) { { a.operator>=(b) } -> std::same_as<bool>; };
+template <class D>
+int compare_boxes(void* p, object* other, unsigned op) {
+    auto& a = static_cast<D*>(p)->value;
+    D* const box = natpy_try_cast<D>(other);
+    if (box == nullptr) return -1;
+    const auto& b = box->value;
+    if constexpr (requires { a.operator<(b); }) if (op == NATPY_BELOW_LT) return a.operator<(b);
+    if constexpr (requires { a.operator<=(b); }) if (op == NATPY_BELOW_LE) return a.operator<=(b);
+    if constexpr (requires { a.operator>(b); }) if (op == NATPY_BELOW_GT) return a.operator>(b);
+    if constexpr (requires { a.operator>=(b); }) if (op == NATPY_BELOW_GE) return a.operator>=(b);
+    return -1;
+}
 template <class D>
 consteval auto compare_of() -> decltype(NatpyDynOps::compare) {
-    if constexpr (requires { D::natpy_redefined_below; } || requires(D& x, const Ref<D>& o) { x.operator!=(o); }) {
+    if constexpr (has_own_dyn<D>() && requires(D& x) { requires orders_values<std::remove_cvref_t<decltype(x.value)>>; }) {
+        return &compare_boxes<D>;
+    } else
+    if constexpr (requires { D::natpy_redefined_below; } || requires { D::natpy_orders; } || requires(D& x, const Ref<D>& o) { natpy_call_ne(x, o); }) {
         return &dyn_compare<D>::entry;
     } else {
         return nullptr;
@@ -497,7 +571,8 @@ const NatpyDynOps* dyn_ops_table() noexcept {
     static constexpr NatpyDynOps ops{&dyn_entries<D>::cls, &dyn_entries<D>::repr, &dyn_entries<D>::str,
                                      &dyn_entries<D>::format, &dyn_entries<D>::eq, &dyn_entries<D>::hash,
                                      truthy_of<D>(), items_of<D>(), compare_of<D>(),
-                                     dyn_entries<D>::eq_is_identity};
+                                     dyn_entries<D>::eq_is_identity, dyn_entries<D>::eq_takes_none,
+                                     dyn_entries<D>::eq_is_builtin};
     return &ops;
 }
 
@@ -516,11 +591,13 @@ NATPY_RT_API const NatpyDynOps* dyn_ops_of<type>() noexcept;
 // `type` subobject for a class object (a virtual base, so not at the complete object's address). Reached only from
 // `__natpy_ti__`, so a table's entries are compiled where `D`'s vtable is, not wherever `D`'s TypeInfo is named.
 template <class D>
-NatpyDynTarget dyn_target_of(D* d) noexcept {
+void set_dyn_target(D* d, NatpyDynTarget& out) noexcept {
     if constexpr (!has_own_dyn<D>() && std::is_base_of_v<type, D> && !std::is_same_v<D, type>) {
-        return {static_cast<type*>(d), dyn_ops_of<type>()};
+        out.self = static_cast<type*>(d);
+        out.ops = dyn_ops_of<type>();
     } else {
-        return {d, dyn_ops_of<D>()};
+        out.self = d;
+        out.ops = dyn_ops_of<D>();
     }
 }
 }  // namespace ti_detail
@@ -789,7 +866,7 @@ inline const TypeInfo* object::__natpy_ti__(unsigned op, NatpyDynTarget* dyn) co
         return nullptr;
     }
     if (op & NATPY_TI_OP_BIND) natpy_bind_type<object>(const_cast<object*>(this));
-    if (dyn != nullptr) *dyn = {const_cast<object*>(this), ti_detail::dyn_ops_of<object>()};
+    if (dyn != nullptr) ti_detail::set_dyn_target<object>(const_cast<object*>(this), *dyn);
     return natpy_type_info<object>();
 }
 
@@ -814,17 +891,47 @@ inline std::string object::natpy_dynamic_format_utf8(std::string_view spec) {
     __natpy_ti__(NATPY_TI_OP_NONE, &t);
     return t.ops->format(t.self, spec);
 }
-inline bool object::natpy_dynamic_eq(object* other) {
+// `self == other` by the class of `self` alone: 0 or 1, -1 when its `==` takes no such operand.
+inline int natpy_eq_answer_of(object* self, object* other) {
     NatpyDynTarget t;
-    __natpy_ti__(NATPY_TI_OP_NONE, &t);
+    self->__natpy_ti__(NATPY_TI_OP_NONE, &t);
     return t.ops->eq(t.self, other);
 }
-// Whether an item of a sequence that is read in place equals `other`: 0 or 1, -1 when answering runs code that may change the
-// sequence, so that the item has to be held first.
-inline int natpy_unheld_eq(object* item, object* other) {
+inline bool object::natpy_dynamic_eq(object* other) { return natpy_eq_answer_of(this, other) > 0; }
+inline bool natpy_object_equals_none(object* o) {
     NatpyDynTarget t;
+    o->__natpy_ti__(NATPY_TI_OP_NONE, &t);
+    return t.ops->eq_takes_none && t.ops->eq(t.self, nullptr) > 0;
+}
+// Python's `lhs == rhs` of two objects, either of them null for None: the right one is asked where the left one has no
+// answer, unless it could only repeat it.
+inline bool natpy_objects_eq(object* lhs, object* rhs) {
+    if (lhs == rhs) return true;
+    if (lhs == nullptr || rhs == nullptr) return natpy_object_equals_none(lhs != nullptr ? lhs : rhs);
+    NatpyDynTarget l;
+    lhs->__natpy_ti__(NATPY_TI_OP_NONE, &l);
+    if (!l.ops->eq_is_identity) {
+        if (const int answer = l.ops->eq(l.self, rhs); answer >= 0) return answer != 0;
+    }
+    NatpyDynTarget r;
+    rhs->__natpy_ti__(NATPY_TI_OP_NONE, &r);
+    return r.ops != l.ops && !r.ops->eq_is_identity && r.ops->eq(r.self, lhs) > 0;
+}
+// Whether an item of a sequence that is read in place equals `other`, either of them null for None: 0 or 1, or -1 when
+// answering runs code that may change the sequence, so that the item has to be held first.
+inline int natpy_unheld_eq(object* item, object* other) {
+    if (item == other) return 1;
+    NatpyDynTarget t;
+    if (item == nullptr || other == nullptr) {
+        (item != nullptr ? item : other)->__natpy_ti__(NATPY_TI_OP_NONE, &t);
+        return t.ops->eq_takes_none ? -1 : 0;
+    }
+    NatpyDynTarget o;
     item->__natpy_ti__(NATPY_TI_OP_NONE, &t);
-    return t.ops->eq_is_identity ? static_cast<int>(t.ops->eq(t.self, other)) : -1;
+    other->__natpy_ti__(NATPY_TI_OP_NONE, &o);
+    if (t.ops->eq_is_builtin && o.ops->eq_is_builtin) return t.ops->eq(t.self, other) > 0;
+    const auto runs_none = [](const NatpyDynOps& ops) { return ops.eq_is_identity || ops.eq_is_builtin; };
+    return runs_none(*t.ops) && runs_none(*o.ops) ? 0 : -1;
 }
 // The comparison dunder `op` of `o`'s own class: 0 or 1, -1 when it declares none that takes `other`.
 inline int natpy_own_compare(object* o, object* other, unsigned op) {

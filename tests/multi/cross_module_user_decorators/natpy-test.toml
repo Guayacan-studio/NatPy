@@ -4,4 +4,4 @@ main = "main"
 source-paths = ["."]
 summary = "cross-module user-defined decorators through from-import and qualified import, including both shapes, constants, metadata, stacking, and a None-returning target"
 exercises = ["function-decorators.md", "modules.md"]
-expect-stdout = ["A|from_imported|from_imported|decorated|from-import metadata", "C|same_named|same_named|decorated", "A|same_named|same_named|decorated|same-named metadata", "B|QUALIFIED|qualified", "B|QUALIFIED|qualified", "B|DEFAULT|defaulted", "B|OUTER|stacked", "A|stacked|stacked|decorated|stacked metadata", "B|NONE|decorated_none", "body|hello"]
+expect-stdout = ["A|from_imported|from_imported|decorated|from-import metadata", "C|same_named|same_named|decorated", "A|same_named|same_named|decorated|same-named metadata", "B|QUALIFIED|qualified", "B|QUALIFIED|qualified", "B|DEFAULT|defaulted", "B|OUTER|stacked", "A|stacked|stacked|decorated|stacked metadata", "B|NONE|decorated_none", "body|hello", "loud|b"]

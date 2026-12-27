@@ -38,7 +38,7 @@ std::string natpy_exception_str_utf8(E* e);
 // NTI identity of a runtime exception class and of its descriptor (type_info.h). The runtime's exceptions are
 // classes of module `builtins`, like the stdlib-compiled ones that derive from them.
 #define NATPY_RT_EXCEPTION_TYPE_INFO(Name, ...)                                           \
-    NATPY_RT_TYPE_INFO(Name)                                                              \
+    NATPY_RT_TYPE_INFO_OF_OWNER(Name)                                                     \
     static constexpr uint64_t natpy_type_id = ::NatPy::rt::natpy_type_hash("builtins." #Name); \
     static constexpr bool natpy_primary = true;                                           \
     static constexpr const char* natpy_qualname = #Name;                                  \
@@ -94,7 +94,7 @@ public:
     Exception() = default;
     void __init__(NatpyExceptionArgs args) {
         message_ = args.str_text;
-        args_ = std::move(args);
+        args_.emplace(std::move(args));
     }
     void __init__(std::string msg) {
         message_ = std::move(msg);
@@ -112,7 +112,6 @@ public:
         type_npy7() : NatPy::rt::type("Exception", "builtins", NatPy::rt::natpy_type_info<Exception>()) {}
     };
     NATPY_RT_API static NatPy::rt::Ref<type_npy7> s__class__();  // defined by the `builtins` owner
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
 };
 
 // Pythonic specific exceptions.
@@ -129,7 +128,6 @@ public:
         type_npy7() : NatPy::rt::type("LookupError", "builtins", NatPy::rt::natpy_type_info<LookupError>()) {}
     };
     NATPY_RT_API static NatPy::rt::Ref<type_npy7> s__class__();  // defined by the `builtins` owner
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
 };
 
 // str(KeyError(k)) is repr(k) for a single argument.
@@ -146,7 +144,6 @@ public:
         type_npy7() : NatPy::rt::type("KeyError", "builtins", NatPy::rt::natpy_type_info<KeyError>()) {}
     };
     NATPY_RT_API static NatPy::rt::Ref<type_npy7> s__class__();  // defined by the `builtins` owner
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
 };
 
 // Raised by natpy_unbox<T> when a Ref<object>'s runtime type tag does not match T.
@@ -162,7 +159,6 @@ public:
         type_npy7() : NatPy::rt::type("TypeError", "builtins", NatPy::rt::natpy_type_info<TypeError>()) {}
     };
     NATPY_RT_API static NatPy::rt::Ref<type_npy7> s__class__();  // defined by the `builtins` owner
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
 };
 
 // IndexError, ValueError, AssertionError, and NullPointerException are
@@ -182,7 +178,6 @@ public:
         type_npy7() : NatPy::rt::type("IndexError", "builtins", NatPy::rt::natpy_type_info<IndexError>()) {}
     };
     NATPY_RT_API static NatPy::rt::Ref<type_npy7> s__class__();  // defined by the `builtins` owner
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
 };
 
 class ValueError : public Exception {
@@ -197,7 +192,6 @@ public:
         type_npy7() : NatPy::rt::type("ValueError", "builtins", NatPy::rt::natpy_type_info<ValueError>()) {}
     };
     NATPY_RT_API static NatPy::rt::Ref<type_npy7> s__class__();  // defined by the `builtins` owner
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
 };
 
 class AssertionError : public Exception {
@@ -212,7 +206,6 @@ public:
         type_npy7() : NatPy::rt::type("AssertionError", "builtins", NatPy::rt::natpy_type_info<AssertionError>()) {}
     };
     NATPY_RT_API static NatPy::rt::Ref<type_npy7> s__class__();  // defined by the `builtins` owner
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
 };
 
 class NullPointerException : public ValueError {
@@ -226,7 +219,6 @@ public:
         type_npy7() : NatPy::rt::type("NullPointerException", "builtins", NatPy::rt::natpy_type_info<NullPointerException>()) {}
     };
     NATPY_RT_API static NatPy::rt::Ref<type_npy7> s__class__();  // defined by the `builtins` owner
-    NATPY_RT_API void __natpy_key_function__() override;  // shared-libraries.md I3, defined by the owner
 };
 
 // The one C++ type a NatPy exception is thrown as (exceptions.md §2): a carrier of the managed exception, so a
@@ -556,17 +548,12 @@ template <typename Tup>
 struct NatpyTupleHolds;
 template <typename... Ts>
 struct NatpyTupleHolds<std::tuple<Ts...>> : NatpyTupleVisitor {
-    size_t size = 0;
     size_t index = 0;
-    bool ok = true;
-    void natpy_tuple_size(size_t n) override {
-        size = n;
-        ok = ok && n == sizeof...(Ts);
-    }
+    bool ok = false;  // until a tuple of as many items reports itself
+    void natpy_tuple_size(size_t n) override { ok = n == sizeof...(Ts); }
     void natpy_tuple_item(const NullableRef<object>& item) override {
         static constexpr bool (*kChecks[])(const NullableRef<object>&) = {&natpy_object_holds<Ts>...};
-        if (ok && index < sizeof...(Ts)) ok = kChecks[index](item);
-        ++index;
+        if (ok) ok = kChecks[index++](item);
     }
 };
 }  // namespace detail
@@ -586,7 +573,7 @@ bool natpy_object_holds(const NullableRef<object>& v) {
         } else if constexpr (natpy_is_std_tuple_v<T>) {
             if (natpy_isa<Boxed<T>>(p)) return true;
             detail::NatpyTupleHolds<T> holds;
-            return p != nullptr && p->natpy_tuple_visit(holds) && holds.ok && holds.size == std::tuple_size_v<T>;
+            return p->natpy_tuple_visit(holds) && holds.ok;
         } else if constexpr (std::is_same_v<T, int64_t>) {
             return natpy_is_int(p);
         } else {

@@ -61,11 +61,11 @@ void settle_element(TypedNode& element, const TypeId& slot, const TypeOf& type_o
 }
 
 // The way of a branch to `whole`, the type of the conditional it belongs to.
-void settle_branch(TypedNode& branch, const ResolvedType& whole) {
+void settle_branch(TypedNode& branch, const ResolvedType& whole, const ClassLookup& lookup) {
     if (!branch.type.has_value()) return;
     Flow flow;
     flow.slot = whole;
-    flow.conversions = conversion_steps(type_after(branch.annotations.conversions, *branch.type), whole);
+    flow.conversions = conversion_steps(type_after(branch.annotations.conversions, *branch.type), whole, lookup);
     branch.annotations.join = std::move(flow);
 }
 
@@ -75,8 +75,8 @@ bool is_store_target(const TypedNode& node) {
     return ctx.kind() == "Store";
 }
 
-void settle(TypedNode& node, const TypeOf& type_of) {
-    for (TypedNode& c : node.children) settle(c, type_of);
+void settle(TypedNode& node, const TypeOf& type_of, const ClassLookup& lookup) {
+    for (TypedNode& c : node.children) settle(c, type_of, lookup);
     if (!node.type.has_value()) return;
     const std::vector<TypeId>& args = node.type->id.args;
     if (node.kind == TypedNodeKind::DictExpr && args.size() == 2) {  // a display nothing gave types has none
@@ -97,15 +97,15 @@ void settle(TypedNode& node, const TypeOf& type_of) {
         }
     } else if (node.kind == TypedNodeKind::IfExp && node.children.size() == 3) {
         if (is_bare(node.type->id, "Callable")) return;  // each branch builds the whole's function type
-        for (size_t i = 1; i < 3; ++i) settle_branch(node.children[i], *node.type);
+        for (size_t i = 1; i < 3; ++i) settle_branch(node.children[i], *node.type, lookup);
     } else if (node.kind == TypedNodeKind::BoolOp && !(is_bare(node.type->id, "bool") && !node.type->nullable)) {
-        for (TypedNode& c : node.children) settle_branch(c, *node.type);
+        for (TypedNode& c : node.children) settle_branch(c, *node.type, lookup);
     }
 }
 
 }  // namespace
 
-ConversionChain conversion_steps(const ResolvedType& from, const ResolvedType& to) {
+ConversionChain conversion_steps(const ResolvedType& from, const ResolvedType& to, const ClassLookup& lookup) {
     ConversionChain chain;
     if (from.is_none_marker || to.is_none_marker) return chain;
     if (from.is_generator && to.is_generator) return chain;  // one raw handle or the other
@@ -136,8 +136,21 @@ ConversionChain conversion_steps(const ResolvedType& from, const ResolvedType& t
         }
     } else if (is_python_number(to) || is_native_number(to)) {
         if (!to.nullable) chain.set(ConversionKind::Number, to);
-    } else if (is_handle(have) && is_handle(to) && !have.nullable && !is_bare(to.id, "Callable")) {
-        chain.set(ConversionKind::Upcast, non_null(to));
+    } else if (is_handle(have) && is_handle(to) && !is_bare(to.id, "Callable")) {
+        const std::optional<TypeId> base =
+            lookup ? find_base_instantiation(lookup, have.id, to.id.module, to.id.name) : std::nullopt;
+        const std::optional<ConversionPlan> plan =
+            base.has_value() && base->args != to.id.args ? plan_conversion(*base, non_null(to).id, lookup) : std::nullopt;
+        if (plan.has_value()) {
+            ResolvedType held = to;
+            held.id = *base;
+            held.set_nullable(have.nullable);
+            ResolvedType view = to;
+            view.set_nullable(have.nullable);
+            chain.set(ConversionKind::Variance, view, held);
+        } else if (!have.nullable) {
+            chain.set(ConversionKind::Upcast, non_null(to));
+        }
     }
     return chain;
 }
@@ -192,10 +205,10 @@ ResolvedType type_after(const ConversionChain& chain, ResolvedType have) {
     return have;
 }
 
-void settle_conversions(natpy::ir::TypedModule& module, const TypeOf& type_of) {
-    settle(module.top_level, type_of);
-    for (auto& [name, fn] : module.functions) settle(fn.body, type_of);
-    for (auto& [name, def] : module.default_values) settle(def.value, type_of);
+void settle_conversions(natpy::ir::TypedModule& module, const TypeOf& type_of, const ClassLookup& lookup) {
+    settle(module.top_level, type_of, lookup);
+    for (auto& [name, fn] : module.functions) settle(fn.body, type_of, lookup);
+    for (auto& [name, def] : module.default_values) settle(def.value, type_of, lookup);
 }
 
 }  // namespace natpy::sema

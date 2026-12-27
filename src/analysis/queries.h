@@ -16,9 +16,6 @@ namespace natpy::analysis {
 inline bool is_kind(const frontend::AstNode* n, std::string_view kind) {
     return n != nullptr && n->kind() == kind;
 }
-inline std::string kind_of(const frontend::AstNode* n) {
-    return n != nullptr ? n->kind() : std::string();
-}
 
 // The name a `Name` node reads or binds; "" for any other node.
 inline std::string name_read(const frontend::AstNode* n) {
@@ -74,6 +71,19 @@ inline bool is_named(const std::optional<sema::ResolvedType>& t, std::string_vie
 }
 inline bool is_generator(const std::optional<sema::ResolvedType>& t) {
     return t.has_value() && t->is_generator;
+}
+
+// --- Stores ---
+// Calls `visit` with each name, attribute and subscript the assignment or `for` target `t` stores to, left to right.
+template <typename Visit>
+void for_each_stored(const frontend::AstNode& t, Visit&& visit) {
+    if (t.kind() == "Tuple" || t.kind() == "List") {
+        for (const frontend::AstNode& e : t.nodes("elts")) for_each_stored(e, visit);
+    } else if (t.kind() == "Starred") {
+        for_each_stored(t.node("value"), visit);
+    } else {
+        visit(t);
+    }
 }
 
 }  // namespace natpy::analysis

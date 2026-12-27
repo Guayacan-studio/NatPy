@@ -680,11 +680,9 @@ class array[T: (int, float)](MutableSequence[T]):
     def count(self, value: T) -> int:
         total: int = 0
         __emit_cpp__("""
-        if (std::optional<T> key = NatPy::rt::natpy_lookup_key<T>(value)) {
-            int64_t n = this->natpy_len();
-            for (int64_t i = 0; i < n; ++i) {
-                if (this->natpy_load(i) == *key) total += 1;
-            }
+        const int64_t n = this->natpy_len();
+        for (int64_t i = 0; i < n; ++i) {
+            if (this->natpy_load(i) == value) total += 1;
         }
         """)
         return total

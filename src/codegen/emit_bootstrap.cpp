@@ -20,7 +20,7 @@
 // reached from `--main` has its `__natpy_init_module__` never called, so
 // its variables are never constructed -- matching CPython's import
 // semantics for an unreached module. The driver (T7.4) chooses the on-disk
-// path and calls writer.h's write_if_changed on the returned string; this
+// path and writes the returned string; this
 // file only produces the text.
 //
 // Everything the bootstrap names comes in through the entry module's header, which includes "natpy_rt/natpy.h"
@@ -28,24 +28,11 @@
 // exception that escapes the program the way CPython does: on stderr, exit status 1 (exceptions.md §2).
 #include "emit_bootstrap.h"
 
-#include <algorithm>
-#include <set>
 #include <sstream>
-#include <stdexcept>
 
 #include "type_mapping.h"
 
 namespace natpy::codegen {
-
-namespace {
-
-// True iff `name` appears in `vec` (linear scan; `all_modules` is small and
-// unsorted in the request as supplied by the driver).
-bool contains(const std::vector<std::string>& vec, const std::string& name) {
-    return std::find(vec.begin(), vec.end(), name) != vec.end();
-}
-
-}  // namespace
 
 std::string emit_uncaught_handlers(const std::string& indent, const std::string& rc, const std::string& prefix) {
     std::ostringstream out;
@@ -82,18 +69,7 @@ std::string emit_entry_body(const std::string& main_module) {
     return out.str();
 }
 
-std::string emit_bootstrap(const BootstrapRequest& req) {
-    // Validate up front per the header's "Throws" contract.
-    if (req.main_module.empty()) {
-        throw std::invalid_argument(
-            "emit_bootstrap: main_module is empty");
-    }
-    if (!contains(req.all_modules, req.main_module)) {
-        throw std::invalid_argument(
-            "emit_bootstrap: main_module '" + req.main_module +
-            "' is not present in all_modules");
-    }
-
+std::string emit_bootstrap(const std::string& main_module, const std::string& entry_name) {
     std::ostringstream out;
 
     // 1. Header banner -- matches emit_header.cpp's first line exactly.
@@ -103,17 +79,17 @@ std::string emit_bootstrap(const BootstrapRequest& req) {
     //    needs (its own imports' headers, transitively) comes in through
     //    it; modules not reachable from the entry point are neither
     //    included nor initialized.
-    out << "#include \"" << module_header_relpath(req.main_module) << "\"\n";
+    out << "#include \"" << module_header_relpath(main_module) << "\"\n";
     out << "#include \"natpy_rt/traceback_native.h\"\n";
 
     // 3. The entry function (emit_entry_body). A renamed entry (`entry_name`) keeps the body verbatim; only the
     //    signature line changes.
-    if (req.entry_name.empty() || req.entry_name == "main") {
+    if (entry_name.empty() || entry_name == "main") {
         out << "int main(int argc, char** argv) ";
     } else {
-        out << "extern \"C\" int " << req.entry_name << "(int argc, char** argv) ";
+        out << "extern \"C\" int " << entry_name << "(int argc, char** argv) ";
     }
-    out << emit_entry_body(req.main_module);
+    out << emit_entry_body(main_module);
 
     return out.str();
 }

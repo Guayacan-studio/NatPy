@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+natpy-flags = ["-fno-forward-decl-imports", "--no-line-directives", "--entry-name", "main"]
+summary = "a program built with whole headers, without line directives and with the entry function named as it is anyway; an operator that takes a class named like its own of another module"
+exercises = ["04-compiler-internals/cli.md", "03-semantics/modules.md §1", "03-semantics/operators-dunders.md §3"]

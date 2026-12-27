@@ -119,10 +119,7 @@ def _parse(localename: str) -> tuple[str | None, str | None]:
 
 def getlocale(category: int = LC_CTYPE) -> tuple[str | None, str | None]:
     """``(language code, encoding)`` of the current locale of *category*; ``(None, None)`` in the C locale."""
-    current: str | None = _c_setlocale(category, None)
-    if current is None:
-        return (None, None)
-    return _parse(current)
+    return _parse(setlocale(category))
 
 
 def getdefaultlocale() -> tuple[str | None, str | None]:

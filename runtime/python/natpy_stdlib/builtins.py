@@ -3445,6 +3445,8 @@ class frozenset[T](_BaseSet[T]):
     }
     """)
 
+    # The bare `frozenset(iterable)` is built as a display instead (emit_source.cpp); `frozenset[T](iterable)`,
+    # `builtins.frozenset(iterable)` and an alias's call run this.
     def __init__(self, iterable: _Iterable[T] | None = None) -> None:
         if iterable is not None:
             for item in iterable:

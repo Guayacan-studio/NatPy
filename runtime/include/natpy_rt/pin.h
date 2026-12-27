@@ -27,7 +27,7 @@ inline bool natpy_rt_pin_image(const void* address) noexcept {
                               static_cast<LPCWSTR>(address), &module) != 0;
 #else
     Dl_info info;
-    if (dladdr(address, &info) == 0 || info.dli_fname == nullptr) return false;
+    if (dladdr(address, &info) == 0) return false;
     // Opening the image again by name only bumps its reference count; RTLD_NODELETE makes that final.
     return dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE) != nullptr;
 #endif

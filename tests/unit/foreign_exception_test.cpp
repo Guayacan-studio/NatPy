@@ -13,6 +13,10 @@
 #include <system_error>
 #include <variant>
 
+#if !defined(_MSC_VER)
+#include <unwind.h>
+#endif
+
 #include "natpy_rt/detail/foreign_impl.h"
 #include "test_check.h"
 
@@ -105,11 +109,40 @@ void test_operating_system_errors() {
     NATPY_CHECK_EQ(foreign.message, other.message());
 }
 
+// What `catch (...)` takes of another language: no C++ class describes it.
+void test_exception_of_another_language() {
+#if !defined(_MSC_VER) && !defined(__EMSCRIPTEN__)
+    static _Unwind_Exception other{};
+    other.exception_class = 0x4e41545059545354;
+    other.exception_cleanup = [](_Unwind_Reason_Code, _Unwind_Exception*) {};
+    bool caught = false;
+    try {
+        _Unwind_RaiseException(&other);
+    } catch (...) {
+        caught = true;
+        NATPY_CHECK(natpy_classify_foreign().cls == NatpyForeignClass::Unknown);
+    }
+    NATPY_CHECK(caught);
+#endif
+}
+
+#if defined(_WIN32)
+void test_windows_errors() {
+    const NatpyForeignError unknown = classified(std::system_error(std::error_code(1150, std::system_category())));
+    NATPY_CHECK(unknown.cls == NatpyForeignClass::OSError && !unknown.error_number.has_value());
+    NATPY_CHECK_EQ(unknown.message, std::string("[WinError 1150]"));
+}
+#endif
+
 }  // namespace foreign_exception_test
 
 int main() {
     foreign_exception_test::test_library_classes();
     foreign_exception_test::test_derived_and_unrelated_classes();
     foreign_exception_test::test_operating_system_errors();
+    foreign_exception_test::test_exception_of_another_language();
+#if defined(_WIN32)
+    foreign_exception_test::test_windows_errors();
+#endif
     return natpy::test::finish("foreign_exception_test");
 }

@@ -1,0 +1,6 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "a default that depends on a type parameter, left out by a call of another module: a construction of the module's own constants, functions of it and of a module it imports, a static method and an empty iterable; also through super() of a subclass, generic or not"
+exercises = ["03-semantics/functions-and-calls.md §2, §6"]

@@ -69,7 +69,7 @@ std::string shorten_module_names(const std::string& text, const std::set<std::st
             if (next == std::string::npos || next >= end) break;
             size_t name_end = next + kRoot.size();
             while (is_ident_char(code[name_end])) ++name_end;
-            const bool qualified = next > 0 && (is_ident_char(code[next - 1]) || code[next - 1] == ':');
+            const bool qualified = is_ident_char(code[next - 1]) || code[next - 1] == ':';  // after a `namespace` line
             const bool found = !qualified && code.compare(name_end, 2, "::") == 0 &&
                                names.count(code.substr(next + kRoot.size(), name_end - next - kRoot.size())) != 0;
             out.append(text, at, next - at);
@@ -110,18 +110,19 @@ std::optional<Precedence> loosest_operator(std::string_view code) {
             i = std::min(code.find('"', i + 1), code.size() - 1);
             continue;
         }
+        const char previous = i > 0 ? code[i - 1] : ' ';
         if (c == '(' || c == '[' || c == '{') ++depth;
         if (c == ')' || c == ']' || c == '}') --depth;
         if (depth != 0) continue;
         if (code.substr(i).starts_with(kOperator) && i + kOperator.size() < code.size() &&
-            !is_ident_char(code[i + kOperator.size()]) && (i == 0 || !is_ident_char(code[i - 1]))) {
+            !is_ident_char(code[i + kOperator.size()]) && !is_ident_char(previous)) {
             i = code.find('(', i);  // the symbol of `a->operator<(b)` is part of a name
             if (i == std::string_view::npos) return std::nullopt;
             ++depth;
             continue;
         }
-        if (c == '<' && i > 0 && is_ident_char(code[i - 1])) ++angles;
-        if (c == '>' && angles > 0 && code[i - 1] != '-') --angles;
+        if (c == '<' && is_ident_char(previous)) ++angles;
+        if (c == '>' && angles > 0 && previous != '-') --angles;
         if (angles != 0) continue;
         if (c == ',' || c == ';' || c == '\n') return std::nullopt;
         if (c != ' ') continue;
@@ -276,6 +277,21 @@ std::string blank_comments_and_literals(std::string code) {
         }
     }
     return code;
+}
+
+std::string blank_all_but_code(const std::string& code) {
+    std::string out = blank_comments_and_literals(code);
+    bool directive = false;  // of a preprocessor directive, or one it continues on
+    for (size_t from = 0; from < out.size();) {
+        const size_t end = std::min(out.find('\n', from), out.size());
+        const std::string_view line(out.data() + from, end - from);
+        directive = directive || line.substr(std::min(line.find_first_not_of(" \t"), line.size())).starts_with("#");
+        const bool continues = line.ends_with("\\");
+        if (directive) std::fill(out.begin() + static_cast<std::ptrdiff_t>(from), out.begin() + static_cast<std::ptrdiff_t>(end), ' ');
+        directive = directive && continues;
+        from = end + 1;
+    }
+    return out;
 }
 
 std::string escape_line_directive_path(const std::string& path) {

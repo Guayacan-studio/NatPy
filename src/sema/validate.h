@@ -52,6 +52,9 @@ void check_final_inheritance(const natpy::frontend::ModuleOutline& outline, cons
                              const std::map<std::string, ResolvedInterface>& already_resolved_imports,
                              natpy::diagnostics::DiagnosticSink& diagnostics);
 
+// One message for each generic class `id` names without its type arguments: C++ has no type for a bare `list`.
+std::vector<std::string> missing_type_arguments(const TypeId& id, const ClassLookup& lookup);
+
 // A generic class named without its type arguments in a signature, a field, a base or a type parameter's default.
 void check_type_arguments(const ResolvedInterface& own, const std::map<std::string, ResolvedInterface>& imports,
                           natpy::diagnostics::DiagnosticSink& diagnostics);

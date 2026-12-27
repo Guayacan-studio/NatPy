@@ -142,10 +142,10 @@ class Party:
 
     def read_after_swap(self) -> int:
         # The C++ replaces the field while it still uses the object.
-        return __emit_cpp__[int]("party->swap() * 100 + hero->power()", party=self, hero=self.hero)
+        return __emit_cpp__[int]("party->swap_npy7() * 100 + hero->power()", party=self, hero=self.hero)
 
     def read_after_swap_statement(self, out: list[int]) -> None:
-        __emit_cpp__("party->swap(); out[0] = hero->power();", party=self, hero=self.hero, out=out)
+        __emit_cpp__("party->swap_npy7(); out[0] = hero->power();", party=self, hero=self.hero, out=out)
 
     def quiet_power(self) -> int:
         hero = self.hero

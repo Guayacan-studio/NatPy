@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "A project array module shadows the stdlib one: indexing its array[T] runs the project's code, so a loop holds on to no list while it does"
+exercises = ["05-stdlib/module-resolution.md", "04-compiler-internals/refcount-elision.md"]
+expect-stdout = ["32 3003", "15 [1, 2, 3] 3009"]

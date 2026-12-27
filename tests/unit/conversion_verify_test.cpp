@@ -2,8 +2,10 @@
 // and which are reported (conversion-ir.md §4). The harness runs the check over every fixture, where it stays silent.
 #include <initializer_list>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "../../src/analysis/conversion_verify.h"
 #include "../../src/sema/settle_conversions.h"
@@ -36,6 +38,11 @@ const TypeId kBase{"m", "Base", {}};
 const TypeId kSub{"m", "Sub", {}};
 const TypeId kValue{"m", "Value", {}};
 const TypeId kEnum{"m", "Color", {}};
+const TypeId kLevel{"m", "Level", {}};
+const TypeId kStr{"builtins", "str", {}};
+TypeId box(const TypeId& item) { return {"m", "Box", {item}}; }
+TypeId tuple(std::vector<TypeId> slots) { return {"", "tuple", std::move(slots)}; }
+const TypeId kIntBox{"m", "IntBox", {}};
 
 TypedNode value(const ResolvedType& have, const ResolvedType& slot) {
     TypedNode n;
@@ -70,6 +77,29 @@ std::string verify(TypedNode n, bool syntax = true) {
     members.id = kEnum;
     members.enum_kind = natpy::sema::EnumKind::Plain;
     interfaces["m"].classes.emplace("Color", members);
+    members.id = kLevel;
+    members.enum_kind = natpy::sema::EnumKind::IntEnum;
+    interfaces["m"].classes.emplace("Level", members);
+    // class Box[T]; class IntBox(Box[int])
+    TypeId item{"", "T", {}};
+    item.is_type_param = true;
+    ClassInterface generic;
+    generic.id = {"m", "Box", {}};
+    generic.type_params.emplace_back();
+    generic.type_params[0].name = "T";
+    interfaces["m"].classes.emplace("Box", generic);
+    ClassInterface ints;
+    ints.id = kIntBox;
+    ints.bases = {{box(kInt)}};
+    interfaces["m"].classes.emplace("IntBox", ints);
+    ClassInterface wrapped;  // class Pack[T](Box[T])
+    wrapped.id = {"m", "Pack", {}};
+    wrapped.type_params = generic.type_params;
+    wrapped.bases = {{box(item)}};
+    interfaces["m"].classes.emplace("Pack", wrapped);
+    ClassInterface list;
+    list.id = {"builtins", "list", {}};
+    interfaces["builtins"].classes.emplace("list", list);
     TypedModule module;
     module.top_level.kind = TypedNodeKind::Block;
     module.top_level.children.push_back(std::move(n));
@@ -89,6 +119,33 @@ void test_implicit_flows() {
     NATPY_CHECK(!verify(value(type(kSub, true), type(kSub))).empty());
 }
 
+void test_numbers() {
+    const TypeId boolean{"", "bool", {}};
+    NATPY_CHECK_EQ(verify(value(type(boolean), type(kInt))), std::string());
+    NATPY_CHECK(!verify(value(type(kInt), type(boolean))).empty());
+    // Only an IntEnum's member is a number.
+    NATPY_CHECK_EQ(verify(value(type(kLevel), type(kInt))), std::string());
+    NATPY_CHECK(!verify(value(type(kEnum), type(kInt))).empty());
+    NATPY_CHECK(!verify(value(type(kInt), type(kBase))).empty());
+}
+
+void test_generic_bases() {
+    NATPY_CHECK_EQ(verify(value(type(kIntBox), type(box(kInt)))), std::string());
+    NATPY_CHECK(!verify(value(type(kIntBox), type(box(kFloat)))).empty());
+    NATPY_CHECK(!verify(value(type(box(kInt)), type(box(kFloat)))).empty());
+    TypeId nullable = kSub;
+    nullable.nullable = true;
+    NATPY_CHECK(!verify(value(type(box(nullable)), type(box(kSub)))).empty());
+    // A bare `Box` is what an empty display was typed as: of its own class, not of a subclass.
+    NATPY_CHECK_EQ(verify(value(type(box(kInt)), type({"m", "Box", {}}))), std::string());
+    NATPY_CHECK(!verify(value(type(kIntBox), type({"m", "Box", {}}))).empty());
+    // A bare `Pack` is a `Box[T]` of a parameter nothing bound.
+    NATPY_CHECK_EQ(verify(value(type({"m", "Pack", {}}), type(box(kInt)))), std::string());
+    // C++ judges the class values.
+    NATPY_CHECK_EQ(verify(value(type({"builtins", "type", {kSub}}), type({"builtins", "type", {}}))), std::string());
+    NATPY_CHECK_EQ(verify(value(type({"builtins", "type", {}}), type(kBase))), std::string());
+}
+
 // std::tuple converts a handle to an `object` one, and nothing else.
 void test_tuple_slots() {
     const auto pair = [](TypeId first) { return type({"", "tuple", {std::move(first), kInt}}); };
@@ -96,11 +153,28 @@ void test_tuple_slots() {
     nullable_sub.nullable = true;
     NATPY_CHECK_EQ(verify(value(pair(kSub), pair(kObject))), std::string());
     NATPY_CHECK_EQ(verify(value(pair(kSub), pair(kBase))), std::string());
+    NATPY_CHECK(!verify(value(pair(kSub), type(tuple({kSub})))).empty());
     for (const TypeId& first : {kValue, kEnum, kInt, nullable_sub}) NATPY_CHECK(!verify(value(pair(first), pair(kObject))).empty());
 }
 
 void test_syntax() {
     NATPY_CHECK(verify(value(type(kInt), type(kInt)), /*syntax=*/false).find("has no syntax") != std::string::npos);
+}
+
+void test_containers_of_nothing() {
+    const TypeId list{"builtins", "list", {}};
+    const TypeId nested{"builtins", "list", {list}};
+    const TypeId unknown{"builtins", "set", {}};  // `--no-stdlib` has no such class
+    NATPY_CHECK(verify(value(type(list), type(list))).find("does not say what it holds") != std::string::npos);
+    NATPY_CHECK(verify(value(type(nested), type(nested))).find("does not say what it holds") != std::string::npos);
+    NATPY_CHECK_EQ(verify(value(type(unknown), type(unknown))), std::string());
+    // Each call says what the C++ generic lambda builds.
+    TypedNode lambda = value(type(kInt), type(kInt));
+    lambda.kind = TypedNodeKind::Lambda;
+    lambda.type.reset();
+    lambda.annotations.slot.reset();
+    lambda.children.push_back(value(type(list), type(list)));
+    NATPY_CHECK_EQ(verify(std::move(lambda)), std::string());
 }
 
 void test_steps() {
@@ -116,6 +190,55 @@ void test_steps() {
     TypedNode nullable = value(type(kInt, true), type(kObject));
     nullable.annotations.conversions.set(ConversionKind::Box);
     NATPY_CHECK(!verify(nullable).empty());
+}
+
+// `have` through one step of `kind` to `to` into `slot`.
+std::string through(const ResolvedType& have, ConversionKind kind, const ResolvedType& to, const ResolvedType& slot,
+                    std::optional<ResolvedType> from = std::nullopt) {
+    TypedNode n = value(have, slot);
+    n.annotations.conversions.set(kind, to, std::move(from));
+    return verify(n);
+}
+
+void test_step_sources() {
+    // What a step starts from has to be what the value is.
+    NATPY_CHECK_EQ(through(type(kSub), ConversionKind::Upcast, type(kBase), type(kBase)), std::string());
+    NATPY_CHECK(through(type(kBase), ConversionKind::Upcast, type(kSub), type(kSub)).find("conversions: upcast") != std::string::npos);
+    NATPY_CHECK_EQ(through(type(kIntBox), ConversionKind::Variance, type(box(kFloat)), type(box(kFloat)), type(box(kInt))),
+                   std::string());
+    NATPY_CHECK(through(type(kIntBox), ConversionKind::Variance, type(box(kFloat)), type(box(kFloat)), type(box(kStr)))
+                    .find("conversions: variance") != std::string::npos);
+    // A value that is not None where the step's source could be.
+    NATPY_CHECK_EQ(through(type(kIntBox), ConversionKind::Variance, type(box(kFloat)), type(box(kFloat)), type(box(kInt), true)),
+                   std::string());
+    // A type parameter is what its instantiation makes it.
+    TypeId item{"", "T", {}};
+    item.is_type_param = true;
+    NATPY_CHECK_EQ(through(type(item), ConversionKind::Upcast, type(kSub), type(kSub)), std::string());
+    NATPY_CHECK_EQ(through(type(kIntBox), ConversionKind::Variance, type(box(kFloat)), type(box(kFloat)), type(box(item))),
+                   std::string());
+    TypedNode twice = value(type(kBase), type(kSub));
+    twice.annotations.conversions.set(ConversionKind::Upcast, type(item));  // not judged, nor what is left
+    NATPY_CHECK_EQ(verify(twice), std::string());
+    // Every step is named.
+    twice = value(type(kInt), type(kSub));
+    twice.annotations.conversions.set(ConversionKind::Number, type(kFloat));
+    twice.annotations.conversions.set(ConversionKind::Box);
+    NATPY_CHECK(verify(twice).find("conversions: number, box") != std::string::npos);
+    // An unboxed value is checked at run time.
+    TypedNode unboxed = value(type(kObject), type(kInt));
+    unboxed.annotations.conversions.set(ConversionKind::Unbox);
+    NATPY_CHECK_EQ(verify(unboxed), std::string());
+}
+
+void test_none() {
+    ResolvedType none = type({"", "None", {}});
+    none.is_none_marker = true;
+    TypedNode boxed = value(none, type(kObject));
+    boxed.annotations.conversions.set(ConversionKind::Box);
+    NATPY_CHECK(!verify(boxed).empty());
+    boxed.annotations.slot = type(kObject, true);
+    NATPY_CHECK_EQ(verify(boxed), std::string());
 }
 
 natpy::ir::Flow flow(const ResolvedType& slot, std::initializer_list<ConversionKind> steps) {
@@ -183,9 +306,14 @@ void test_reads() {
 
 int main() {
     test_implicit_flows();
+    test_numbers();
+    test_generic_bases();
     test_tuple_slots();
     test_syntax();
+    test_containers_of_nothing();
     test_steps();
+    test_step_sources();
+    test_none();
     test_branches();
     test_comparison_operands();
     test_reads();

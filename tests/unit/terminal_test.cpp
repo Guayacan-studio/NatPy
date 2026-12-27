@@ -14,7 +14,11 @@
 #include <string>
 #include <vector>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <unistd.h>
 #endif
 
@@ -26,6 +30,13 @@ namespace cli = natpy::cli;
 namespace diag = natpy::diagnostics;
 
 namespace {
+
+diag::SourceSpan span_at(const std::string& file, int line, int column) {
+    diag::SourceSpan span(file);
+    span.line = line;
+    span.column = column;
+    return span;
+}
 
 cli::EnvLookup env_of(std::map<std::string, std::string> vars) {
     return [vars](const std::string& name) -> std::optional<std::string> {
@@ -175,14 +186,14 @@ void test_render_human() {
                                                     "      return x\n");
 
     // At the first and the last line the excerpt has no line before or after.
-    diag::SourceSpan first(source.string(), 1, 1);
+    diag::SourceSpan first = span_at(source.string(), 1, 1);
     std::ostringstream at_first;
     diag::render_human({diag::Diagnostic(diag::Severity::Error, diag::Stage::Check, "m", first)}, at_first,
                        cli::Style(false), true);
     NATPY_CHECK_EQ(at_first.str(), source.string() + ":1:1: error: m [check]\n"
                                                      "  def f() -> int: <--\n"
                                                      "      x: int = \"oops\"\n");
-    diag::SourceSpan last(source.string(), 3, 5);
+    diag::SourceSpan last = span_at(source.string(), 3, 5);
     std::ostringstream at_last;
     diag::render_human({diag::Diagnostic(diag::Severity::Error, diag::Stage::Check, "m", last)}, at_last,
                        cli::Style(false), true);
@@ -206,7 +217,7 @@ void test_render_human() {
 
 // The formats a program reads, and every combination of what a diagnostic may lack.
 void test_machine_formats() {
-    diag::SourceSpan whole("a \"b\".py", 3, 4);
+    diag::SourceSpan whole = span_at("a \"b\".py", 3, 4);
     whole.end_line = 5;
     whole.end_column = 6;
     diag::SourceSpan line_only("/x/b.py");
@@ -280,6 +291,38 @@ void test_process_style() {
     NATPY_CHECK(!cli::terminal_style().enabled());
 }
 
+#if defined(_WIN32)
+// A console of the test's own: natpy's text needs its output in UTF-8 and its escapes rendered.
+void test_windows_console() {
+    FreeConsole();
+    NATPY_REQUIRE(AllocConsole());
+    const HANDLE console = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                       OPEN_EXISTING, 0, nullptr);
+    NATPY_REQUIRE(console != INVALID_HANDLE_VALUE);
+    const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    const HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+    const auto start = [&](HANDLE stdout_handle, HANDLE stderr_handle) {
+        SetConsoleOutputCP(437);
+        SetConsoleMode(console, ENABLE_PROCESSED_OUTPUT);
+        SetStdHandle(STD_OUTPUT_HANDLE, stdout_handle);
+        SetStdHandle(STD_ERROR_HANDLE, stderr_handle);
+        cli::init_terminal(cli::ColorMode::On);
+        SetStdHandle(STD_OUTPUT_HANDLE, out);
+        SetStdHandle(STD_ERROR_HANDLE, err);
+        DWORD mode = 0;
+        GetConsoleMode(console, &mode);
+        return (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
+    };
+    NATPY_CHECK(!start(nullptr, INVALID_HANDLE_VALUE));  // neither is a console: it is left alone
+    NATPY_CHECK_EQ(GetConsoleOutputCP(), 437u);
+    NATPY_CHECK(!start(console, nullptr));  // the diagnostics go elsewhere, and only they are styled
+    NATPY_CHECK_EQ(GetConsoleOutputCP(), static_cast<UINT>(CP_UTF8));
+    NATPY_CHECK(start(nullptr, console));
+    NATPY_CHECK_EQ(GetConsoleOutputCP(), static_cast<UINT>(CP_UTF8));
+    cli::init_terminal(cli::ColorMode::Off);
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -290,5 +333,8 @@ int main() {
     test_render_human();
     test_machine_formats();
     test_process_style();
+#if defined(_WIN32)
+    test_windows_console();
+#endif
     return natpy::test::finish("terminal_test");
 }

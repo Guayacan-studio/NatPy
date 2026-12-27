@@ -193,7 +193,7 @@ def half_a_context_manager(x: Half) -> None:
 
 def deletes[S: (int, str)](s: S, v: vector[int], b: Box[int]) -> None:
     del s[0]  # ERR cannot delete subscript: class 'S' does not define '__delitem__'
-    del v[0]
+    del v[0]  # ERR cannot delete subscript: class 'cython.libcpp.vector[int]' does not define '__delitem__'
     del b[0]  # ERR 'Box[int]' object is not subscriptable  # ERR cannot delete subscript: class 'Box' does not define '__delitem__'
     del fn[0]
     del missing[0]  # ERR name 'missing' is not defined

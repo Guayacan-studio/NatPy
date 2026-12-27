@@ -441,6 +441,9 @@ generating code:
                           (rejected).             (rejected).
 ```
 
+Rule A holds the other way too: a class that is not a `@value_type` cannot inherit from one, whose struct is no `object`
+and has no identity to share.
+
 ## 6. Module top level is declarations-only; lazily-initialized module variables, `__main__()`, and the bootstrap TU
 
 Unlike CPython, **importing a NatPy module never runs arbitrary code.**

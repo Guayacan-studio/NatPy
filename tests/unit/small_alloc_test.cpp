@@ -1,6 +1,8 @@
 // Unit tests of the no-GC backend's small-block allocator (runtime/include/natpy_rt/detail/small_alloc.h): blocks are
 // aligned, distinct while alive and reused once freed, on the thread that allocated them, on another one and after a
 // thread has ended. Built once per memory backend; the GC backend does not use it and checks nothing here.
+#include <atomic>
+#include <new>
 #include <cstdint>
 #include <cstring>
 #include <set>
@@ -50,6 +52,45 @@ void test_sizes() {
     NATPY_CHECK_EQ(distinct.size(), held.size());
     // A size of 0 goes to the system, like any above the largest class.
     sa::deallocate(sa::allocate(0), 0);
+}
+
+// What a thread allocates and frees after its lists were given back goes through the pool.
+struct Late {
+    std::atomic<bool>* done;
+    ~Late() {
+        std::vector<Held> held;
+        for (int i = 0; i < 3; ++i) held.push_back(take(48, static_cast<unsigned char>(i + 1)));
+        const bool distinct = held[0].p != held[1].p && held[1].p != held[2].p && held[0].p != held[2].p;
+        done->store(distinct && intact(held[0]) && intact(held[1]) && intact(held[2]));
+        for (const Held& h : held) sa::deallocate(h.p, h.n);
+    }
+};
+void test_after_thread_end() {
+    std::atomic<bool> done{false};
+    std::thread([&done] {
+        thread_local Late late{&done};  // made before the thread's lists, so destroyed after them
+        (void)late;
+        sa::deallocate(sa::allocate(48), 48);
+    }).join();
+    NATPY_CHECK(done);
+}
+
+struct alignas(64) Wide {
+    char bytes[64];
+};
+void test_allocator() {
+    std::vector<Wide, sa::Allocator<Wide>> wide(3);
+    NATPY_CHECK(reinterpret_cast<uintptr_t>(wide.data()) % 64 == 0);
+    sa::Allocator<int64_t> numbers;
+    bool refused = false;
+    try {
+        (void)numbers.allocate(~size_t{0} / 4);
+    } catch (const std::bad_array_new_length&) {
+        refused = true;
+    }
+    NATPY_CHECK(refused);
+    const sa::Allocator<Wide> of_wide(numbers);  // any one frees what another gave
+    NATPY_CHECK(of_wide == numbers);
 }
 
 // Many more blocks than a thread keeps, freed by another thread, over and over: memory comes back through the pool.
@@ -108,6 +149,8 @@ void test_concurrent() {
 
 int main() {
     small_alloc_test::test_sizes();
+    small_alloc_test::test_after_thread_end();
+    small_alloc_test::test_allocator();
     small_alloc_test::test_cross_thread();
     small_alloc_test::test_concurrent();
     return natpy::test::finish("small_alloc_test");

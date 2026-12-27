@@ -464,7 +464,7 @@ def round_x_1_cython_int(x: cython.int) -> None:
 
 
 def sorted_at_1_2_key_set_color() -> None:
-    y = sorted([1, 2], key=Color)
+    y = sorted([1, 2], key=Color)  # ERR '<' not supported between instances of 'Color' and 'Color': sorted() compares the results of its key
 
 
 def list_filter_gen_2_at_1() -> None:

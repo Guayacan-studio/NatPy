@@ -10,7 +10,7 @@ import os
 import platform
 import tempfile
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from string.templatelib import Interpolation, Template, convert
 from threading import Event
 from typing import Callable, cast
@@ -59,6 +59,11 @@ def test_futures() -> None:
         while not running.running():
             pass
         assert _error(lambda: running.result(timeout=0.01)) == "TimeoutError"
+        # One is done and none has failed, so FIRST_EXCEPTION has nothing to report before its timeout.
+        quick = pool.submit(lambda: True)
+        assert quick.result(timeout=20.0)
+        done, not_done = wait([running, quick], timeout=0.01, return_when=FIRST_EXCEPTION)
+        assert done == {quick} and not_done == {running}
         gate.set()
         assert running.result(timeout=20.0) and running.exception() is None
         assert list(pool.map(lambda x: x + 1, [1, 2], timeout=20.0)) == [2, 3]

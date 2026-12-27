@@ -84,17 +84,18 @@ namespace os {
 // Environment, chdir, getpid, errno                                     //
 // ===================================================================== //
 
-inline char** environ_block() {
+// The `NAME=value` entries of the environment, ended by a null.
+inline char* const* environ_block() {
 #if defined(_WIN32)
-    return _environ;
+    char** const block = _environ;
 #elif defined(__APPLE__)
-    return *_NSGetEnviron();
+    char** const block = *_NSGetEnviron();
 #else
-    return ::environ;
+    char** const block = ::environ;
 #endif
+    static constexpr char* none[] = {nullptr};
+    return block != nullptr ? block : none;  // null after clearenv()
 }
-
-inline const char* getenv_(const char* name) { return std::getenv(name); }
 
 // os.putenv(name, value) -- sets `name=value` in the process environment,
 // overwriting. POSIX `setenv(..., overwrite=1)` / Windows `_putenv_s`.
@@ -146,26 +147,38 @@ inline int64_t getpid_() {
 #endif
 }
 
+#if defined(_WIN32)
+// The errno CPython gives each range of Win32 errors (PC/errmap.h); any other is EINVAL.
+struct Win32Errno {
+    DWORD first, last;
+    int error;
+};
+inline constexpr Win32Errno kWin32Errnos[] = {
+        {2, 3, ENOENT}, {4, 4, EMFILE}, {5, 5, EACCES}, {6, 6, EBADF}, {7, 9, ENOMEM}, {10, 10, E2BIG},
+        {11, 11, ENOEXEC}, {15, 15, ENOENT}, {16, 16, EACCES}, {17, 17, EXDEV}, {18, 18, ENOENT}, {19, 36, EACCES},
+        {53, 53, ENOENT}, {65, 65, EACCES}, {67, 67, ENOENT}, {80, 80, EEXIST}, {82, 83, EACCES}, {89, 89, EAGAIN},
+        {108, 108, EACCES}, {109, 109, EPIPE}, {112, 112, ENOSPC}, {114, 114, EBADF}, {128, 129, ECHILD},
+        {130, 130, EBADF}, {132, 132, EACCES}, {145, 145, ENOTEMPTY}, {158, 158, EACCES}, {161, 161, ENOENT},
+        {164, 164, EAGAIN}, {167, 167, EACCES}, {183, 183, EEXIST}, {188, 202, ENOEXEC}, {206, 206, ENOENT},
+        {215, 215, EAGAIN}, {232, 232, EPIPE}, {258, 258, ETIMEDOUT}, {267, 267, ENOTDIR}, {1113, 1113, EILSEQ},
+        {1816, 1816, ENOMEM},
+};
+
+// Sets errno to the last Win32 error's; returns -1 for a failed call to return.
+inline int fail_with_last_error_() {
+    const DWORD code = ::GetLastError();
+    errno = EINVAL;
+    for (const Win32Errno& row : kWin32Errnos) {
+        if (row.first <= code && code <= row.last) errno = row.error;
+    }
+    return -1;
+}
+#endif
+
 inline int64_t last_errno() { return static_cast<int64_t>(errno); }
 inline void set_errno(int64_t v) { errno = static_cast<int>(v); }
 
 inline int64_t c_einval() { return static_cast<int64_t>(EINVAL); }
-inline int64_t c_exdev() {
-#ifdef EXDEV
-    return static_cast<int64_t>(EXDEV);
-#else
-    return INT64_C(-1);
-#endif
-}
-inline int64_t c_eopnotsupp() {
-#ifdef EOPNOTSUPP
-    return static_cast<int64_t>(EOPNOTSUPP);
-#elif defined(ENOTSUP)
-    return static_cast<int64_t>(ENOTSUP);
-#else
-    return INT64_C(-1);
-#endif
-}
 
 // ===================================================================== //
 // Non-universal macro constants (RULE 2 above)                          //
@@ -419,10 +432,7 @@ inline int unlink_(const char* path) {
 // POSIX). This reproduces that split rather than papering over it.
 inline int rename_(const char* src, const char* dst) {
 #if defined(_WIN32)
-    if (::MoveFileExA(src, dst, 0)) return 0;
-    DWORD e = ::GetLastError();
-    errno = (e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS) ? EEXIST : EINVAL;
-    return -1;
+    return ::MoveFileExA(src, dst, 0) ? 0 : fail_with_last_error_();
 #else
     return ::rename(src, dst);
 #endif
@@ -433,9 +443,7 @@ inline int rename_(const char* src, const char* dst) {
 // -- the whole reason `os.replace` is a separate name from `os.rename`.
 inline int replace_(const char* src, const char* dst) {
 #if defined(_WIN32)
-    if (::MoveFileExA(src, dst, MOVEFILE_REPLACE_EXISTING)) return 0;
-    errno = EINVAL;
-    return -1;
+    return ::MoveFileExA(src, dst, MOVEFILE_REPLACE_EXISTING) ? 0 : fail_with_last_error_();
 #else
     return ::rename(src, dst);
 #endif
@@ -455,10 +463,7 @@ inline void split_secs_ns_(double d, int64_t* sec, long* nsec) {
     volatile double frac = std::modf(d, &intpart);
     frac *= 1e9;
     frac = std::floor(frac);
-    if (frac >= 1e9) {
-        frac -= 1e9;
-        intpart += 1.0;
-    } else if (frac < 0) {
+    if (frac < 0) {
         frac += 1e9;
         intpart -= 1.0;
     }
@@ -540,14 +545,16 @@ inline int stat_fill(const char* path, int follow, int64_t* st_mode,
         filetime_split_(fad.ftLastAccessTime, atime, atime_ns);
         filetime_split_(fad.ftLastWriteTime, mtime, mtime_ns);
         filetime_split_(fad.ftCreationTime, ctime_out, ctime_ns);
-    } else {
-        *atime = static_cast<double>(sb.st_atime);
-        *mtime = static_cast<double>(sb.st_mtime);
-        *ctime_out = static_cast<double>(sb.st_ctime);
-        *atime_ns = static_cast<int64_t>(sb.st_atime) * INT64_C(1000000000);
-        *mtime_ns = static_cast<int64_t>(sb.st_mtime) * INT64_C(1000000000);
-        *ctime_ns = static_cast<int64_t>(sb.st_ctime) * INT64_C(1000000000);
+        return 0;
     }
+    // A device (`nul`), a file held exclusively or an empty drive's root has no attributes to read: whole seconds.
+    *atime_ns = static_cast<int64_t>(sb.st_atime) * INT64_C(1000000000);
+    *mtime_ns = static_cast<int64_t>(sb.st_mtime) * INT64_C(1000000000);
+    *ctime_ns = static_cast<int64_t>(sb.st_ctime) * INT64_C(1000000000);
+    *atime = static_cast<double>(sb.st_atime);
+    *mtime = static_cast<double>(sb.st_mtime);
+    *ctime_out = static_cast<double>(sb.st_ctime);
+    return 0;
 #else
     struct stat sb;
     int rc = follow ? ::stat(path, &sb) : ::lstat(path, &sb);
@@ -572,7 +579,6 @@ inline int stat_fill(const char* path, int follow, int64_t* st_mode,
     *ctime_ns = static_cast<int64_t>(ct.tv_sec) * INT64_C(1000000000) + ct.tv_nsec;
     return 0;
 #endif
-    return 0;
 }
 
 // `S_ISDIR`/`S_ISREG`/`S_ISLNK` are macros too, and MSVC defines none --
@@ -626,11 +632,8 @@ inline int64_t dir_open(const char* path) {
     DirHandle* d = new DirHandle();
     d->h = ::FindFirstFileA(pattern, &d->data);
     if (d->h == INVALID_HANDLE_VALUE) {
-        DWORD e = ::GetLastError();
+        fail_with_last_error_();
         delete d;
-        errno = (e == ERROR_PATH_NOT_FOUND || e == ERROR_FILE_NOT_FOUND)
-                    ? ENOENT
-                    : (e == ERROR_ACCESS_DENIED ? EACCES : EINVAL);
         return 0;
     }
     d->pending = 1;
@@ -693,7 +696,7 @@ inline int dir_next(int64_t handle, char* name_out, int64_t name_cap,
 inline int dir_close(int64_t handle) {
 #if defined(_WIN32)
     DirHandle* d = reinterpret_cast<DirHandle*>(handle);
-    if (d->h != INVALID_HANDLE_VALUE) ::FindClose(d->h);
+    ::FindClose(d->h);
     delete d;
     return 0;
 #else
@@ -716,12 +719,7 @@ inline int utime_(const char* path, int use_times, double atime, double mtime) {
 #if defined(_WIN32)
     HANDLE h = ::CreateFileA(path, FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING,
                              FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        DWORD e = ::GetLastError();
-        errno = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? ENOENT
-                : (e == ERROR_ACCESS_DENIED ? EACCES : EINVAL);
-        return -1;
-    }
+    if (h == INVALID_HANDLE_VALUE) return fail_with_last_error_();
     FILETIME fa, fm;
     if (!use_times) {
         ::GetSystemTimeAsFileTime(&fm);
@@ -730,13 +728,9 @@ inline int utime_(const char* path, int use_times, double atime, double mtime) {
         secs_to_filetime_(atime, &fa);
         secs_to_filetime_(mtime, &fm);
     }
-    BOOL ok = ::SetFileTime(h, nullptr, &fa, &fm);
+    const int done = ::SetFileTime(h, nullptr, &fa, &fm) ? 0 : fail_with_last_error_();
     ::CloseHandle(h);
-    if (!ok) {
-        errno = EACCES;
-        return -1;
-    }
-    return 0;
+    return done;
 #else
     if (!use_times) return ::utimensat(AT_FDCWD, path, nullptr, 0);
     struct timespec ts[2];
@@ -796,13 +790,9 @@ inline int kill_(int64_t pid, int64_t sig) {
         errno = (::GetLastError() == ERROR_INVALID_PARAMETER) ? ESRCH : EPERM;
         return -1;
     }
-    BOOL ok = ::TerminateProcess(h, static_cast<UINT>(sig));
+    const int done = ::TerminateProcess(h, static_cast<UINT>(sig)) ? 0 : fail_with_last_error_();
     ::CloseHandle(h);
-    if (!ok) {
-        errno = EPERM;
-        return -1;
-    }
-    return 0;
+    return done;
 #else
     return ::kill(static_cast<pid_t>(pid), static_cast<int>(sig));
 #endif
@@ -832,7 +822,7 @@ inline int64_t popen_(const char* cmd, const char* mode) {
 // the encoding CPython's `os.popen(...).close()` uses (`os._wrap_close.
 // close`, Lib/os.py): 0 -> the caller maps it to `None`; a non-zero clean
 // exit N -> `N` on Windows but `N << 8` on POSIX ("match old behavior");
-// a signal S -> `-(S << 8)`-ish on POSIX (kept as the raw negative here).
+// a signal S -> `-(S << 8)` on POSIX.
 // `pclose` itself failing -> -1 with `errno` set.
 inline int64_t pclose_(int64_t handle) {
 #if defined(NATPY_OS_NO_CHILD_PROCESSES)
@@ -844,9 +834,7 @@ inline int64_t pclose_(int64_t handle) {
 #else
     int rc = ::pclose(reinterpret_cast<std::FILE*>(handle));
     if (rc == -1) return -1;
-    if (WIFEXITED(rc)) return static_cast<int64_t>(WEXITSTATUS(rc)) << 8;
-    if (WIFSIGNALED(rc)) return -(static_cast<int64_t>(WTERMSIG(rc)));
-    return static_cast<int64_t>(rc);
+    return INT64_C(256) * (WIFEXITED(rc) ? WEXITSTATUS(rc) : -WTERMSIG(rc));
 #endif
 }
 

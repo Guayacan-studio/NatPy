@@ -525,8 +525,8 @@ public:
     std::string natpy_own_repr_utf8() { return __inner->natpy_dynamic_repr_utf8(); }
     std::string natpy_own_str_utf8() { return __inner->natpy_dynamic_str_utf8(); }
     std::string natpy_own_format_utf8(std::string_view spec) { return __inner->natpy_dynamic_format_utf8(spec); }
-    bool natpy_own_eq(NatPy::rt::object* other) {
-        return __inner->natpy_dynamic_eq(other != nullptr ? other->__natpy_view_target__() : other);
+    int natpy_own_eq(NatPy::rt::object* other) {
+        return NatPy::rt::natpy_eq_answer_of(__inner.get(), other != nullptr ? other->__natpy_view_target__() : other);
     }
     size_t natpy_own_hash() { return __inner->natpy_dynamic_hash(); }
     bool natpy_own_truthy() { return __inner->natpy_dynamic_truthy(); }
@@ -653,6 +653,8 @@ Its cases, in the order they're tried:
 4. **`std::optional<V> -> NullableRef<object>`**: `nullopt` maps to `None`
    directly (never boxed); a present value is boxed **on demand**, never
    eagerly for a whole container.
+   A `std::optional<Function<...>>` target takes a `Function` or an optional
+   one of another signature the same way.
 5. **`Ref<Y> -> NullableRef<X>`** (a nullable lift, possibly combined with an
    upcast): routed through `Ref<X>` first (an upcast when `X != Y`, identity
    when `X == Y`) so the same recursive machinery realizes both at once;
