@@ -2,27 +2,20 @@
 # `l` lines, `c` conditions; then the state on each platform; then a hash of each item's text.
 # platforms: macos-arm64 windows-x64 linux-x64
 runtime/include/natpy_rt/collections.h
-  l 00? c6e12e 380e05 0c1522 6856f7
-  l 100 8231c2 1303a1 832abb 6fe5b1 c90bd5 266556 6ba83a b5f34c 25d42a 4b246c 9ee929 f27a00 ef7c2b 2fb3fd
-  l 100 2f4c94 990be5 65ea63 fa7c6a 64b6b1 a94baa
-  l 10? 1e5180 a8bd2b ef3353 debaa6 6beeb5
-  l 110 d9b01b debaa6 6beeb5
-  c gg? a4e725 b16e1e
+  l 000 c6e12e 380e05 0c1522 6856f7
+  l 100 1e5180 a8bd2b ef3353 8231c2 1303a1 832abb 6fe5b1 c90bd5 266556 6ba83a b5f34c 25d42a 4b246c 9ee929
+  l 100 f27a00 ef7c2b 2fb3fd 2f4c94 990be5 debaa6 65ea63 fa7c6a 6beeb5 64b6b1 a94baa
+  c ggg a4e725 b16e1e
   c xgg faf7c1 c6df70
-runtime/include/natpy_rt/detail/foreign_impl.h
-  l --? 4baba1 651a45 eec318 38ef40 0232eb efa8aa 0a866d 53d794 9955cc 6eaa5b
-  c --? a1b5e5
 runtime/include/natpy_rt/detail/late_init.h
   l 100 615a03 401937 1c1b98
 runtime/include/natpy_rt/detail/state_impl.h
-  l --? 00380b 1891d2 1d4705 498eb1 553bf0 1baf1f fae394 e3e17c 553bf0 1baf1f
   l 0-- 9178a8
   l 000 8031c1
   l 111 a81a4d~
-  c --? 51d396
   c -t- 220638
-  c btt 1c456c~
   c fff bd0daf!
+  c ttt 1c456c~
 runtime/include/natpy_rt/detail/variance.h
   l 100 76df35 b49118 80de60 20aea6 97776f
 runtime/include/natpy_rt/dunder_concepts.h
@@ -31,9 +24,9 @@ runtime/include/natpy_rt/dunder_concepts.h
 runtime/include/natpy_rt/exceptions.h
   l 100 2e074f 7de878 fc14c1 fd3b7e
 runtime/include/natpy_rt/format_spec.h
-  l 00? 5d43b7
+  l 000 5d43b7
   l 100 72c7d3 92e5b5 a3cbd5
-  c ff? 723e59
+  c fff 723e59
 runtime/include/natpy_rt/function.h
   l -00 aca19a
 runtime/include/natpy_rt/io_native.h
@@ -49,27 +42,22 @@ runtime/include/natpy_rt/os_error.h
   l 101 f37a42
   c bfb d5c8fe
 runtime/include/natpy_rt/os_native.h
-  l --? d87926 6c6350 3a565d 550eb1 89dcbe b198e9 17c55d
-  l -0- 70fd42 c0025a 5de02d 49a0bb 726cee 71149c 28986d 489876
-  l -0? e435cd
-  l -10 ef3353 85ebc6
+  l -0- 70fd42 c0025a 5de02d 49a0bb 726cee 71149c 28986d e435cd 489876
   l 000 46d642 e7470b 50e7e2 c158ca 8fb9ae 79767d 0c33f7 e7470b 605385 e7470b 3b68c5 e7470b e0ec01 e7470b
   l 000 6cd34f
   l 010 ff3b2f c648f6 9063e4 822643 e469bc 0bc722 e469bc 7d03ff e469bc b4458d 4b506a 355dab e6441d 3b19c4
-  l 010 186092 17e534 8f9da9 6fa2fa f6687f 88b485 4c8a73 4bd19c 87d61c 0de30b 0545e9 b71de4 229c5e a08cd3
-  l 01? ef3353 85ebc6
+  l 010 186092 17e534 8f9da9 6fa2fa f6687f 88b485 4c8a73 4bd19c 87d61c 0de30b 0545e9 b71de4 ef3353 229c5e
+  l 010 a08cd3 85ebc6
   l 101 7d8b8a 310e60 101c8a 8be406 cc64fa e7470b 2d5804 b0307f 2d5804 cf8ee9 2d5804 12e156 8e0bcc 55bc34
   l 101 d6d52e 489883 d4fab3 581690 ade42e e27553 222c32 065451 8b29aa 5ca224 be28d8
-  c --? fee9a3
   c btb 8ada05
   c xtx 6f68ae
 runtime/include/natpy_rt/repr.h
-  l 100 709d53 5a28bd 2b77f9 dc76bc 2053a3 df3467 be7f5a
-  l 10? 8840e2 2053a3 df3467
-  l 110 2053a3 df3467
+  l 100 709d53 5a28bd 2b77f9 dc76bc 2053a3 df3467 be7f5a 2053a3 df3467
+  l 101 8840e2
 runtime/include/natpy_rt/string.h
-  l 10? 711f32 562c99
-  c bt? 559696
+  l 101 711f32 562c99
+  c btb 559696
   c fff 46bbfa!
 runtime/include/natpy_rt/time_native.h
   l 010 79960f 3d14e6
@@ -77,22 +65,18 @@ runtime/include/natpy_rt/time_native.h
 runtime/include/natpy_rt/traceback_native.h
   l 000 053448
 runtime/include/natpy_rt/tuple.h
-  l 00? 2ed29c 4bfb03
+  l 000 2ed29c 4bfb03
   l 100 fad55f 3bae49 e062d8 753f68 157004 3816f8
-  c 00? 65fbb0
-  c tt? 5b30f6
+  c fff 65fbb0
 runtime/include/natpy_rt/type_id.h
   l 100 4eb772
   l 101 0950dd
   l 110 133648
 runtime/include/natpy_rt/type_info.h
-  l 00? 222cd0 08e9b4 372a4f 426b35
-  c ff? e09bf4
-  c tt? a4cc00
+  l 000 222cd0 08e9b4 372a4f 426b35
+  c fff e09bf4
 runtime/include/natpy_rt/zlib.h
-  l 000 6e6a87!
-  l 00? 37af1e! d9b01b!
-  l 110 37af1e d9b01b
+  l 000 6e6a87! 37af1e! d9b01b!
   c fff 11e465! 8b833d! bc3cf4!
 runtime/python/natpy_stdlib/builtins.py
   l 100 7b7159 ecfb79
@@ -106,11 +90,9 @@ runtime/python/natpy_stdlib/csv.py
 runtime/python/natpy_stdlib/dataclasses.py
   l 000 a05073! 9c2226! 4d9856! 17a827!
 runtime/python/natpy_stdlib/io.py
-  l 101 7e8468 a78b7d 90aad3 b4e37c 725da8 ecd3b3 5e23af 85d242 ab2f84 268963 8a152c 1f1ae7 7fb4dd 388aaa
-  l 101 8f2856 57c226 84a689
-  l 10? d2532f 6da056 74b67e dc7c75 5ae9be 2d65be 57e573 774753 669b43 daf361 4ce269
-  c b0? 82418a 026440
-  c b0b e4cbd2 d54896
+  l 101 7e8468 a78b7d 90aad3 b4e37c d2532f 6da056 74b67e 725da8 ecd3b3 dc7c75 5e23af 85d242 ab2f84 268963
+  l 101 8a152c 1f1ae7 5ae9be 7fb4dd 388aaa 2d65be 8f2856 57e573 57c226 774753 669b43 daf361 4ce269 84a689
+  c b0b 82418a e4cbd2 d54896 026440
   c btb e4cbd2 2b5203
 runtime/python/natpy_stdlib/locale.py
   l 010 41a2ac
@@ -119,44 +101,42 @@ runtime/python/natpy_stdlib/locale.py
   c btb c51c16 51b2fd
   c ftf 16d067
 runtime/python/natpy_stdlib/logging.py
-  l 10? 1a9773
+  l 101 1a9773
   c btb 634719
 runtime/python/natpy_stdlib/os.py
   l 001 8ea783
   l 101 2d218f 7c5360 69fbf4 8d2005 5a23ed 9c06ae 7a4001 9ce129 3e11a1 cf1122 b754d9 0d842d 149d51 6304bf
-  l 101 7ddbcf ecac2f 20fb82 07b9f6 4ed59c 2c5189 b1be56 cc3617 dbae69 367d55 af994b 9d22d7 50eddd 7e88c6
-  l 101 912d58 5bc68d fbb14c 54afa2 8b9e7e 1534f8 cc5414 49c2f6 77fdce f8f06a ef4c06 50c0f5 2fe23b 2d3c58
-  l 101 f98289 8ffae6 43c549 b6b196 ecc130 eb7e9b ea6334 050f3e
-  l 10? d41406 9c856b
+  l 101 7ddbcf ecac2f 20fb82 07b9f6 4ed59c d41406 9c856b 2c5189 b1be56 cc3617 dbae69 367d55 af994b 9d22d7
+  l 101 50eddd 7e88c6 912d58 5bc68d fbb14c 54afa2 8b9e7e 1534f8 cc5414 49c2f6 77fdce f8f06a ef4c06 50c0f5
+  l 101 2fe23b 2d3c58 f98289 8ffae6 43c549 b6b196 ecc130 eb7e9b ea6334 050f3e
   c b0b 7dec00 a66a1c 12ff9b 1a0d06 edc442 8ccc00 0eff6a cce309 927b8e 9d9512
   c bfb 2501a5 2035a9 c1e2c3 094933 58f494 73a048 1fd9a8 50b967 9a5d6f 73a048 9ad4d0 79a6b5 79a6b5 c987ba
   c bfb 290aec fe7b66 6aa41d fed845 7091a9 54dea6 50b967 85194a 169296
-  c bt? 923401
-  c btb a1ea02 b35bd8 923401 7d0230 cf34f4 39de5e e85fa8 9f1e10
+  c btb a1ea02 b35bd8 923401 923401 7d0230 cf34f4 39de5e e85fa8 9f1e10
   c ffb 3ab8e7
 runtime/python/natpy_stdlib/os/path.py
   l 010 22d1b1 1a3807 17ca7a fc31f1 c0a253 8a9f87 8ad72e be4d36 428816 5b56a5 599a70 b7857d 355886 a93f62
   l 010 86a75c bd7188 bc7a0f 30d1c9 37a3ac 465e7a 47602c 475967 391e31 61fa54
-  l 10? c97556 7f53c3 8ffd68 aae428 5f86a7 955c73 5dd2ff d657fa 8a777c 827ccb 60b10e 3b1a8d c92a29 bb9691
-  l 10? f83aa9 807a0d 0272b4 8b7b92 afb910 715003 271435 a117c6 dc2e19 6d363a e5a728 54b229 47dcd1 c54453
-  l 10? ce5e64 afd4be bc3bc6 0863d0 a2a3cd 2b7a80 7686e7 3b1a8d 4e2891 f83aa9 11d41d f24001 b93d01 3ffc3c
-  l 10? 77fd73 9e48fc 1d8a23 0b5f84 3123c8 371615 792bd6 9910d9 415045 ddd960 ce096a a85daa e6160c 10cfec
-  l 10? 0e6d32 2dd3d8 d14e8a 77da0a a151ca cc11d6 24e902 0e1123 04fbd4 6aaabc 9de273 42b6ef faab47 08dbbd
-  l 10? b5a854 971d67 a65825 a1b0ab d424bc 651a02 8fcca5 d35386 39f052 087356 8d0611 055000 4d31ca c0b9d9
-  l 10? f76283 138186 10ee3a a8ace4 7d0851 8ddbba 60bbbf 7ad4a5 5ae1ed 81c510 ae5840 b76033 284a0a fde8f5
-  l 10? f3c41a f56484 2420ea b71bcf ef0889 308e3d 3126ae 649c6e 2431ee 3cdf0c 36e2df 408af7 87d021 2d2b50
-  l 10? ac4cfc aae1e5 11c8aa 8fff42 8b2102 91d7c8 b88a82 6e6d23 60c91e b39705 faec24 e8fe89 cae5d7 bb93d5
-  l 10? 916ff1 d6f2f5 eaf3c0 d35386 bc2d36 cedfbe 0b3de9 699d85 8152d9 075156 13fadc 423093 11d0a2 bdd3e6
-  l 10? 61ab49 5b865b 7cb069 9b6898 18f9af 641d1d edcd3a 0768a6 45a77b 0768a6 fe4502 e0c547 62a109 a7186c
-  l 10? dafa6e
+  l 101 c97556 7f53c3 8ffd68 aae428 5f86a7 955c73 5dd2ff d657fa 8a777c 827ccb 60b10e 3b1a8d c92a29 bb9691
+  l 101 f83aa9 807a0d 0272b4 8b7b92 afb910 715003 271435 a117c6 dc2e19 6d363a e5a728 54b229 47dcd1 c54453
+  l 101 ce5e64 afd4be bc3bc6 0863d0 a2a3cd 2b7a80 7686e7 3b1a8d 4e2891 f83aa9 11d41d f24001 b93d01 3ffc3c
+  l 101 77fd73 9e48fc 1d8a23 0b5f84 3123c8 371615 792bd6 9910d9 415045 ddd960 ce096a a85daa e6160c 10cfec
+  l 101 0e6d32 2dd3d8 d14e8a 77da0a a151ca cc11d6 24e902 0e1123 04fbd4 6aaabc 9de273 42b6ef faab47 08dbbd
+  l 101 b5a854 971d67 a65825 a1b0ab d424bc 651a02 8fcca5 d35386 39f052 087356 8d0611 055000 4d31ca c0b9d9
+  l 101 f76283 138186 10ee3a a8ace4 7d0851 8ddbba 60bbbf 7ad4a5 5ae1ed 81c510 ae5840 b76033 284a0a fde8f5
+  l 101 f3c41a f56484 2420ea b71bcf ef0889 308e3d 3126ae 649c6e 2431ee 3cdf0c 36e2df 408af7 87d021 2d2b50
+  l 101 ac4cfc aae1e5 11c8aa 8fff42 8b2102 91d7c8 b88a82 6e6d23 60c91e b39705 faec24 e8fe89 cae5d7 bb93d5
+  l 101 916ff1 d6f2f5 eaf3c0 d35386 bc2d36 cedfbe 0b3de9 699d85 8152d9 075156 13fadc 423093 11d0a2 bdd3e6
+  l 101 61ab49 5b865b 7cb069 9b6898 18f9af 641d1d edcd3a 0768a6 45a77b 0768a6 fe4502 e0c547 62a109 a7186c
+  l 101 dafa6e
   c 0b0 f5acf7 5247b6 0fb937 9b1349 023b02 7ca9fb d8c0f9
   c 0t0 57b098
-  c b0? 855756 f4c8fa 6ecb07 a2fac4 17e5d3 dd480d b1b23f ae2f35 a90d61 2c987a b5e5dd a2fac4 17e5d3 cf1a0f
-  c b0? 41f391 12b448 0f9051 d114af cfb8c7 18bbbc 1fa017 95337a c85682 f01273 4941af f4b1e3 bbc967 ba6a6b
-  c b0? d8405b 18c2ab f8acaa b3c5ec 63870a bf58ed da7344 cfb07d ace866 db6620 a05d61 37de07 df3cd1 887f68
-  c b0? e8040a f83bc0 e842ab d0a239
-  c bf? 83a93e 3b6e02
-  c bt? de8b68
+  c b0b 855756 f4c8fa 6ecb07 a2fac4 17e5d3 dd480d b1b23f ae2f35 a90d61 2c987a b5e5dd a2fac4 17e5d3 cf1a0f
+  c b0b 41f391 12b448 0f9051 d114af cfb8c7 18bbbc 1fa017 95337a c85682 f01273 4941af f4b1e3 bbc967 ba6a6b
+  c b0b d8405b 18c2ab f8acaa b3c5ec 63870a bf58ed da7344 cfb07d ace866 db6620 a05d61 37de07 df3cd1 887f68
+  c b0b e8040a f83bc0 e842ab d0a239
+  c bfb 83a93e 3b6e02
+  c btb de8b68
   c ftf d188ae d188ae d188ae d188ae d188ae d188ae d188ae d188ae d188ae d188ae d188ae c8e61f 5402ca 7f4718
 runtime/python/natpy_stdlib/pathlib.py
   l 101 0b197b 0467fe c44382 7fbc41 6120e3 f9280c 3afe5a 4641b1 c845b4 2705cc 5feb5c 16dd6e 6d02b7 3916c1
@@ -167,12 +147,9 @@ runtime/python/natpy_stdlib/pathlib.py
   c b0b c580cb 1f733a 92610e 6a6fbc 973ced 9de340 fe0d5d 67f76f 5eda94 a626f5 f23f29 196f27 3578bf
   c bfb 9f970a e31873 1bba42 5fdc9d ac0efb 9ea22d 7372f8 b62927 b8b9e0 4378db 7396f3 153381 153381 7f870c
   c bfb b722b3 ce89fa
-  c bt? b3c5ec
-  c btb b9e329 b9e329 2359e5 410b4c
+  c btb b9e329 b9e329 b3c5ec 2359e5 410b4c
   c btt 391f31
   c ftf cbb592 da10a9 703750
-runtime/python/natpy_stdlib/platform.py
-  l --? 1a77c8 3cbe78
 runtime/python/natpy_stdlib/shutil.py
   l 010 f643c7 b7dcaf 513a10 11670e 6c87cd 788be5 a7a8b1 354826 1953e5 da4956 91f70b d2bf7b 58cb07
   l 101 b63205 98902d 3004bc 09db1c 5c478f 53a979 dfa6a5 f74acf b84506 b09d10 eb0152 da0b38 48652c 0aa340
@@ -185,8 +162,7 @@ runtime/python/natpy_stdlib/shutil.py
   c tft 77573a
 runtime/python/natpy_stdlib/tempfile.py
   l 000 a27886!
-  l 101 e25419
-  l 10? c1b3e3
+  l 101 c1b3e3 e25419
   c tft a84dbb
 runtime/python/natpy_stdlib/threading.py
   l 000 41dc65! bb7d64! 0c5e9a! 486e55~ 9290fd!
@@ -196,12 +172,11 @@ runtime/python/natpy_stdlib/typing.py
   l 000 9142d2
 runtime/python/natpy_stdlib/zlib.py
   l 000 8fc7bf!
-  c bbt a17d08
   c fff b96d72!
-  c tt? a17d08!
+  c ttt a17d08!
 src/analysis/definite_assign.cpp
-  c ff? 68dca6 50e64b
-  c tt? 4189c1 748998 20d349
+  c fff 68dca6 50e64b
+  c ttt 4189c1 748998 20d349
 src/analysis/noexcept_inference.cpp
   c fff 1d8c07 78ed94 e6e7f5 dae650
   c ttt 77a982
@@ -215,14 +190,11 @@ src/backend/cxx_invoke.cpp
   c bfb 0c21cc 2947f0 bf2b00 cc185d 6c44cd cade14 9eae03 e10eb2 689d86
   c btb b47f60 6bba60 d6aeaa aa3c9d cdb235 b3681d 5890be ef91d1 2fcb7a 0dea25
 src/backend/process.cpp
-  l --? 079fd2 7c39bf 7a0d85 5a20aa 3858a4 0f0f37 ad2637
   l -0- d31047! 48dd10
   l 0-0 305e69
-  c --? 712832
   c -f- 5ade69!
   c -t- e0c59a
-  c bf? 57599f
-  c bfb 4d9728 6aa703 9ac339
+  c bfb 4d9728 6aa703 9ac339 57599f
   c btb 35e7d3 7aef00 c5ef3f
 src/backend/vcxproj.cpp
   c btb 07c257
@@ -236,20 +208,16 @@ src/codegen/emit_header.cpp
 src/codegen/emit_source.cpp
   l 000 d2b0f1 f2cbe0 38ff1c 9e8e58 12d722 12d722 12d722 12d722 297e90 ef43bf 269688 d6636c 7b44a4 9fcfb4
   l 000 21b0d3 7107c5 9fbde9 58ebbf 6c6f14 8b665e 27527a 5b6011 6fd970 6594f3 934cea a85bc1 e8224a a4e441
-  l 000 133b36 a42b48 c99beb
-  l 00? 8f53c2
-  l 110 8f53c2
+  l 000 133b36 a42b48 8f53c2 c99beb
   c 000 291285 c7b880 90ecb9 1694de 80480b
-  c bbt 655c11
-  c ff? cf4ec8 33c7ba 1616b1 c2e38c 5c391e f17b8e
   c fff 5572d8 5fd58a d9a54d 3a877d b62455 4cae85 1c5e45 b337de 9ed1a9 7104d8 8768be 0c2d21 6380ed 4e8a17
-  c fff f4a851 c202eb 12381a 57b21f d7d22a ca5cc8 196066 5ea1d9 b7a54c 364a41 1fe37b de5701 9bb3d1 d10aea
-  c fff 209f07
+  c fff f4a851 cf4ec8 c202eb 12381a 57b21f d7d22a ca5cc8 196066 5ea1d9 b7a54c 33c7ba 1616b1 c2e38c 5c391e
+  c fff 364a41 f17b8e 1fe37b de5701 9bb3d1 d10aea 209f07
   c ftf 884a3f 48f246 21b7d7
-  c tt? 72ccf3 2fdcb0 655c11 b571e7 3384e2 8d4354
-  c ttt 61906d 805248 75794a c1767f 8f14e7 11a29d a24a13 e7f67b 300817 82c322 cbf263 79a41c a0f99c cd116a
-  c ttt b87440 56085b 288c69 d83d7c 622d7c 56e998 d1dd4b b6813b c33c6b b55191 875c63 94a81a 535148 f9f805
-  c ttt f8416d 87e636 c20361 c0645c 8c4e26 7d5ee3 30b359 9d2418 781490 bb69e8 b7fd93 63729c 9e61cc 39e744
+  c ttt 61906d 805248 75794a 72ccf3 2fdcb0 c1767f 8f14e7 11a29d a24a13 e7f67b 300817 82c322 cbf263 79a41c
+  c ttt a0f99c cd116a b87440 56085b 655c11 288c69 d83d7c 622d7c 56e998 d1dd4b b6813b c33c6b b55191 875c63
+  c ttt 94a81a 535148 b571e7 3384e2 f9f805 f8416d 8d4354 87e636 c20361 c0645c 8c4e26 7d5ee3 30b359 9d2418
+  c ttt 781490 bb69e8 b7fd93 63729c 9e61cc 39e744
 src/codegen/evaluation_order.cpp
   c fff b489bb 1412f1 83d90b
   c ttt fa2bb1
@@ -268,23 +236,20 @@ src/driver/atomic_file.h
 src/driver/backend_build.cpp
   l 101 f26ce8 419356 5b3cae 9b3670 dd63a7 c7c3a6 3292ef 935ca3 5a6e76 71fbd0 88423e f6d564 afe149 f6d8cb
   l 101 d9b01b 2ab6d6 44584d 8d1309 ae8b3d cc1d49 b2ecf0 e085c4 cc1d49 bd1be6 56095a 9c6223 607ea6 86f647
-  l 101 67c1e2 f972c7 60b18a 9fb701 b3ed7a 75dcf2 2938a5 d9b01b f7db40 fec16b ff910a f66348 46ef3c 7d32ae
-  l 101 80edbe 392b7f 465644 b86d1f d9b01b 4ddf4e db0929 a6ae17 38e4a4 8e5583 957c2c 6596ae 8e216f 77720a
-  l 101 d66efd
-  l 10? d6219b d9b01b d9b01b
+  l 101 67c1e2 f972c7 60b18a 9fb701 b3ed7a 75dcf2 2938a5 d9b01b f7db40 fec16b d6219b ff910a f66348 46ef3c
+  l 101 7d32ae 80edbe 392b7f 465644 b86d1f d9b01b 4ddf4e d9b01b db0929 a6ae17 38e4a4 d9b01b 8e5583 957c2c
+  l 101 6596ae 8e216f 77720a d66efd
   c b0b a2b8f7 18e4a9 827b19 df377f 3e9d63 ad360a 2b2fab 027515 5638dc af70e4 e9cace f23eeb 1eb3ba 3e2210
   c b0b 31b629
-  c bf? e26b3d 11cad2
   c bfb d7ab1f b7e599 20187c 5aac93 e79c8f 7bb759 bfcd9f 576ccb d3f429 c05bde 44660b 8464cb 69f9a8 2675ce
   c bfb 99bee7 3c1f45 7eda93 28b8d4 0ba9a1 23232f ba0a53 7e8e08 27b8cb ca10d9 b8be24 4f97a9 08936f 02901a
   c bfb cb0ea3 b6e2d0 d06e8b 0628c1 77a8ba c19f42 eaf954 50fde9 562678 ac40c0 0122ef ea49e0 5d6ed8 4a43ad
-  c bfb 9f6c8d f41676 1ff450 e63521 259140 5bf51e 3145da 11cad2 f130d2 894696 022e49 024829 e0e26e
+  c bfb 9f6c8d f41676 1ff450 e63521 259140 5bf51e 3145da 11cad2 f130d2 894696 022e49 e26b3d 024829 e0e26e
+  c bfb 11cad2
   c bff 421ba0
   c btb f82215 c7abaf 4440d0 92b59e 3c39ad ec42ef 68a3ae eaf5a4 418fa3 3e8883 418fa3 0351bd df714c 4ba47c
   c btb 898aff 0f1bf4 79698a 4c46e0 3f9709 515756 a32649 b33a01 9e455f 61e700 2891d9 88b867 d502f3 7984b7
   c btb fc7721 c5466c
-src/driver/backend_settings.cpp
-  l --? 60b7ea b0ec9a
 src/driver/bundle_writer.cpp
   l 101 77d12a d447cb c11117 770345 973fd4 94338e 156f90 3f7450 625e8d 85092e f5aabf 8a653c 03fb2c
   c b0b 161995
@@ -292,11 +257,10 @@ src/driver/bundle_writer.cpp
   c btb b7e9dd b4af3e
 src/driver/driver.cpp
   l 000 91519c! 8c4ca2! 9d12ec!
-  l 101 2499cf 8ea06b 31892d 72324c f68e72 d6219b 28e2a7 6f9e31 431cf1 8c227b 32b5f5 11e2ae 243d5c 428e20
-  l 10? 291755 d6219b d6219b
+  l 101 2499cf 8ea06b 31892d 72324c f68e72 d6219b 28e2a7 6f9e31 291755 d6219b 431cf1 8c227b 32b5f5 11e2ae
+  l 101 243d5c 428e20 d6219b
   c bfb a31d58 57382e 4f9a5d e9fcf4 857887
 src/driver/flavor.cpp
-  l --? c87846 7b9c72 72492e
   l -0- 400088
   l 101 d26c28 d4be17 dbec62 870c43
   c -t- de089c
@@ -305,8 +269,6 @@ src/driver/glob.h
   c btb 6e79d7 202a3b
 src/driver/incremental.cpp
   l 010 fad23e
-src/driver/install_layout.cpp
-  l --? 291789 2747b7
 src/driver/pch_freshness.h
   c bfb 4cdc1e
   c btb e25627
@@ -315,7 +277,6 @@ src/driver/thread_pool_impl.h
 src/driver/vs_project.cpp
   c bfb cd54a3
 src/frontend/parser.cpp
-  l --? c3ee6c
   l 101 87a9ec e20778 79c251
 src/frontend/parser_native.cpp
   c -f- f7f814 f7f814 f7f814 f7f814
@@ -327,9 +288,7 @@ src/frontend/parser_subprocess.cpp
 src/frontend/parser_subprocess.h
   l 101 ca1530
 src/main.cpp
-  l --? a76768 36228f
-  l 101 fadca1 4583aa 36c962 1412e6
-  l 10? 75b7b8
+  l 101 fadca1 4583aa 75b7b8 36c962 1412e6
 src/package/wheel.cpp
   c btb 7a44d3
 src/package/zip_writer.cpp
@@ -338,16 +297,15 @@ src/package/zip_writer.cpp
   c btb d1309a
   c ffb c98e62
 src/project/build_environment.cpp
-  l 101 348d09 abd4eb 818230 6801c0 c0a3bc 8c6e9a 926436 27017f 39f9e4 14b460 df24ec b18215 f8f646 f9c9cf
-  l 10? 6801c0
+  l 101 348d09 abd4eb 818230 6801c0 c0a3bc 8c6e9a 926436 27017f 6801c0 39f9e4 14b460 df24ec b18215 f8f646
+  l 101 f9c9cf
   c b0b 1302ab 44c7a2 cf31d3
   c bfb be7469 b44a2f 4d7752 1686b1 94b94a 897d8a 80fa99 83e328
   c btb bfd64f d9e76e f90425
 src/project/files.h
   c bfb 4c4185
 src/project/git_version.cpp
-  l 101 f17836 1e3a9b 3d60e9 43448b
-  l 10? 49e830 49e830
+  l 101 f17836 1e3a9b 49e830 3d60e9 43448b 49e830
   c bfb 280131 9de7ef bd7707 94a23a f0bbf3 196f5d
   c btb 0ca774 a4b361
 src/project/project_mode.cpp
@@ -356,23 +314,17 @@ src/project/project_mode.cpp
 src/project/project_wheels.cpp
   c bfb ae995a
 src/project/pyproject.cpp
-  l --? f9ba4b dd19b1 b7d5bb b55567 6e9759 1e7c6d
-  l 101 4c1aae 4a4519 2047e3 fe0c5c e27762 3d0f00
-  l 10? 8f53c2 49e830
-  c --? ffabed 1ef620
+  l 101 4c1aae 4a4519 2047e3 8f53c2 fe0c5c e27762 3d0f00 49e830
   c bfb a20e98
 src/project/umbrella_marker.cpp
   l 101 fb723e 800ebf 49e830
   c bfb 9cc323
 src/sema/checker.cpp
-  l 00? 714811 fb70bd 6d796a
-  c 00? f2495b
-  c bbf d583ed
-  c bbt 75475a cefacd
-  c ff? 7ebc67 14a59f 840354
-  c tt? f9f5e0 0c9bbb f4df74 524fbf
+  l 000 714811 fb70bd 6d796a
+  c 000 f2495b
+  c fff 7ebc67 14a59f 840354
+  c ttt f9f5e0 0c9bbb f4df74 524fbf
 src/sema/interface_io.cpp
   l 000 ff59c0
 src/sema/settle_conversions.cpp
-  c tt? c797cc
-  c ttt 778882 b0aaeb
+  c ttt c797cc 778882 b0aaeb
