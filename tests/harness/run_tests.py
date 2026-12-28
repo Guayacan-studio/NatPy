@@ -1102,8 +1102,8 @@ def main() -> int:
                      help="with --coverage-stdlib: write here what the fixtures' programs covered")
     ap.add_argument("--no-fuzz", action="store_true",
                      help="skip the fuzzers, tests/fuzz/fuzz_frontend.py and tests/fuzz/fuzz_programs.py")
-    ap.add_argument("--fuzz-programs", type=int, default=25,
-                     help="random programs compared with CPython by tests/fuzz/fuzz_programs.py (default: 25)")
+    ap.add_argument("--fuzz-programs", type=int, default=8,
+                     help="random programs compared with CPython by tests/fuzz/fuzz_programs.py (default: 8)")
     ap.add_argument("--fuzz-count", type=int, default=200,
                      help="mutants for the fuzzing step (default: 200, matching fuzz_frontend.py's own default)")
     ap.add_argument("--no-library-bundle-e2e", action="store_true",

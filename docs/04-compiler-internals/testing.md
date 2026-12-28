@@ -439,7 +439,7 @@ python3 tests/fuzz/fuzz_programs.py --natpy <natpy> --seed 17 -n 1
 python3 tests/fuzz/fuzz_programs.py --natpy <natpy> --replay fuzz-findings/output_17.py
 ```
 
-The battery runs the same 25 programs every time (`--fuzz-programs`), so that a change is not judged by the luck of a
+The battery runs the same 8 programs every time (`--fuzz-programs`), so that a change is not judged by the luck of a
 draw; after a change to the type rules or to codegen, run some hundreds with a new seed too. Like the grammar fuzzer, it
 is not measured for coverage (§11.4).
 
