@@ -203,7 +203,19 @@ private:
                     break;
             }
         }
+        if (have.is_generator && !slot.is_generator) {  // only its iterator goes into a slot
+            report(n, have, chain, slot);
+            return;
+        }
         if (unjudged(have) || have.is_none_marker || slot.is_none_marker) return;
+        // C++ chains no conversion to a base with the one to a nullable handle.
+        const ClassInterface* held = find_class(have.id);
+        const ClassInterface* wanted = find_class(slot.id);
+        if (slot.nullable && !have.nullable && held != nullptr && wanted != nullptr && held->enum_kind == EnumKind::None &&
+            !held->is_value_type && held != wanted) {
+            report(n, have, chain, slot);
+            return;
+        }
         TypeId from = have.id;
         from.nullable = have.nullable;
         TypeId to = slot.id;

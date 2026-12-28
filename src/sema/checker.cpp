@@ -815,9 +815,7 @@ private:
         if (none) {
             pass_none_as(arg, known);
         } else if (!type->nullable) {
-            maybe_mark_box(arg, known);
-            retarget_value_to_target(arg, known);
-            mark_upcast_into_nullable(arg, known);
+            flow_into(arg, known);
         }
         return known;
     }
@@ -836,8 +834,7 @@ private:
             if (a.type.has_value() && (a.type->is_generator || a.type->is_genexpr)) {
                 ResolvedType iterator = make_reference_with_module("builtins", "_Iterator");
                 iterator.id.args = {a.type->is_genexpr ? a.type->id.args.at(0) : a.type->id};
-                maybe_mark_box(a, iterator);
-                retarget_value_to_target(a, iterator);
+                flow_into(a, iterator);
                 types.push_back(iterator);
                 continue;
             }
@@ -2226,8 +2223,7 @@ private:
     // Builds `part` as `want`, a type its own was merged into.
     void place_part(TypedNode& part, const ResolvedType& want) {
         if (same_slots(part.type->id, want.id)) return;
-        maybe_mark_box(part, want);
-        retarget_value_to_target(part, want);
+        flow_into(part, want);
         part.annotations.slot.reset();  // what the whole flows into may still build the part as its own type
     }
 
@@ -2482,7 +2478,7 @@ private:
     // A display element's own type; a bare plain-function name is left untyped on its node (its use
     // site types it) but is a `Callable[[P...], R]` element of the display.
     std::optional<ResolvedType> displayed_value_type(const TypedNode& c) {
-        // A display holds a generator as an iterator (emit_source.cpp's generator_into_slot).
+        // A display holds a generator as an iterator (ConversionKind::Iterator).
         if (c.type.has_value() && c.type->is_generator) {
             ResolvedType iterator = make_reference_with_module("builtins", "_Iterator");
             iterator.id.args = {c.type->id};
@@ -3252,8 +3248,11 @@ private:
             if (display_slot_mismatch(arg, list_want, list_want).has_value()) return false;
             const bool as_sequence = arg.annotations.conversions.has(ConversionKind::Tuple);
             arg.annotations.conversions.erase(ConversionKind::Tuple);
+            std::optional<ResolvedType> parameter = arg.annotations.slot;
             maybe_mark_box(arg, list_want);
             if (as_sequence) {
+                if (parameter.has_value()) parameter->id.args = want.id.args;
+                arg.annotations.slot = std::move(parameter);
                 arg.annotations.conversions.set(ConversionKind::Tuple,
                                                 type_from_id(TypeId{"builtins", "_VarTuple", want.id.args}));
             }
@@ -3267,12 +3266,7 @@ private:
         }
         retarget_value_to_target(arg, list_want);
         if (!same_slots(arg.type->id, list_want.id)) return false;
-        if (arg.annotations.conversions.has(ConversionKind::NullableUpcast)) {
-            ResolvedType upcast = *arg.annotations.conversions.target(ConversionKind::NullableUpcast);
-            upcast.id.args = want.id.args;
-            arg.annotations.conversions.set(ConversionKind::NullableUpcast, upcast);
-            arg.annotations.slot = upcast;
-        }
+        if (arg.annotations.slot.has_value()) arg.annotations.slot->id.args = want.id.args;
         arg.annotations.conversions.erase(ConversionKind::Variance);
         node.type->id.args = want.id.args;
         return true;
@@ -3469,10 +3463,7 @@ private:
             it->annotations.conversions.erase(ConversionKind::Box);
             it->annotations.conversions.erase(ConversionKind::Variance);
             it->annotations.conversions.erase(ConversionKind::Tuple);
-            it->annotations.conversions.erase(ConversionKind::NullableUpcast);
-            retarget_value_to_target(*it, slot);
-            maybe_mark_box(*it, slot);
-            mark_upcast_into_nullable(*it, slot);
+            flow_into(*it, slot);
             check_nullable_assignment(slot, it->type, arg, it->span);
             if (diagnostics_.size() == mark && argument_reaches_slot(*it, slot)) continue;
             diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
@@ -3559,6 +3550,12 @@ private:
     }
     std::vector<std::shared_ptr<const AstNode>> made_ast_;  // the module's typed nodes point into it
 
+    // `value` flows into a slot of type `slot`: its conversions, and the types of the containers it builds there.
+    void flow_into(TypedNode& value, const ResolvedType& slot) {
+        maybe_mark_box(value, slot);
+        retarget_value_to_target(value, slot);
+    }
+
     void retarget_value_to_target(TypedNode& node, const ResolvedType& want) {
         iterate_genexpr(node, want);
         read_for_slot(node, want);
@@ -3620,8 +3617,7 @@ private:
             const ResolvedType slot = type_from_id(slots.id.args[i]);
             child.annotations.conversions.erase(ConversionKind::Box);
             child.annotations.conversions.erase(ConversionKind::Tuple);
-            maybe_mark_box(child, slot);
-            retarget_value_to_target(child, slot);
+            flow_into(child, slot);
         }
         bool& at_slot = node.annotations.tuple_built_at_slot;
         // A display with a None element has no complete type of its own.
@@ -3655,8 +3651,7 @@ private:
             const ResolvedType slot = type_from_id(want.args[at++]);
             if (!is_none_type_id(own) && !is_open_type(own)) continue;
             check_assignment_compatibility(slot, is_none_literal(*child.ast), child.span);
-            maybe_mark_box(child, slot);
-            retarget_value_to_target(child, slot);
+            flow_into(child, slot);
             child.annotations.slot = slot;
             own = slot_id(slot);
         }
@@ -3860,7 +3855,6 @@ private:
             TypedNode& element = node.children[first + i];
             element.annotations.conversions.erase(ConversionKind::Box);
             maybe_mark_box(element, wanted[i]);
-            mark_upcast_into_nullable(element, wanted[i]);
         }
         node.type->id.args = std::move(*slots);
     }
@@ -6206,12 +6200,6 @@ private:
                 value_node.annotations.conversions.set(ConversionKind::Tuple, *vt);
             }
         }
-        // `Circ` as a `type[Shape] | None`: mark_upcast_into_nullable, whose classes are the descriptors'.
-        if (target_type.nullable && is_type_value_type(target_type.id) && value_node.type.has_value() &&
-            !value_node.type->nullable && is_type_value_type(value_node.type->id) &&
-            target_type.id.args != value_node.type->id.args) {
-            value_node.annotations.conversions.set(ConversionKind::NullableUpcast, target_type);
-        }
         // `object` and `object | None` both have id `{"", "object"}` --
         // nullability lives on ResolvedType::nullable / id.nullable, not on
         // the TypeId's module/name, so this single identity check covers the
@@ -6902,8 +6890,7 @@ private:
         std::optional<TypedNode> adapter = try_type_callable_value_adapter(expr, target);
         TypedNode value = adapter.has_value() ? std::move(*adapter) : type_expr(expr);
         check_assignment_compatibility(target, false, span, value.type);
-        maybe_mark_box(value, target);
-        retarget_value_to_target(value, target);
+        flow_into(value, target);
         complete_displays(value);
         mod.default_values.emplace(&expr, TypedDefault{std::move(value)});
     }
@@ -8025,8 +8012,7 @@ private:
             }
             if (slot->is_none_marker || (is_none_literal(*child.ast))) continue;
             check_nullable_assignment(*slot, child.type, child.ast, elt.span());
-            maybe_mark_box(child, *slot);
-            retarget_value_to_target(child, *slot);
+            flow_into(child, *slot);
             placed = true;
         }
         if (placed) infer_tuple_literal_args(value_node);
@@ -8477,9 +8463,7 @@ private:
                         TypedNode& operand = node.children[value_index];
                         check_none_argument(operand, param);
                         if (fits_operand(operand, param, &ttype)) {
-                            retarget_value_to_target(operand, param);
-                            // The operand flows into the dunder's parameter like any argument.
-                            maybe_mark_box(operand, param);
+                            flow_into(operand, param);
                         }
                     }
                     // Carries the actual dunder name (`__iadd__`
@@ -11596,9 +11580,7 @@ private:
             if (bound[i].has_value()) {
                 if (sig.params[i].type.has_value()) {
                     check_none_argument(node.children[*bound[i]], *sig.params[i].type);
-                    retarget_value_to_target(node.children[*bound[i]], *sig.params[i].type);
-                    maybe_mark_box(node.children[*bound[i]], *sig.params[i].type);
-                    mark_upcast_into_nullable(node.children[*bound[i]], *sig.params[i].type);
+                    flow_into(node.children[*bound[i]], *sig.params[i].type);
                 }
             } else if (!sig.params[i].has_default) {
                 return fail(what + " is missing the argument '" + sig.params[i].name + "'",
@@ -11661,9 +11643,7 @@ private:
             if (!contains_out_of_scope_type_param(callable.id.args[i])) {
                 const ResolvedType param = type_from_id(callable.id.args[i]);
                 check_none_argument(node.children[i], param);
-                retarget_value_to_target(node.children[i], param);
-                maybe_mark_box(node.children[i], param);
-                mark_upcast_into_nullable(node.children[i], param);
+                flow_into(node.children[i], param);
             }
         }
     }
@@ -11745,8 +11725,7 @@ private:
                 p.has_default = true;
                 TypedNode d = type_expr(*expr);
                 if (p.type.has_value()) {
-                    retarget_value_to_target(d, *p.type);
-                    maybe_mark_box(d, *p.type);
+                    flow_into(d, *p.type);
                 }
                 typed_defaults.push_back(std::move(d));
                 default_names.push_back(p.name);
@@ -12305,7 +12284,7 @@ private:
             // (emit_list_comp's own `elt` child), never off `node.type.id.args`.
             // A caller that instead upcasts this whole *value* to a generic
             // interface parameter (`all(...)`/`any(...)`'s `_Iterable[bool]`,
-            // maybe_upcast_arg -> find_concrete_base) walks the class
+            // ConversionKind::Upcast) walks the class
             // hierarchy substituting `arg_type.id.args` for `list[T]`'s own
             // `T` -- with no args here, that substitution had nothing to
             // substitute and left the base's own unresolved `T` in the
@@ -12410,8 +12389,7 @@ private:
                 if (std::optional<ResolvedType> completed = complete_partial_none(tname, walrus_type)) existing = completed;
                 check_assignment_compatibility(*existing, value_is_none, target.span());
                 check_nullable_assignment(*existing, value_node.type, &value, target.span());
-                maybe_mark_box(value_node, *existing);
-                retarget_value_to_target(value_node, *existing);
+                flow_into(value_node, *existing);
                 if (value_node.type.has_value()) walrus_type = value_node.type;
                 declare_walrus(tname, existing);
                 const bool given = walrus_type.has_value() && !walrus_type->is_none_marker;
@@ -14066,12 +14044,16 @@ private:
                     ResolvedFunction called = *m;
                     called.params[0].type = substitute_via_declaring_class(m->params[0].type, *decl_ci, bound->id, used);
                     const natpy::ir::Flow argument = dunder_argument_flow(called, other);
-                    if (argument.conversions.boxes() && !decl_ci->is_protocol) {
+                    const bool boxes = argument.conversions.boxes();
+                    // A protocol's may turn out to be a number, whose operator takes the operand as it is.
+                    if (!boxes || !decl_ci->is_protocol) {
+                        plan->argument_side = forward ? 1 : 0;
+                        plan->argument = argument;
+                    }
+                    if (boxes && !decl_ci->is_protocol) {
                         ann.resolved_dunder = used;
                         ann.dunder_reflected = !forward;
                         note_callee(ann, *decl_ci, m, /*static_dispatch=*/false, decl_ci);
-                        plan->argument_side = forward ? 1 : 0;
-                        plan->argument = argument;
                     }
                     return operator_result(param_side, *bound, m->name);
                 }
@@ -14489,6 +14471,7 @@ private:
         flow.conversions = std::exchange(operand.annotations.conversions, std::move(own));
         flow.slot = std::exchange(operand.annotations.slot, std::move(own_slot));
         if (natpy::analysis::is_none(operand.type)) flow.conversions = conversion_steps(*operand.type, target);
+        else if (operand.type.has_value() && target.nullable) add_upcast(flow.conversions, *operand.type, target, variance_lookup());
         return flow;
     }
 
@@ -15772,7 +15755,7 @@ private:
         // own join, the same element type maybe_mark_box's fixed_tuple_conversion_target
         // converts the argument to at the value level (ConversionKind::Tuple) -- without
         // this, T stays unbound here even though the argument itself compiles fine (upcast
-        // through maybe_upcast_arg using that same converted type), leaving a call like
+        // from that same converted type), leaving a call like
         // `sorted(t)`'s own return type an unresolved bare `T`.
         if (is_fixed_tuple_id(arg_type.id) && !arg_type.id.args.empty() &&
             declared.args.size() == 1) {
@@ -16343,8 +16326,7 @@ private:
             node.children[base + i] = type_call_arg(*arg_nodes[i]);
             if (i != 0 || !updated_with.has_value()) continue;
             check_assignment_compatibility(*updated_with, false, arg_nodes[i]->span(), node.children[base].type);
-            maybe_mark_box(node.children[base], *updated_with);
-            retarget_value_to_target(node.children[base], *updated_with);
+            flow_into(node.children[base], *updated_with);
         }
 
         // A `Callable[[T], R]` slot of a *generic* callee is expressed in the
@@ -16566,18 +16548,14 @@ private:
                     check_assignment_compatibility(fn.params[i].type, true, arg->span());
                 }
             }
-            maybe_mark_box(arg_node, target);
-            // A `[...]` literal argument builds itself as the
-            // parameter's own `list[Base]`, rather than as
-            // `list[Concrete]` (which invariance would then refuse to
-            // convert) -- see retarget_container_literal.
-            // `result.append(list())` -- known-gaps.md #7's
-            // bare-constructor-call counterpart (e.g. a `list[T]`
-            // parameter bound from a still-un-instantiated `list()`
-            // argument that has no bound argument of its own to infer
-            // T from).
-            retarget_value_to_target(arg_node, target);
-            mark_upcast_into_nullable(arg_node, target);
+            // `result.append(list())`: a container display or constructor is built as the parameter's own type.
+            flow_into(arg_node, target);
+            using SlotUse = TypedAnnotations::SlotUse;
+            const ResolvedParam& slot = fn.params[i];
+            // An aggregate's field and a default built by the callee take one conversion of the caller's.
+            const bool exact = slot.should_hoist_default || slot.kind == natpy::frontend::ParamKind::KeywordOnly;
+            const bool deduced = slot.type.is_type_param || mentions_type_param(slot.type.id);
+            arg_node.annotations.slot_use = exact ? SlotUse::Exact : deduced ? SlotUse::Deduced : SlotUse::Converts;
             // `def check[T: Base](item_type: type[T])`: the C++ side cannot
             // constrain this slot (emit_header.cpp's
             // type_param_used_as_type_descriptor -- `T` is deduced as the
@@ -16666,9 +16644,8 @@ private:
                     }
                 }
                 if (spread) continue;
-                maybe_mark_box(value, concrete);
-                retarget_value_to_target(value, concrete);
-                mark_upcast_into_nullable(value, concrete);
+                flow_into(value, concrete);
+                value.annotations.slot_use = TypedAnnotations::SlotUse::Listed;
             }
         }
         if (plan.kwarg_param_index.has_value()) {
@@ -16681,9 +16658,7 @@ private:
                 }
                 check_nullable_arg(arg, *kp.variadic_element_type, kw_name);
                 TypedNode& value = *by_ast.at(arg);
-                maybe_mark_box(value, concrete);
-                retarget_value_to_target(value, concrete);
-                mark_upcast_into_nullable(value, concrete);
+                flow_into(value, concrete);
             }
         }
     }
@@ -16800,8 +16775,7 @@ private:
             const ResolvedType want = native_method_type(m->params[i].second, tid);
             if (is_callable_type(want)) arg = type_callable_slot_arg(*arg.ast, want);
             check_assignment_compatibility(want, arg.type.has_value() && arg.type->is_none_marker, arg.span, arg.type);
-            maybe_mark_box(arg, want);
-            retarget_value_to_target(arg, want);
+            flow_into(arg, want);
         }
         return native_method_type(m->result, tid);
     }
@@ -16934,25 +16908,6 @@ private:
             return true;
         };
         return accepts_id(want.id, want.category);
-    }
-
-    // Marks a subclass value flowing into a `Base | None` parameter or closure result with the conversion it needs:
-    // C++ chains no Ref<Derived> -> Ref<Base> -> NullableRef<Base> on its own.
-    void mark_upcast_into_nullable(TypedNode& value, const ResolvedType& slot) {
-        if (value.annotations.conversions.has(ConversionKind::Variance) || !value.type.has_value()) return;
-        const ResolvedType& have = *value.type;
-        if (!slot.nullable || slot.is_type_param || is_object_id(slot.id) || have.nullable || have.is_none_marker ||
-            have.is_type_param || have.is_generator || have.is_native_cpp || slot.category == TypeCategory::Value ||
-            have.category == TypeCategory::Value || same_type_identity(slot, have) ||
-            contains_out_of_scope_type_param(slot.id)) {
-            return;
-        }
-        std::optional<TypeId> base = find_base_instantiation(have.id, slot.id.module, slot.id.name);
-        const bool exception = is_runtime_exception_id(slot.id) && class_derives_from(have.id, slot.id);
-        if (exception || (base.has_value() && base->args == slot.id.args)) {
-            value.annotations.conversions.set(ConversionKind::NullableUpcast, slot);
-            value.annotations.slot = slot;
-        }
     }
 
     // The conversion an argument of type `have` needs so it is an exact match
@@ -18217,8 +18172,7 @@ private:
             for (const ResolvedField& f : fields) {
                 if (f.name != name) continue;
                 ResolvedType target = substitute_via_receiver(f.type, *ci, node.children[0].type->id);
-                maybe_mark_box(value, target);
-                retarget_value_to_target(value, target);
+                flow_into(value, target);
             }
             if (find_walrus(*ka.value) != nullptr) node.annotations.replace_override_rebinds = true;
             node.children.push_back(std::move(value));
@@ -18775,8 +18729,7 @@ private:
             !(a0.type.has_value() && (a0.type->nullable || is_plain_object(*a0.type)))) {
             const size_t mark = diagnostics_.size();
             TypedNode placed = is_callable_type(*target) ? type_callable_slot_arg(*pos_ast[1], *target) : type_expr(*pos_ast[1]);
-            maybe_mark_box(placed, *target);
-            retarget_value_to_target(placed, *target);
+            flow_into(placed, *target);
             if (diagnostics_.size() == mark) {
                 placed.annotations.slot = target;
                 node.annotations.cast_fills_slot = true;
@@ -19279,9 +19232,7 @@ private:
                     std::optional<ResolvedType> result =
                         merge_ifexp_branch_types(item.type, default_node.type, item, default_node);
                     if (default_node.type.has_value() && !default_node.type->is_none_marker) {
-                        maybe_mark_box(default_node, *result);
-                        retarget_value_to_target(default_node, *result);
-                        mark_upcast_into_nullable(default_node, *result);
+                        flow_into(default_node, *result);
                     } else if (result.has_value()) {
                         default_node.annotations.slot = *result;
                     }
@@ -21319,7 +21270,6 @@ private:
         }
         if (diagnostics_.size() == mark) {
             retarget_value_to_target(key, param);
-            mark_upcast_into_nullable(key, param);
         } else if (!key.type.has_value() || !key.type->is_type_param) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "subscript key of type '" + key_type_display(key) + "' does not match '" + ci.name +
@@ -22753,7 +22703,6 @@ private:
             if (!target_return_type->is_none_marker) maybe_mark_box(node.children.back(), *target_return_type);
             // Same literal/constructor/comprehension/ternary retargeting a `return` gets.
             retarget_value_to_target(node.children.back(), *target_return_type);
-            mark_upcast_into_nullable(node.children.back(), *target_return_type);
         } else {
             complete_displays(node.children.back());
         }

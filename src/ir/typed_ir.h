@@ -415,6 +415,10 @@ struct TypedAnnotations {
     ConversionChain conversions;
     // The type of that slot, for a value that flows into a typed one (checker.cpp's maybe_mark_box).
     std::optional<natpy::sema::ResolvedType> slot;
+    // How C++ reads an argument's slot: the handle of a subclass converts by itself, or the slot is a template's, which
+    // deduces its type arguments from exactly the class it names unless the call spells them, or it takes only its class. An element of a braced list converts too, but for a number.
+    enum class SlotUse : uint8_t { Converts, Listed, Deduced, Exact };
+    SlotUse slot_use = SlotUse::Converts;
 
     // Operator/dunder resolution (BinOp, Compare, UnaryOp, Subscript
     // __getitem__/__setitem__): the resolved dunder method name (e.g.
