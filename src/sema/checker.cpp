@@ -4545,6 +4545,68 @@ private:
         return std::nullopt;
     }
 
+    // Why a call the Protocol `bound` declares would not run the method that the class `arg` has by that name: C++ calls it as
+    // it is, so each argument converts to its parameter by itself. Parameters are matched by position, and a type that names
+    // a type parameter or the Protocol itself is left to the instantiation.
+    std::optional<std::string> protocol_signature_mismatch(const TypeId& arg, const TypeId& bound) {
+        const ClassInterface* const ci = find_class_interface(arg);
+        if (ci == nullptr) return std::nullopt;
+        for (const TypeId& id : class_mro(bound, variance_lookup())) {
+            const ClassInterface* const proto = find_class_interface(id);
+            if (proto == nullptr || !proto->is_protocol) continue;
+            for (const ResolvedFunction& declared : proto->methods) {
+                const ChainMethodLookup found = find_method_with_chain_subst(*ci, arg, declared.name);
+                if (declared.name == "__init__" || found.method == nullptr) continue;
+                const ResolvedFunction slot = substitute_function_via_declaring_class(declared, proto->type_params, id.args);
+                const ResolvedFunction own = bound_method(found);
+                if (!slot.overloads.empty() || !own.overloads.empty() || !slot.type_params.empty() || !own.type_params.empty()) continue;
+                if (std::optional<std::string> why = signature_mismatch(slot, own, proto->id)) return "its '" + declared.name + "' " + *why;
+            }
+        }
+        return std::nullopt;
+    }
+
+    std::optional<std::string> signature_mismatch(const ResolvedFunction& slot, const ResolvedFunction& own, const TypeId& proto) {
+        const auto positional = [](const ResolvedFunction& f) {
+            return std::all_of(f.params.begin(), f.params.end(), [](const ResolvedParam& p) {
+                return p.kind != natpy::frontend::ParamKind::KeywordOnly && !p.variadic_element_type.has_value();
+            });
+        };
+        const auto open = [&](const ResolvedType& t) {
+            return mentions_type_param(t.id) || (t.id.module == proto.module && t.id.name == proto.name);
+        };
+        const auto shown = [this](const ResolvedType& t) { return "'" + shown_type(t) + "'"; };
+        if (positional(slot) && positional(own)) {
+            if (own.params.size() < slot.params.size()) {
+                return "takes " + std::to_string(own.params.size()) + " arguments, where the Protocol declares " +
+                       std::to_string(slot.params.size());
+            }
+            for (size_t i = 0; i < own.params.size(); ++i) {
+                const ResolvedParam& to = own.params[i];
+                if (i >= slot.params.size()) {
+                    if (to.has_default) continue;
+                    return "requires '" + to.name + "', which the Protocol does not declare";
+                }
+                const ResolvedType& from = slot.params[i].type;
+                if (open(from) || open(to.type)) continue;
+                // `def __lt__(self, other: object)` declares the order of a class with itself.
+                if (is_object_id(from.id) && slot.name.starts_with("__")) continue;
+                const bool boxes = is_object_id(to.type.id) && from.category == TypeCategory::Value;
+                const bool lifts = to.type.nullable && !from.nullable && from.category != TypeCategory::Value && from.id != to.type.id;
+                if (boxes || lifts || !plan_conversion(from, to.type, variance_lookup(), variance_bound_lookup()).has_value()) {
+                    return "takes " + shown(to.type) + " for '" + to.name + "', where the Protocol declares " + shown(from);
+                }
+            }
+        }
+        if (slot.returns_none || slot.is_generator || own.is_generator || open(slot.return_type) || open(own.return_type)) return std::nullopt;
+        if (!own.returns_none &&
+            plan_conversion(own.return_type, slot.return_type, variance_lookup(), variance_bound_lookup()).has_value()) {
+            return std::nullopt;
+        }
+        return "returns " + (own.returns_none ? std::string("'None'") : shown(own.return_type)) + ", where the Protocol declares " +
+               shown(slot.return_type);
+    }
+
     // The arithmetic dunder that the Protocol declares to return an `int` and that gives a `float` on a number `arg`.
     std::optional<std::string> number_gives_float(const TypeId& arg, const ClassInterface& proto) {
         static const std::set<std::string> kArithmetic = {"__add__", "__sub__", "__mul__", "__floordiv__", "__mod__",
@@ -4634,7 +4696,12 @@ private:
         std::optional<std::string> missing = protocol_conformance_missing(arg, *proto);
         if (!missing.has_value()) {
             const std::optional<std::string> wider = number_gives_float(arg, *proto);
-            if (!wider.has_value()) return std::nullopt;
+            if (!wider.has_value()) {
+                const std::optional<std::string> mismatch = protocol_signature_mismatch(arg, tp.bound->id);
+                if (!mismatch.has_value()) return std::nullopt;
+                return "type argument '" + arg.name + "' does not satisfy the bound '" + proto->name + "' of type parameter '" +
+                       tp.name + "' of '" + owner + "': " + *mismatch;
+            }
             return "type argument '" + arg.name + "' does not satisfy the bound '" + proto->name + "' of type parameter '" +
                    tp.name + "' of '" + owner + "': its '" + *wider + "' gives a 'float', where the Protocol declares 'int'";
         }

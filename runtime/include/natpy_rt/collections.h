@@ -130,6 +130,9 @@ struct PythonHasher {
         return (*this)(obj.unwrap());
     }
 
+    // `hash(None)`: the same fixed sentinel.
+    size_t operator()(std::nullptr_t) const noexcept { return 0; }
+
     // Overload B: hashing primitives.
     size_t operator()(int64_t val) const noexcept {
         return std::hash<int64_t>()(val);

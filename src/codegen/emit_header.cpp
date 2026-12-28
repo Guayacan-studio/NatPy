@@ -3658,7 +3658,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
     }
 
     const ResolvedFunction* init = own_init;
-    if (init != nullptr && is_generic) {
+    if (init != nullptr && (is_generic || !init->type_params.empty())) {
         // An overloaded (or union-parameter) `__init__` is one expanded method per signature, each with its own body key.
         for (const ResolvedFunction& m : ci.methods) {
             if (m.name == "__init__") defer_member_template(out, typed, ci, m, ctx, "");

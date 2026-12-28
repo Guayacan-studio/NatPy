@@ -792,6 +792,11 @@ files; this list exists so agents can spot them quickly:
 - **A comparison asks the right operand first only where its class redefines the dunder** -- CPython also swaps for a
   subclass that merely inherits it, which only an asymmetric `__eq__` or inconsistent `__lt__`/`__gt__` can show
   (operators-dunders.md §8)
+- **An operand of `==` that is a `@value_type` has no identity**, so `v == v` compares its fields and runs their `__eq__`,
+  and a synthesized dataclass `==` answers `False` for another class instead of asking the right operand; an `object`
+  that holds a `nan` equals itself (operators-dunders.md §8)
+- **`a and b or c` may test the truth of `a` twice** -- where its value is used; only a `__bool__` with an effect can show it
+  (operators-dunders.md §10)
 - **Two unrelated bases cannot both declare an attribute, or methods of the same parameters and different return types** --
   a compile error (classes-inheritance.md §1b)
 - **A `-> None` callable is not a `Callable[..., object]`** -- its result is None, which only a nullable

@@ -276,6 +276,25 @@ declares; `==` of two lists of such an `Enum` is a C++ error.
 
 **Workaround**: `any(w == x for x in xs)`.
 
+## 24. A method that returns less than its Protocol bound declares
+
+```python
+class P(Protocol):
+    def f(self) -> object: ...
+
+class C:
+    def f(self) -> int:
+        return 1
+
+def use[T: P](p: T) -> str:
+    y = p.f()
+    return str(y)
+```
+
+`use(C())` is a C++ error where the body keeps the result: the `int` is not boxed, nor is a `Dog` made an `Animal | None`.
+
+**Workaround**: declare in `C.f` the type the Protocol says.
+
 ## See also
 
 - [`cpp-glue.md`](cpp-glue.md) — the `__emit_cpp__`/`__cpp_include__`
