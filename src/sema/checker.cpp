@@ -19,6 +19,7 @@
 #include "../frontend/glue_call.h"
 #include "binding.h"
 #include "instantiation_growth.h"
+#include "operator_rules.h"
 #include "settle_conversions.h"
 #include "redefinitions.h"
 #include "validate.h"
@@ -408,27 +409,6 @@ std::string container_literal_word(const AstNode& expr) {
 }
 
 std::string empty_literal_spelling(const AstNode& expr) { return expr.kind() == "Dict" ? "{}" : "[]"; }
-
-std::pair<std::string, std::string> dunder_names_for_binop(const std::string& opkind) {
-    static const std::map<std::string, std::pair<std::string, std::string>> table = {
-        {"Add", {"__add__", "__radd__"}},
-        {"Sub", {"__sub__", "__rsub__"}},
-        {"Mult", {"__mul__", "__rmul__"}},
-        {"Div", {"__truediv__", "__rtruediv__"}},
-        {"FloorDiv", {"__floordiv__", "__rfloordiv__"}},
-        {"Mod", {"__mod__", "__rmod__"}},
-        {"Pow", {"__pow__", "__rpow__"}},
-        {"MatMult", {"__matmul__", "__rmatmul__"}},
-        {"BitAnd", {"__and__", "__rand__"}},
-        {"BitOr", {"__or__", "__ror__"}},
-        {"BitXor", {"__xor__", "__rxor__"}},
-        {"LShift", {"__lshift__", "__rlshift__"}},
-        {"RShift", {"__rshift__", "__rrshift__"}},
-        // Not an operator token: `divmod(a, b)` on a class operand (checker.cpp's "divmod" case).
-        {"DivMod", {"__divmod__", "__rdivmod__"}},
-    };
-    return table.at(opkind);
-}
 
 std::string inplace_dunder_for(const std::string& opkind) {
     static const std::map<std::string, std::string> table = {
@@ -4039,6 +4019,16 @@ private:
             if (!ci->type_params.empty()) return std::nullopt;
         }
         return class_type_value_descriptor_for(*cid);
+    }
+
+    // Whether `n` names a generic class without its type arguments (`list`), which class_name_as_type_value gives no type.
+    bool names_bare_generic_class(const TypedNode& n) {
+        if (n.type.has_value() || n.ast->kind() != "Name") return false;
+        const std::string name = get_id(*n.ast);
+        const bool shadowed = own_.variables.count(name) != 0 ||
+                              std::any_of(scopes_.begin(), scopes_.end(), [&](const auto& s) { return s.count(name) != 0; });
+        const std::optional<TypeId> cid = shadowed ? std::nullopt : class_type_id_by_name(name);
+        return cid.has_value() && find_class_interface(*cid) != nullptr;
     }
 
     // `C.attr(...)` where no lookup found a callable `attr`: `base` typed as `base_type` is a class (a bare generic
@@ -8489,19 +8479,13 @@ private:
             // (`__truediv__`/`__mod__`/... when only the non-in-place
             // form is declared) and "no matching operator overload"
             // diagnostic a real `x OP y` BinOp already gets.
-            if (opkind == "Div") {
-                node.annotations.division_marked = true;
-                node.annotations.is_float_div = true;
-            } else if (opkind == "FloorDiv") {
-                node.annotations.division_marked = true;
-                node.annotations.is_float_div = false;
-            }
             OperandPlan plan;
             result_type = type_of_binop_core(opkind, ttype, vtype, node.annotations, stmt.span(), nullptr, &value,
                                              &plan);
             // The left operand is the target's read: its own node for a subscript.
             TypedNode& read = node.children.size() > value_index + 1 ? node.children.back() : node.children[0];
             place_operands(plan, &read, &node.children[value_index]);
+            decide_arithmetic(node, opkind, read, result_type);
             node.type = result_type;
         }
         // `x OP= y` stores its result back into `x`: the same slot rules as `x = x OP y`.
@@ -12174,6 +12158,7 @@ private:
         } else if (k == "UnaryOp") {
             node.kind = TypedNodeKind::UnaryOp;
             node.type = type_of_unaryop(expr, node);
+            node.annotations.arithmetic = unary_arithmetic(expr.node("op").kind(), node.children[0].type, node.type, node.annotations);
         } else if (k == "Compare") {
             node.kind = TypedNodeKind::Compare;
             node.type = type_of_compare(expr, node);
@@ -14235,27 +14220,24 @@ private:
         node.children.push_back(std::move(rn));
 
         std::string opkind = op.kind();
-        // Set unconditionally, ahead of (and independent from) the shared
-        // core below -- matches this flag's original behavior exactly
-        // (native-cpp/cython Div, in particular, must keep taking the
-        // float-cast codegen path here regardless of what the core resolves
-        // for it). emit_source.cpp's emit_binop checks a resolved class
-        // dunder *first*, so the two can never actually conflict: a
-        // dunder-dispatched Div/FloorDiv still has this set, but codegen
-        // never reaches the branch that reads it.
-        if (opkind == "Div") {
-            node.annotations.division_marked = true;
-            node.annotations.is_float_div = true;
-        } else if (opkind == "FloorDiv") {
-            node.annotations.division_marked = true;
-            node.annotations.is_float_div = false;
+        std::optional<ResolvedType> result = fixed_tuple_sum(node, opkind, lt, rt);
+        if (!result.has_value()) {
+            OperandPlan plan;
+            result = type_of_binop_core(opkind, lt, rt, node.annotations, expr.span(), &left, &right, &plan);
+            place_operands(plan, &node.children[0], &node.children[1]);
         }
-        if (std::optional<ResolvedType> tuple = fixed_tuple_sum(node, opkind, lt, rt)) return tuple;
-        OperandPlan plan;
-        std::optional<ResolvedType> result =
-            type_of_binop_core(opkind, lt, rt, node.annotations, expr.span(), &left, &right, &plan);
-        place_operands(plan, &node.children[0], &node.children[1]);
+        decide_arithmetic(node, opkind, node.children[0], result);
         return result;
+    }
+
+    natpy::sema::OperatorScope operator_scope() {
+        return {variance_lookup(), [this](const std::string& name) { return type_param_info(name); }};
+    }
+    // Records how the operator `opkind` of `node` computes its `result` from `left` and the second child.
+    void decide_arithmetic(TypedNode& node, const std::string& opkind, const TypedNode& left,
+                           const std::optional<ResolvedType>& result) {
+        node.annotations.arithmetic =
+            binary_arithmetic(opkind, left.type, node.children[1].type, result, node.annotations, operator_scope());
     }
 
     // `(a, b) + (c,)` and `(0,) * 3`: a fixed tuple of the joined slots. Next to a `tuple[T, ...]`, or times a count only
@@ -14599,15 +14581,6 @@ private:
             // __contains__ a compile error instead of silently falling
             // through to codegen's hardcoded always-false/-true fallback.
             if (rt.has_value()) {
-                bool is_builtin_container_name = !rt->is_generator &&
-                    (rt->id.module.empty() || rt->id.module == "builtins") &&
-                    (rt->id.name == "list" || rt->id.name == "dict" || rt->id.name == "set" ||
-                     rt->id.name == "frozenset" || rt->id.name == "str" || rt->id.name == "range");
-                // A `tuple[...]` RHS (typically a literal, `x in (A, B)`) is always a
-                // fixed, compile-time-known arity -- emit_source.cpp's own In/NotIn
-                // lowering unrolls it into an OR-chain of per-element comparisons
-                // instead of needing a runtime __contains__ at all.
-                bool is_tuple_rhs = !rt->is_generator && rt->id.module.empty() && rt->id.name == "tuple";
                 // `x in some_str` is a substring test: CPython raises TypeError for
                 // any other left operand, so a statically non-str one is rejected.
                 bool rhs_is_str = !rt->is_generator && (rt->id.module.empty() || rt->id.module == "builtins") && rt->id.name == "str";
@@ -14622,11 +14595,7 @@ private:
                             expr.span());
                     }
                 }
-                // `kind in Kind`: a member always is.
-                const bool own_enum = is_type_value_type(rt->id) && lt.has_value() && !lt->nullable && rt->id.args[0] == lt->id &&
-                                      find_class_interface(lt->id) != nullptr &&
-                                      find_class_interface(lt->id)->enum_kind != EnumKind::None;
-                if (!is_builtin_container_name && !is_tuple_rhs && !own_enum) {
+                if (membership_in(lt, rt, operator_scope()) == Membership::Dunder) {
                     const ClassInterface* ci = rt->is_generator ? nullptr : find_class_interface(rt->id);
                     if (ci == nullptr || find_method_in_class_or_bases(*ci, "__contains__") == nullptr) {
                         diagnostics_.emplace_back(
@@ -14913,13 +14882,9 @@ private:
     // parameter type exactly like a call argument (boxing into `object`).
     natpy::ir::Flow contains_operand_flow(TypedNode& lhs_node, const std::optional<ResolvedType>& rt) {
         if (!rt.has_value()) return {};
-        if (rt->category == TypeCategory::Value && (rt->id.module.empty() || rt->id.module == "builtins")) return {};
-        bool builtin_fast_path = (rt->id.module.empty() || rt->id.module == "builtins") &&
-                                 (rt->id.name == "list" || rt->id.name == "dict" || rt->id.name == "set" ||
-                                  rt->id.name == "frozenset" || rt->id.name == "str" || rt->id.name == "_VarTuple" ||
-                                  rt->id.name == "tuple" || rt->id.name == "_OrderedDict" ||
-                                  rt->id.name == "_BaseSet");
-        if (builtin_fast_path) {
+        const Membership membership = membership_in(lhs_node.type, rt, operator_scope());
+        if (membership == Membership::Range || membership == Membership::Always) return {};
+        if (membership != Membership::Dunder) {
             if (natpy::analysis::is_none(lhs_node.type)) return {};  // the lookup is a template that takes any None
             // Elements/keys held as `object` are boxed, so the probed value is boxed alike.
             if (!rt->id.args.empty()) {
@@ -15064,7 +15029,7 @@ private:
         auto is_none = [](const TypedNode& n) { return is_none_literal(*n.ast); };
         if (!is_none(lhs) && !is_none(rhs)) return;
         pair = ComparePair{};
-        pair.rule = ComparePair::Rule::IsNone;
+        pair.rule = ComparePair::Rule::NoneTest;
         const bool reflected = is_none(lhs);
         const TypedNode& self = reflected ? rhs : lhs;
         if (!self.type.has_value() || self.type->is_type_param || self.type->is_none_marker) return;
@@ -15330,6 +15295,16 @@ private:
             }
             node.annotations.compare_pairs.push_back(std::move(pair));
             cur = rt;
+        }
+        // Once each operand has its last type: one two pairs share may take it from the second.
+        for (size_t i = 0; i < ops.size(); ++i) {
+            ComparePair& pair = node.annotations.compare_pairs[i];
+            settle_compare_pair(pair, ops[i].as_node().kind(), node.children[i], node.children[i + 1], operator_scope());
+            // A bare generic class has no type of its own, and is no None.
+            if (pair.rule == ComparePair::Rule::NoneTest &&
+                (names_bare_generic_class(node.children[i]) || names_bare_generic_class(node.children[i + 1]))) {
+                pair.none = ComparePair::NoneAnswer::Never;
+            }
         }
         return valued.has_value() ? valued : make_primitive("bool");
     }
@@ -19682,7 +19657,11 @@ private:
                 }
                 node.children.push_back(std::move(a0));
                 node.children.push_back(std::move(a1));
-                if (native_result.has_value()) return native_result;
+                const auto computed_as = [&](std::optional<ResolvedType> result) {
+                    decide_arithmetic(node, "Pow", node.children[0], result);
+                    return result;
+                };
+                if (native_result.has_value()) return computed_as(native_result);
                 for (const TypedNode& n : node.children) {
                     if (!n.type.has_value()) {
                         if (n.kind == TypedNodeKind::Lambda || referenced_function(n.ast) != nullptr) {
@@ -19694,7 +19673,7 @@ private:
                     diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                               "pow() takes numbers, not '" + type_identity_display(*n.type) + "'", n.span);
                 }
-                return make_primitive(both_int && !is_negative_int_literal(pos_ast[1]) ? "int" : "float");
+                return computed_as(make_primitive(both_int && !is_negative_int_literal(pos_ast[1]) ? "int" : "float"));
             }
             // `max(*xs)` is `max(xs)`.
             if (!builtin_shadowed && (fname == "max" || fname == "min") && pos_ast.size() == 1 &&
@@ -19854,6 +19833,10 @@ private:
                 for (const TypedNode* a : {&a0, &a1}) {
                     if (a->type.has_value()) require_non_null_receiver(*a, "divide", a->span);
                 }
+                const auto computed_as = [&](std::optional<ResolvedType> result) {
+                    decide_arithmetic(node, "DivMod", node.children[0], result);
+                    return result;
+                };
                 // A native scalar operand: both halves take `//`'s result type (primitives.md §2.6).
                 const bool native_operand = (a0.type.has_value() && !native_scalar_cpp(*a0.type).empty()) ||
                                             (a1.type.has_value() && !native_scalar_cpp(*a1.type).empty());
@@ -19866,7 +19849,7 @@ private:
                     if (!element.has_value()) return std::nullopt;
                     ResolvedType result_type = make_reference("tuple");
                     result_type.id.args = {element->id, element->id};
-                    return result_type;
+                    return computed_as(result_type);
                 }
                 if (!(a0.type.has_value() && a1.type.has_value() && is_numeric_primitive(*a0.type) &&
                       is_numeric_primitive(*a1.type))) {
@@ -19891,9 +19874,9 @@ private:
                     if (numbers && result.has_value()) {
                         ResolvedType pair = make_reference("tuple");
                         pair.id.args = {result->id, result->id};
-                        return pair;
+                        return computed_as(pair);
                     }
-                    return result;
+                    return computed_as(result);
                 }
                 // Mirrors pow()'s either-operand-is-float promotion rule just above; quotient
                 // and remainder always share the same int-vs-float result for numeric operands.
@@ -19903,7 +19886,7 @@ private:
                 node.children.push_back(std::move(a1));
                 ResolvedType result_type = make_reference("tuple");
                 result_type.id.args = {element_type.id, element_type.id};
-                return result_type;
+                return computed_as(result_type);
             }
             // `object()`: a fresh, featureless instance (a sentinel) -- typed `object`, so an unannotated local or a
             // bare `Final` variable can be inferred from it (emit_source.cpp's matching branch builds it).

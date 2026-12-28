@@ -28,6 +28,7 @@
 #include "noexcept_check.h"
 #include "type_mapping.h"
 #include "../sema/redefinitions.h"
+#include "../sema/operator_rules.h"
 #include "../sema/settle_conversions.h"
 #include "../sema/validate.h"
 #include "../sema/variance.h"
@@ -4387,8 +4388,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // `node`'s own `.ast` ("op"/AugAssign) and `.children`
             // (target/value) are already shaped identically to a BinOp's
             // ("op"/left+right), and checker.cpp's check_aug_assign
-            // populates the same division_marked/is_float_div/
-            // resolved_dunder/dunder_reflected annotations a real BinOp
+            // populates the same arithmetic/resolved_dunder/
+            // dunder_reflected annotations a real BinOp
             // would for this same underlying op -- so no separate codegen
             // path is needed here. `read_target` (not necessarily
             // `node.children[0]`) supplies the left operand, see above.
@@ -7814,13 +7815,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                (type_list.empty() ? "" : ", " + type_list) + ">(" + owned_recv + ")";
     }
 
-    // Whether `n` is an `int64_t` that arithmetic reads as a Python `int`: an IntEnum's member is one too.
-    bool computes_as_int(const TypedNode& n) const {
-        if (is_python_int_operand(n.type)) return true;
-        const ClassInterface* ci = find_class_interface(n.type, ctx_);
-        return ci != nullptr && ci->enum_kind == natpy::sema::EnumKind::IntEnum;
-    }
-
     // The argument that says a single `%` operand has items, which the format need not read (`"ab" % [1]`). The format must
     // read a tuple's, and the types named in `whole` are one value.
     std::string subscriptable_flag(const TypedNode& args, std::initializer_list<std::string_view> whole) {
@@ -8012,7 +8006,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     std::string emit_binop(const TypedNode& node, const TypedNode* lhs_override = nullptr) {
         const TypedNode& lhs_node = lhs_override != nullptr ? *lhs_override : node.children[0];
         const TypedNode& rhs_node = node.children[1];
-        if (node.annotations.percent_format) return emit_percent_format(lhs_node, rhs_node, node.annotations.percent_bytes);
+        if (node.annotations.arithmetic == Arithmetic::Format) {
+            return emit_percent_format(lhs_node, rhs_node, node.annotations.percent_bytes);
+        }
         if (lhs_override == nullptr && repeats_list_literal(node)) {
             return emit_list_literal(lhs_node, &rhs_node);
         }
@@ -8032,156 +8028,105 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         std::string lhs = emit_expr(lhs_node);
         std::string rhs = emit_expr(rhs_node);
         drop_operand_parens(node, lhs_node, lhs, rhs_node, rhs);
-        if (node.annotations.resolved_dunder.has_value()) return user_binop(node, lhs_node, rhs_node, lhs, rhs);
-
-        const std::string& opkind = node.ast->node("op").kind();
-
-        // `(a, b) + (c,)` / `(0,) * 3` (Checker::fixed_tuple_sum).
-        if (is_fixed_tuple(node.type)) {
-            if (opkind == "Add") return "std::tuple_cat(" + lhs + ", " + rhs + ")";
-            const bool tuple_first = is_fixed_tuple(lhs_node.type);
-            return "NatPy::rt::natpy_tuple_repeat<" + plain_int_literal(tuple_first ? rhs : lhs) + ">(" +
-                   (tuple_first ? lhs : rhs) + ")";
-        }
-
-        // `&`/`|`/`^` of two bools is a bool; C++ computes it as an int.
-        if ((opkind == "BitAnd" || opkind == "BitOr" || opkind == "BitXor") && is_core_type(node.type, "bool")) {
-            return "static_cast<bool>(" + lhs + " " + (opkind == "BitAnd" ? "&" : opkind == "BitOr" ? "|" : "^") + " " +
-                   rhs + ")";
-        }
-
-        // A native (`cython.*`) result computes in its own C++ type, as C++ arithmetic does
-        // (primitives.md §2.1): IEEE `/`, Python-signed `//`/`%` on floating types.
-        const std::optional<ResolvedType>& native_type = node.type;
-        const std::string native_cpp = native_scalar_cpp_type(native_type);
-        // A signed native integer wraps on overflow and a shift never shifts past its width
-        // (primitives.md §2.6); unsigned `+`/`-`/`*` already wrap in C++.
-        // The helpers deduce the C++ type from the operands (natpy_arith_t), which the checker's type
-        // only approximates for a platform-width `long`.
-        static const std::map<std::string, std::string> kArith = {
-            {"Add", "natpy_arith_add"}, {"Sub", "natpy_arith_sub"}, {"Mult", "natpy_arith_mul"},
-            {"LShift", "natpy_arith_shl"}, {"RShift", "natpy_arith_shr"}};
-        if (integer_signedness(native_type).has_value() && !native_cpp.empty()) {
-            if (auto it = kArith.find(opkind); it != kArith.end()) {
-                return "NatPy::rt::" + it->second + "(" + lhs + ", " + rhs + ")";
-            }
-        }
-        // A Python `int` is int64_t (primitives.md §4.1): `+`/`-`/`*`/`<<` wrap modulo 2**64 like a native
-        // integer instead of C++'s undefined signed overflow -- so `(x << k) & mask` keeps CPython's low bits --
-        // a shift by 64 or more gives 0 (or -1 for `>>` of a negative), and a negative count raises ValueError.
-        if (native_cpp.empty() && computes_as_int(lhs_node) && computes_as_int(rhs_node)) {
-            static const std::map<std::string, std::string> kWrapOp = {
-                {"Add", "natpy_iadd"}, {"Sub", "natpy_isub"}, {"Mult", "natpy_imul"}};
-            const IntRange l = int_range(lhs_node, known_ints_);
-            const IntRange r = int_range(rhs_node, known_ints_);
-            // One operand at least is an `int64_t` in C++: a `bool` or a plain literal computes as `int`.
-            if (int_range_of(opkind, l, r).has_value() && (is_int64_in_cpp(lhs_node) || is_int64_in_cpp(rhs_node))) {
-                return "(" + plain_int_literal(lhs) + " " + binop_symbol(opkind) + " " + plain_int_literal(rhs) + ")";
-            }
-            if (auto it = kWrapOp.find(opkind); it != kWrapOp.end()) {
-                return "NatPy::rt::" + it->second + "(" + plain_int_literal(lhs) + ", " + plain_int_literal(rhs) + ")";
-            }
-            if (opkind == "LShift" || opkind == "RShift") {
-                return "(NatPy::rt::natpy_py_int_shift{static_cast<int64_t>(" + lhs + ")} " +
-                       (opkind == "LShift" ? "<<" : ">>") + " " + rhs + ")";
-            }
-        }
-        // A generic body's `+`/`-`/`*` on a type parameter wraps when it is instantiated with integers.
-        if ((opkind == "Add" || opkind == "Sub" || opkind == "Mult") &&
-            (is_type_param(lhs_node.type) || is_type_param(rhs_node.type))) {
-            return "NatPy::rt::" + kArith.at(opkind) + "(" + lhs + ", " + rhs + ")";
-        }
-        if (typed_.native_numbers) {
-            if (std::optional<std::string> t = native_numbers_binop(opkind, node, lhs_node, rhs_node, lhs, rhs)) {
-                return *t;
-            }
-        }
-        if (!native_cpp.empty() && opkind != "Add" && opkind != "Sub" && opkind != "Mult") {
-            const bool native_float = is_native_float(native_cpp);
-            if (opkind == "Div") return "(static_cast<" + native_cpp + ">(" + lhs + ") / " + rhs + ")";
-            if (native_float && opkind == "FloorDiv") {
-                return "NatPy::rt::natpy_native_ffloordiv<" + native_cpp + ">(" + lhs + ", " + rhs + ")";
-            }
-            if (native_float && opkind == "Mod") {
-                return "NatPy::rt::natpy_native_fmod<" + native_cpp + ">(" + lhs + ", " + rhs + ")";
-            }
-            if (opkind == "Pow") {
-                if (native_float) {
-                    return "std::pow(static_cast<" + native_cpp + ">(" + lhs + "), static_cast<" + native_cpp + ">(" +
-                           rhs + "))";
-                }
-                return "NatPy::rt::natpy_arith_pow(" + lhs + ", " + rhs + ")";
-            }
-            if (opkind == "FloorDiv") return "NatPy::rt::natpy_arith_floordiv(" + lhs + ", " + rhs + ")";
-            if (opkind == "Mod") return "NatPy::rt::natpy_arith_mod(" + lhs + ", " + rhs + ")";
-        }
-
-        if (std::optional<std::string> call = bound_dunder_call(opkind, lhs_node, rhs_node, lhs, rhs)) return *call;
-        // Which of `int` and `float` a type parameter is, its instantiation tells.
-        if (is_type_param(lhs_node.type) || is_type_param(rhs_node.type)) {
-            static const std::map<std::string, std::string> kGeneric = {
-                {"FloorDiv", "floordiv"}, {"Mod", "mod"}, {"Pow", "pow"}};
-            if (const auto it = kGeneric.find(opkind); it != kGeneric.end()) {
-                return "NatPy::rt::natpy_generic_" + it->second + "(" + plain_int_literal(lhs) + ", " +
-                       plain_int_literal(rhs) + ")";
-            }
-        }
-        // Every division form raises ZeroDivisionError on a zero divisor (numeric.h).
-        const bool float_result = is_value(node.type) && is_core_type(node.type->id, "float");
-        if (node.annotations.division_marked) {
-            if (node.annotations.is_float_div) {
-                if (is_core_type(lhs_node.type, "int") && is_core_type(rhs_node.type, "int") &&
-                    (lhs_node.kind != TypedNodeKind::Constant || rhs_node.kind != TypedNodeKind::Constant)) {
-                    return "NatPy::rt::natpy_truediv(" + lhs + ", " + rhs + ")";
-                }
-                return "NatPy::rt::natpy_truediv(" + as_double(lhs_node, lhs) + ", " + as_double(rhs_node, rhs) + ")";
-            }
-            if (float_result) {
-                return "NatPy::rt::natpy_ffloordiv(" + as_double(lhs_node, lhs) + ", " + as_double(rhs_node, rhs) + ")";
-            }
-            return "NatPy::rt::natpy_ifloordiv(" + plain_int_literal(lhs) + ", " + plain_int_literal(rhs) + ")";
-        }
-
-        if (opkind == "Pow") return python_number_pow(node, lhs, rhs, &lhs_node, &rhs_node);
-
-        if (opkind == "Mod") {
-            // Python's floor-based `%` (the divisor's sign), keeping `a == (a // b) * b + (a % b)`.
-            if (float_result) {
-                return "NatPy::rt::natpy_fmod(" + as_double(lhs_node, lhs) + ", " + as_double(rhs_node, rhs) + ")";
-            }
-            return "NatPy::rt::natpy_imod(" + plain_int_literal(lhs) + ", " + plain_int_literal(rhs) + ")";
-        }
-
-        // No type has a C++ operator for it, and the class of an untyped operand is C++'s to find.
-        if (opkind == "MatMult") return lhs + "->__matmul__(" + rhs + ")";
-        return "(" + lhs + " " + binop_symbol(opkind) + " " + rhs + ")";
+        if (node.annotations.arithmetic == Arithmetic::Dunder) return user_binop(node, lhs_node, rhs_node, lhs, rhs);
+        return emit_arithmetic(node, node.ast->node("op").kind(), lhs_node, rhs_node, lhs, rhs);
     }
 
-    // `t / x` or `x / t` of a type parameter whose bound declares the dunder of an operator that C++ has no overload of.
-    std::optional<std::string> bound_dunder_call(const std::string& opkind, const TypedNode& lhs_node,
-                                                 const TypedNode& rhs_node, const std::string& lhs,
-                                                 const std::string& rhs) {
+    // `l <op> r` as TypedAnnotations::arithmetic of `node` says; `lhs` and `rhs` are the operands' text.
+    std::string emit_arithmetic(const TypedNode& node, const std::string& op, const TypedNode& l, const TypedNode& r,
+                                const std::string& lhs, const std::string& rhs) {
+        const auto call = [](const std::string& fn, const std::string& a, const std::string& b) {
+            return "NatPy::rt::natpy_" + fn + "(" + a + ", " + b + ")";
+        };
+        // What Python's own division and power are called in each kind of arithmetic.
         static const std::map<std::string, std::string> kNames = {
-            {"Div", "truediv"}, {"FloorDiv", "floordiv"}, {"Mod", "mod"}, {"Pow", "pow"}, {"MatMult", "matmul"}};
-        const auto name = kNames.find(opkind);
-        if (name == kNames.end()) return std::nullopt;
-        for (const bool reflected : {false, true}) {
-            const natpy::sema::ResolvedTypeParam* const param =
-                type_param_decl((reflected ? rhs_node : lhs_node).type);
-            const ClassInterface* const bound = param != nullptr ? find_class_interface(param->bound, ctx_) : nullptr;
-            TypedAnnotations found;
-            found.resolved_dunder = (reflected ? "__r" : "__") + name->second + "__";
-            found.dunder_reflected = reflected;
-            if (find_method(bound, *found.resolved_dunder, ctx_) == nullptr) continue;
-            // A number has no member to call: only an instantiation of a Protocol's parameter tells.
-            if (bound->is_protocol && !reflected && opkind != "MatMult") {
-                return "NatPy::rt::natpy_bound_" + name->second + "(" + lhs + ", " +
-                       rhs + ")";
-            }
-            return emit_dunder_call(lhs_node, rhs_node, lhs, rhs, found);
+            {"Add", "add"},    {"Sub", "sub"}, {"Mult", "mul"},      {"LShift", "shl"}, {"RShift", "shr"},
+            {"Div", "truediv"}, {"FloorDiv", "floordiv"}, {"Mod", "mod"}, {"Pow", "pow"}, {"DivMod", "divmod"}};
+        const auto name = [&] { return required_value(kNames, op, "arithmetic function of", op); };
+        const bool additive = op == "Add" || op == "Sub" || op == "Mult";
+        Arithmetic arithmetic = node.annotations.arithmetic;
+        // The type NativeFloat computes in; both halves of a `divmod` are of one.
+        std::string native;
+        if (arithmetic == Arithmetic::NativeFloat) {
+            native = native_scalar_cpp_type(op == "DivMod" ? ResolvedType{node.type->id.args.at(0)} : *node.type);
         }
-        return std::nullopt;
+        // `-fnative-numbers` (primitives.md §5): Python's numbers divide and raise as `cython.double` and
+        // `cython.longlong` do.
+        if (typed_.native_numbers && is_python_number(l) && is_python_number(r)) {
+            if (arithmetic == Arithmetic::Float) {
+                arithmetic = Arithmetic::NativeFloat;
+                native = "double";
+            } else if (arithmetic == Arithmetic::Int && (op == "FloorDiv" || op == "Mod" || op == "Pow")) {
+                arithmetic = Arithmetic::NativeInt;
+            }
+        }
+        switch (arithmetic) {
+            case Arithmetic::Undecided:
+                broken_invariant("arithmetic of", op);
+            case Arithmetic::Format:
+                return emit_percent_format(l, r, node.annotations.percent_bytes);
+            case Arithmetic::FixedTuple: {
+                if (op == "Add") return "std::tuple_cat(" + lhs + ", " + rhs + ")";
+                const bool tuple_first = is_fixed_tuple(l.type);
+                return "NatPy::rt::natpy_tuple_repeat<" + plain_int_literal(tuple_first ? rhs : lhs) + ">(" +
+                       (tuple_first ? lhs : rhs) + ")";
+            }
+            case Arithmetic::Dunder:
+                return emit_dunder_call(l, r, lhs, rhs, node.annotations);
+            case Arithmetic::BoundDunder:
+            case Arithmetic::BoundReflected: {
+                if (op == "MatMult" && !is_type_param(l.type) && !is_type_param(r.type)) return lhs + "->__matmul__(" + rhs + ")";
+                TypedAnnotations found;
+                found.dunder_reflected = arithmetic == Arithmetic::BoundReflected;
+                const auto [forward, reflected] = natpy::sema::dunder_names_for_binop(op);
+                found.resolved_dunder = found.dunder_reflected ? reflected : forward;
+                return emit_dunder_call(l, r, lhs, rhs, found);
+            }
+            case Arithmetic::BoundOperator:
+                return call("bound_" + name(), lhs, rhs);
+            case Arithmetic::Generic:
+                if (additive) return call("arith_" + name(), lhs, rhs);
+                return call("generic_" + name(), plain_int_literal(lhs), plain_int_literal(rhs));
+            case Arithmetic::Bool:
+                return "static_cast<bool>(" + lhs + " " + binop_symbol(op) + " " + rhs + ")";
+            case Arithmetic::Int: {
+                if (op == "LShift" || op == "RShift" || additive) {
+                    const IntRange a = int_range(l, known_ints_);
+                    const IntRange b = int_range(r, known_ints_);
+                    // One operand at least is an `int64_t` in C++: a `bool` or a plain literal computes as `int`.
+                    if (int_range_of(op, a, b).has_value() && (is_int64_in_cpp(l) || is_int64_in_cpp(r))) {
+                        return "(" + plain_int_literal(lhs) + " " + binop_symbol(op) + " " + plain_int_literal(rhs) + ")";
+                    }
+                    if (additive) return call("i" + name(), plain_int_literal(lhs), plain_int_literal(rhs));
+                    return "(NatPy::rt::natpy_py_int_shift{static_cast<int64_t>(" + lhs + ")} " + binop_symbol(op) + " " +
+                           rhs + ")";
+                }
+                if (op == "Pow") return call("int_pow", "static_cast<int64_t>(" + lhs + ")", "static_cast<int64_t>(" + rhs + ")");
+                return call("i" + name(), plain_int_literal(lhs), plain_int_literal(rhs));
+            }
+            case Arithmetic::IntQuotient:
+                if (l.kind != TypedNodeKind::Constant || r.kind != TypedNodeKind::Constant) return call("truediv", lhs, rhs);
+                return call("truediv", as_double(l, lhs), as_double(r, rhs));
+            case Arithmetic::Float:
+                return call(op == "Div" ? "truediv" : op == "Pow" ? "float_pow" : "f" + name(), as_double(l, lhs), as_double(r, rhs));
+            case Arithmetic::NativeInt:
+                return call("arith_" + name(), lhs, rhs);
+            case Arithmetic::NativeFloat: {
+                if (op == "Div") return "(static_cast<" + native + ">(" + lhs + ") / " + rhs + ")";
+                if (op == "Pow") {
+                    return "std::pow(static_cast<" + native + ">(" + lhs + "), static_cast<" + native + ">(" + rhs + "))";
+                }
+                const std::string fn = op == "FloorDiv" ? "ffloordiv" : op == "Mod" ? "fmod" : "divmod";
+                return call("native_" + fn + "<" + native + ">", lhs, rhs);
+            }
+            case Arithmetic::Cpp:
+                break;
+        }
+        return "(" + lhs + " " + binop_symbol(op) + " " + rhs + ")";
     }
+
+    // A Python `int`, `bool` or `float`, never None.
+    static bool is_python_number(const TypedNode& n) { return is_python_int_operand(n.type) || is_python_float_operand(n.type); }
 
     // `lhs op rhs` through the dunder a class declares for it.
     std::string user_binop(const TypedNode& node, const TypedNode& lhs_node, const TypedNode& rhs_node, std::string lhs,
@@ -8207,48 +8152,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return self ? "NatPy::rt::natpy_self_ref(this)" : text;
         };
         return "(" + as_operand(lhs_node, lhs) + " " + binop_symbol(opkind) + " " + as_operand(rhs_node, rhs) + ")";
-    }
-
-    // `-fnative-numbers` (primitives.md §5): `/`, `//`, `%` and `**` on Python numbers compute as they would on
-    // `cython.double` / `cython.longlong` operands -- what `from cython import double as float` gives, while every
-    // type stays `float` / `int`. A `float` operand (or result) computes in `double` with IEEE results on a zero
-    // divisor or a domain error; two `int` operands keep their `/` (true division, ZeroDivisionError), floor `//`
-    // and `%` (ZeroDivisionError), and `**` wraps like `*`. None when the operation is not one of those.
-    std::optional<std::string> native_numbers_binop(const std::string& opkind, const TypedNode& node,
-                                                    const TypedNode& l, const TypedNode& r, const std::string& lhs,
-                                                    const std::string& rhs) const {
-        if (opkind != "Div" && opkind != "FloorDiv" && opkind != "Mod" && opkind != "Pow") return std::nullopt;
-        const bool lf = is_python_float_operand(l.type);
-        const bool rf = is_python_float_operand(r.type);
-        const bool li = is_python_int_operand(l.type);
-        const bool ri = is_python_int_operand(r.type);
-        if (!(lf || li) || !(rf || ri)) return std::nullopt;
-        if (lf || rf || is_python_float_operand(node.type)) {
-            if (!(lf || rf) && opkind == "Div") return std::nullopt;  // int / int: true division of two longlongs
-            const std::string a = "static_cast<double>(" + lhs + ")";
-            const std::string b = "static_cast<double>(" + rhs + ")";
-            if (opkind == "Div") return "(" + a + " / " + b + ")";
-            if (opkind == "FloorDiv") return "NatPy::rt::natpy_native_ffloordiv<double>(" + a + ", " + b + ")";
-            if (opkind == "Mod") return "NatPy::rt::natpy_native_fmod<double>(" + a + ", " + b + ")";
-            return "std::pow(" + a + ", " + b + ")";
-        }
-        if (opkind == "FloorDiv") return "NatPy::rt::natpy_arith_floordiv(" + lhs + ", " + rhs + ")";
-        if (opkind == "Mod") return "NatPy::rt::natpy_arith_mod(" + lhs + ", " + rhs + ")";
-        return "NatPy::rt::natpy_arith_pow(" + lhs + ", " + rhs + ")";
-    }
-
-    // `lhs ** rhs` on Python numbers (operators-dunders.md §5): an `int`-typed result is exact or raises
-    // (numeric.h's natpy_int_pow), a `float` one follows math.pow's error rules (natpy_float_pow).
-    std::string python_number_pow(const TypedNode& node, const std::string& lhs, const std::string& rhs,
-                                  const TypedNode* lhs_node = nullptr, const TypedNode* rhs_node = nullptr) {
-        auto is_plain_int = [](const std::optional<ResolvedType>& t) { return is_core_type(t, "int"); };
-        if (is_plain_int(node.type)) {
-            return "NatPy::rt::natpy_int_pow(static_cast<int64_t>(" + lhs + "), static_cast<int64_t>(" + rhs + "))";
-        }
-        auto operand = [](const TypedNode* n, const std::string& text) {
-            return n != nullptr ? as_double(*n, text) : "static_cast<double>(" + text + ")";
-        };
-        return "NatPy::rt::natpy_float_pow(" + operand(lhs_node, lhs) + ", " + operand(rhs_node, rhs) + ")";
     }
 
     // True iff `t` is the plain, non-nullable builtin `bool` -- exactly the type
@@ -8565,14 +8468,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // all negate to `true`.
             return "(!" + truthy_expr(operand, node.children[0].type) + ")";
         }
-        if (opkind == "USub" && ((integer_signedness(node.type) == std::optional<bool>(true) &&
-                                  !native_scalar_cpp_type(node.type).empty()) ||
-                                 (is_type_param(node.children[0].type)))) {
+        const Arithmetic arithmetic = node.annotations.arithmetic;
+        if (arithmetic == Arithmetic::NativeInt || arithmetic == Arithmetic::Generic) {
             return "NatPy::rt::natpy_arith_neg(" + operand + ")";
         }
         // `-x` of the one int64_t without a negation, -2**63, wraps to itself rather than being undefined.
-        if (opkind == "USub" && is_python_int_operand(node.children[0].type) &&
-            !(is_named(node.children[0].type, "bool"))) {
+        if (arithmetic == Arithmetic::Int) {
             const AstNode* literal = node.children[0].ast;
             const AstValue* v = is_kind(literal, "Constant") ? literal->get("value") : nullptr;
             if (v != nullptr && v->big_int_digits() == "9223372036854775808") {
@@ -8588,10 +8489,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return "(~" + operand + ")";
     }
 
-    // Emits ONE pairwise comparison (`lhs_node OP rhs_node`, already-rendered
-    // text `lhs`/`rhs`, converted for this pair) by the operands' own types
-    // (ComparePair::Rule::Operands): Is/IsNot's nullability special-casing,
-    // In/NotIn's per-container dispatch, the string-literal-view optimization.
     // `c in ("+", "-")`, with a needle and literals of one type (`int`, `str`): the equality tests it stands for, with
     // no tuple and no `str` built. The literals have no order to keep.
     std::optional<std::string> emit_literal_membership(const std::string& opkind, const std::string& needle,
@@ -8623,21 +8520,16 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return opkind == "In" ? test : "!" + test;
     }
 
-    // `f == g` and `f is g` of two functions or Callables, which answer alike; nullopt for other operands. A Callable knows
+    // `f == g` and `f is g` of two functions or Callables, which answer alike (ComparePair::Rule::Function). A Callable knows
     // the function or bound method it was made from (function.h) and refuses at run time to compare a closure.
-    std::optional<std::string> emit_same_function(const std::string& lhs, const TypedNode& lhs_node,
+    std::string emit_same_function(const std::string& lhs, const TypedNode& lhs_node,
                                                   const std::string& rhs, const TypedNode& rhs_node) {
         // One function, or one variable read twice, is itself, a closure too.
         const bool read = lhs_node.kind == TypedNodeKind::Name || lhs_node.kind == TypedNodeKind::Attribute;
-        const bool callable = !lhs_node.type.has_value() || is_core_type(lhs_node.type, "Callable");
-        if (read && callable && lhs == rhs && evaluation_order().effect(lhs_node, {}) != EvalEffect::Effectful) return "true";
+        if (read && lhs == rhs && evaluation_order().effect(lhs_node, {}) != EvalEffect::Effectful) return "true";
         // The checker gives a bare function name no type: two of them may have different C++ ones.
-        if (!lhs_node.type.has_value() && !rhs_node.type.has_value())
-            return "NatPy::rt::natpy_same_function(" + lhs + ", " + rhs + ")";
-        const auto is_callable = [](const TypedNode& n) { return is_core_type(n.type, "Callable"); };
-        if (!is_callable(lhs_node) || !is_callable(rhs_node)) return std::nullopt;
-        if (lhs_node.type->nullable == rhs_node.type->nullable)
-            return "NatPy::rt::PythonEquator{}(" + lhs + ", " + rhs + ")";
+        if (!lhs_node.type.has_value()) return "NatPy::rt::natpy_same_function(" + lhs + ", " + rhs + ")";
+        if (lhs_node.type->nullable == rhs_node.type->nullable) return "NatPy::rt::PythonEquator{}(" + lhs + ", " + rhs + ")";
         // `Callable | None` next to a Callable: both as the first.
         const auto as_nullable = [&](const std::string& f, ResolvedType t) {
             if (t.nullable) return f;
@@ -8648,313 +8540,122 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                as_nullable(rhs, *rhs_node.type) + ")";
     }
 
-    // emit_compare_pair is re-entered for a membership test whose needle it hoisted.
-    std::string emit_compare_pair(const TypedNode& node, const std::string& opkind, const std::string& lhs,
-                                    const TypedNode& lhs_node, const std::string& rhs, const TypedNode& rhs_node) {
-        if (opkind == "Is" || opkind == "IsNot") {
-            bool left_none = is_none_literal(*lhs_node.ast);
-            bool right_none = is_none_literal(*rhs_node.ast);
-            if (left_none || right_none) {
-                const TypedNode& operand_node = left_none ? rhs_node : lhs_node;
-                // A narrowed operand (nullability.md §4) is tested on the storage it reads, not
-                // through its narrowing conversion: the test must still observe None there.
-                const bool operand_narrowed = operand_node.annotations.narrowed_from.has_value();
-                std::string operand_text = operand_narrowed ? emit_storage_read(operand_node) : (left_none ? rhs : lhs);
-                const std::optional<ResolvedType>& operand_type =
-                    operand_narrowed ? operand_node.annotations.narrowed_from : operand_node.type;
-                // If the operand is non-nullable, `Is None` is always false and
-                // `Is Not None` is always true (the narrowed shadow's type has
-                // no .is_none()/.has_value() member). Check nullable before
-                // emitting the runtime test.
-                // An opaque type parameter's storage (`T` or `Nullable<T>`)
-                // only resolves at instantiation, and even a *non*-nullable
-                // `T` can substitute to a nullable type (`Box[int | None]`),
-                // so neither the constant fold below nor a fixed
-                // `.has_value()`/`.is_none()` spelling is available: route
-                // through `NatPy::rt::is_none`, whose non-nullable overload
-                // folds to `false` for the instantiations where it should.
-                if (!operand_type.has_value() || is_type_param(operand_type)) {  // a lambda's `auto` parameter, too
-                    std::string check = "NatPy::rt::natpy_is_none(" + operand_text + ")";
-                    return opkind == "IsNot" ? ("!" + check) : check;
-                }
-                bool operand_is_nullable = false;
-                if (operand_type.has_value()) {
-                    operand_is_nullable = operand_type->nullable;
-                    if (!operand_is_nullable) {
-                        // Only the outermost storage says whether the value itself may be None: `list[str | None]`
-                        // is a `Ref` whose type argument is nullable.
-                        std::string cpp_stor = cpp_storage_type(*operand_type, own_.dotted_name, &ctx_);
-                        operand_is_nullable = cpp_stor.starts_with("NatPy::rt::NullableRef<");
-                    }
-                }
-                // A `-> None` call's value is None. The operand is still evaluated for its side effects
-                // unless it is a plain name/constant.
-                // `builtins._NoneType` is `None` as a type argument's value (generics.md §7a).
-                const bool operand_is_none_value =
-                    operand_type.has_value() &&
-                    (operand_type->is_none_marker ||
-                     (operand_type->id.module == "builtins" && operand_type->id.name == "_NoneType"));
-                if (operand_is_none_value || !operand_is_nullable) {
-                    bool answer = (opkind == "IsNot") != operand_is_none_value;
-                    std::string folded = answer ? "true" : "false";
-                    bool pure = operand_node.kind == TypedNodeKind::Name || operand_node.kind == TypedNodeKind::Constant;
-                    return pure ? folded : operand_is_none_value ? after_running(operand_text, folded) : "((void)(" + operand_text + "), " + folded + ")";
-                }
-                bool is_optional_value = is_optional_storage(*operand_type);
-                // `.` binds tighter than unary `!` in C++, so `!x.is_none()`
-                // already parses as `!(x.is_none())` with no parens needed --
-                // build the check each opkind actually wants directly
-                // instead of always computing "not none" and negating it
-                // again for the plain `is None` case.
-                if (is_optional_value) {
-                    std::string has_value_check = operand_text + ".has_value()";
-                    return opkind == "IsNot" ? has_value_check : ("!" + has_value_check);
-                }
-                if (is_borrowed_name(operand_node)) {
-                    return "(" + operand_text + (opkind == "IsNot" ? " != " : " == ") + "nullptr)";
-                }
-                std::string is_none_check = operand_text + ".is_none()";
-                return opkind == "IsNot" ? ("!" + is_none_check) : is_none_check;
-            }
-            // `b is True` / `flag is other_flag`: `True`/`False` are
-            // singletons in CPython, so identity and equality coincide for a
-            // bool -- and a flat `bool` has no pointer to compare anyway.
-            // (checker.cpp rejects `is` on int/float, where CPython's own
-            // answer is an interning artifact.)
-            auto is_bool_operand = [](const TypedNode& n) {
-                return is_value(n.type) && !n.type->nullable && is_core_type(n.type->id, "bool");
-            };
-            const std::string negation = opkind == "Is" ? "" : "!";
-            if (is_type_param(lhs_node.type) && is_type_param(rhs_node.type)) {
-                return negation + "NatPy::rt::natpy_same_object(" + lhs + ", " + rhs + ")";
-            }
-            // An enum member is a singleton in CPython, so `kind is Color.RED` is member equality; an `Enum`
-            // value is a value-type struct here (value-vs-reference.md §7) with no handle to compare -- and a
-            // nullable one is a `std::optional`, whose `==` also answers `None is None` and `None is Color.RED`.
-            const auto is_singleton = [&](const TypedNode& n) {
-                return is_bool_operand(n) || enum_kind_of(type_or_unknown(n.type)) != EnumKind::None;
-            };
-            if (is_singleton(lhs_node) || is_singleton(rhs_node)) {
-                // The singleton is the right operand. A parameter typed as a bare `Enum` may hold a member of any.
-                const bool right =
-                    is_singleton(rhs_node) && !(is_type_param(rhs_node.type) && is_singleton(lhs_node));
-                const TypedNode& other = right ? lhs_node : rhs_node;
-                const ResolvedType& have = type_or_unknown(other.type);
-                const bool handle = have.category == TypeCategory::Reference && !is_builtin(other.type, {"str"});
-                if (!have.is_type_param && (is_singleton(other) || !handle)) {
-                    return "(" + lhs + " " + (opkind == "Is" ? "==" : "!=") + " " + rhs + ")";
-                }
-                // What an `object` or a type parameter holds is known at run time only.
-                const std::string held = right ? lhs : rhs;
-                const char* const test = is_bool_operand(right ? rhs_node : lhs_node) ? "NatPy::rt::natpy_is_bool("
-                                                                                      : "NatPy::rt::natpy_is_member(";
-                return negation + test + (is_core_type(have.id, "object") ? held : wrap_box(held, other.type)) + ", " +
-                       (right ? rhs : lhs) + ")";
-            }
-            if (auto same = emit_same_function(lhs, lhs_node, rhs, rhs_node)) return negation + *same;
-            // A bare `self`/`cls` operand is already the raw `this` pointer
-            // (emit_name's fallback via resolved_name), not a `NatPy::rt::Ref<T>`
-            // handle -- it has no `.operator->()` member, so comparing pointer
-            // identity against it must use the bare pointer directly instead
-            // of unconditionally unwrapping both sides.
-            std::string lhs_ptr = identity_pointer(lhs_node, lhs);
-            std::string rhs_ptr = identity_pointer(rhs_node, rhs);
-            // Unwrap through the variance-view transparency hook (generic-variance.md §6,
-            // "Transparency"): a synthesized `G__variance_view` is a distinct heap allocation
-            // from the object it wraps, so a bare pointer compare would see two views over the
-            // same underlying object as non-identical. `natpy_view_target_or_null` (object.h)
-            // recovers the real object on either side; null-safe, since a nullable operand with
-            // no literal `None` on the other side to catch it above (`x is y` for two `T | None`
-            // locals) can genuinely reach here with a null raw pointer.
-            return "(NatPy::rt::natpy_view_target_or_null(" + lhs_ptr + ") " + (opkind == "Is" ? "==" : "!=") +
-                   " NatPy::rt::natpy_view_target_or_null(" + rhs_ptr + "))";
+    // `x is None` (ComparePair::Rule::NoneTest), as whatever `x` is held in answers it.
+    std::string emit_none_test(const TypedAnnotations::ComparePair& pair, bool negated, const TypedNode& operand,
+                               const std::string& text) {
+        using NoneAnswer = TypedAnnotations::ComparePair::NoneAnswer;
+        // A narrowed operand (nullability.md §4) is tested on the storage it reads, not through its narrowing conversion: the
+        // test must still observe None there.
+        const bool narrowed = operand.annotations.narrowed_from.has_value();
+        const std::string held = narrowed ? emit_storage_read(operand) : text;
+        if (pair.none == NoneAnswer::Instantiation) {
+            return std::string(negated ? "!" : "") + "NatPy::rt::natpy_is_none(" + held + ")";
         }
-        if ((opkind == "In" || opkind == "NotIn") &&
-            is_named(rhs_node.type, "type")) {  // an enum's own member (checker.cpp)
-            const std::string answer = opkind == "In" ? "true" : "false";
-            return is_side_effect_free_leaf(lhs_node) ? answer : "((void)(" + lhs + "), " + answer + ")";
+        if (pair.none != NoneAnswer::Asks) {
+            // The operand is still evaluated for its side effects unless it is a plain name or constant.
+            const bool always = pair.none == NoneAnswer::Always;
+            const std::string answer = negated != always ? "true" : "false";
+            if (operand.kind == TypedNodeKind::Name || operand.kind == TypedNodeKind::Constant) return answer;
+            return always ? after_running(held, answer) : "((void)(" + held + "), " + answer + ")";
         }
-        if (opkind == "In" || opkind == "NotIn") {
-            if (std::optional<std::string> test = emit_literal_membership(opkind, lhs, lhs_node, rhs_node)) return *test;
+        if (is_optional_storage(narrowed ? operand.annotations.narrowed_from : operand.type)) {
+            return (negated ? "" : "!") + held + ".has_value()";
         }
-        if (opkind == "In" || opkind == "NotIn") {
-            // Membership testing lowers differently per container kind
-            // (operators-dunders.md §5b), and the left operand may be of any
-            // static type (CPython's `__contains__(self, key: object)`): the
-            // runtime helpers (collections.h's natpy_lookup_key/natpy_py_eq)
-            // match by Python `==`, never by a value-changing C++ conversion.
-            //   set/frozenset/dict -> hashed `natpy_contains`
-            //   list/tuple[T, ...] -> linear scan (natpy_seq_contains)
-            //   str                -> substring search
-            //   range              -> O(1) arithmetic on an integral key
-            //   tuple[...] literal -> unrolled `==` chain
-            // `x not in s` is the boolean negation of the corresponding
-            // `x in s` lowering in every case.
-            const bool of_param = type_param_decl(rhs_node.type) != nullptr;
-            const ResolvedType& container_t = of_param ? member_type(rhs_node.type) : type_or_unknown(rhs_node.type);
-            auto negate = [&](const std::string& check) { return opkind == "In" ? check : ("!(" + check + ")"); };
-            // A bare `self`/`cls` operand (emit_name's raw `this` fallback, same rationale as
-            // Is/IsNot above) has no `Ref<object>`-shaped handle of its own -- the generic
-            // `__contains__` dispatch below calls a real (non-template) method whose declared
-            // parameter is a `Ref<...>`, which has no implicit conversion from a bare pointer
-            // (its constructor is `explicit`), so that call needs the adopted-pointer form.
-            // The templated runtime helpers (natpy_contains/natpy_seq_contains/natpy_py_eq)
-            // accept a bare pointer directly (natpy_is_handle_v/natpy_as_object already handle
-            // it), but using the same adopted form everywhere keeps this block uniform.
-            std::string lhs_ref = lhs == "this" ? "NatPy::rt::natpy_self_ref(this)" : lhs;
-            // `range` is checked ahead of (and outside) the builtins-name chain below: it lives
-            // in the (implicitly imported) `builtins` module, not the calling module, so its
-            // TypeId::module is never empty the way every other case in this if-chain's is (all
-            // compiler-native container types with no module of their own). It is a @value_type
-            // struct (category Value), so its `contains` is called with `.`, not `->`. Its own
-            // `.contains(lhs)` takes a primitive int by value, never `self`, so it keeps `lhs`
-            // rather than `lhs_ref`.
-            if (is_builtin_type(container_t, "range")) {
-                return negate("NatPy::rt::natpy_int_container_contains(" + rhs + ", " + lhs + ")");
+        if (is_borrowed_name(operand)) return "(" + held + (negated ? " != " : " == ") + "nullptr)";
+        return (negated ? "!" : "") + held + ".is_none()";
+    }
+
+    // `needle in container` (ComparePair::Rule::Contains). The needle may be of any static type (CPython's
+    // `__contains__(self, key: object)`): the runtime helpers match by Python `==`, never by a value-changing C++ conversion.
+    std::string emit_membership(const TypedNode& node, Membership membership, const std::string& lhs,
+                                const TypedNode& needle, const std::string& rhs, const TypedNode& container) {
+        // A bare `self` is a pointer, which no `Ref<...>` parameter takes.
+        const std::string held = lhs == "this" ? "NatPy::rt::natpy_self_ref(this)" : lhs;
+        switch (membership) {
+            case Membership::Always:
+                return is_side_effect_free_leaf(needle) ? "true" : "((void)(" + lhs + "), true)";
+            case Membership::Range:
+                return "NatPy::rt::natpy_int_container_contains(" + rhs + ", " + lhs + ")";
+            case Membership::Slots:
+                return "NatPy::rt::natpy_tuple_contains(" + rhs + ", " + held + ")";
+            case Membership::Items:
+                return "NatPy::rt::natpy_seq_contains(" + rhs + ", " + held + ")";
+            case Membership::Lookup:
+                return rhs + "->natpy_contains(" + held + ")";
+            case Membership::Dunder:
+                break;
+        }
+        // A lambda's untyped parameter has no class to know here.
+        const ResolvedType& container_t = container.type.has_value() ? member_type(container.type) : type_or_unknown(container.type);
+        const std::string argument = copy_unstable_dunder_arg(held, needle, node, container_t, "__contains__", 0);
+        const std::string self = reaches_member_by_shape(container.type) ? "NatPy::rt::natpy_member_access(" + rhs + ")->"
+                                                                         : rhs + (is_value(container_t) ? "." : "->");
+        return self + "__contains__(" + argument + ")";
+    }
+
+    // One comparison whose operands' types decide it, as `pair.rule` says; `lhs` and `rhs` are converted for it.
+    std::string emit_compare_pair(const TypedNode& node, const TypedAnnotations::ComparePair& pair, const std::string& opkind,
+                                  const std::string& lhs, const TypedNode& lhs_node, const std::string& rhs,
+                                  const TypedNode& rhs_node) {
+        using Rule = TypedAnnotations::ComparePair::Rule;
+        const std::string negation = opkind == "NotEq" || opkind == "IsNot" || opkind == "NotIn" ? "!" : "";
+        const auto asked = [&](const std::string& fn) { return negation + "NatPy::rt::" + fn + "(" + lhs + ", " + rhs + ")"; };
+        static const std::map<std::string, std::string> kOrders = {{"Eq", "eq"}, {"NotEq", "ne"}, {"Lt", "lt"},
+                                                                   {"LtE", "le"}, {"Gt", "gt"}, {"GtE", "ge"}};
+        switch (pair.rule) {
+            case Rule::Equator: return asked("PythonEquator{}");
+            case Rule::DynamicEq: return asked("natpy_py_eq");
+            case Rule::SameValue: return asked("natpy_same_object");
+            case Rule::Function: return negation + emit_same_function(lhs, lhs_node, rhs, rhs_node);
+            case Rule::MixedSigns: return "NatPy::rt::natpy_int_" + kOrders.at(opkind) + "(" + lhs + ", " + rhs + ")";
+            case Rule::BoundOrder: return "NatPy::rt::natpy_bound_" + kOrders.at(opkind) + "(" + lhs + ", " + rhs + ")";
+            case Rule::HeldBool:
+            case Rule::HeldMember: {
+                const TypedNode& holder = pair.reflected ? rhs_node : lhs_node;
+                const std::string& held = pair.reflected ? rhs : lhs;
+                return negation + (pair.rule == Rule::HeldBool ? "NatPy::rt::natpy_is_bool(" : "NatPy::rt::natpy_is_member(") +
+                       (is_core_type(type_or_unknown(holder.type).id, "object") ? held : wrap_box(held, holder.type)) + ", " +
+                       (pair.reflected ? lhs : rhs) + ")";
             }
-            // A fixed `tuple[...]` (checker.cpp's check_compare_pair allows it explicitly, without
-            // requiring a __contains__): natpy_tuple_contains compares the needle against every
-            // slot with `==` -- a slot whose own type has no direct comparison with the needle's
-            // compares through `object`, where differently-typed values are simply unequal, like
-            // CPython's `2 in (1, "a")`, and it already handles a `None` slot/needle correctly
-            // (tuple.h's natpy_tuple_slot_equals). A literal `(a, b)` is built and tested like any
-            // other tuple value: CPython evaluates every element before comparing any of them.
-            // `lhs_ref` (not `lhs`) for the same reason as the `dict`/`set`/generic branches below:
-            // a bare `self`/`cls` needle has no `Ref<...>`-shaped handle of its own.
-            if (is_core_type(container_t, "tuple")) {
-                const std::string check = "NatPy::rt::natpy_tuple_contains(" + rhs + ", " + lhs_ref + ")";
-                return opkind == "In" ? check : ("!" + check);
+            case Rule::Identity:
+                // A view (generic-variance.md §6, "Transparency") is an object of its own beside the one it shows.
+                return "(NatPy::rt::natpy_view_target_or_null(" + identity_pointer(lhs_node, lhs) + ") " +
+                       (negation.empty() ? "==" : "!=") + " NatPy::rt::natpy_view_target_or_null(" +
+                       identity_pointer(rhs_node, rhs) + "))";
+            case Rule::Contains: {
+                if (std::optional<std::string> test = emit_literal_membership(opkind, lhs, lhs_node, rhs_node)) return *test;
+                const std::string test = emit_membership(node, pair.membership, lhs, lhs_node, rhs, rhs_node);
+                if (test == "true") return negation.empty() ? "true" : "false";
+                return negation + test;
             }
-            // `list`/`tuple[T, ...]` are real stdlib classes (module
-            // "builtins") exposing public `begin()`/`end()` members (their
-            // class-body `__emit_cpp__` blocks) -- scanned by the runtime
-            // helper, which evaluates the container once.
-            if (is_builtin(container_t, {"list", "_VarTuple"})) {
-                return negate("NatPy::rt::natpy_seq_contains(" + rhs + ", " + lhs_ref + ")");
-            }
-            // `dict`/`OrderedDict`/`set`/`frozenset`/`str` are real stdlib
-            // classes (module "builtins") -- `->natpy_contains(...)` (a public
-            // class-body `__emit_cpp__` method template, natpy_stdlib/builtins.py).
-            if (is_builtin(container_t, {"dict", "_OrderedDict", "set", "frozenset", "_BaseSet", "str"})) {
-                return negate(rhs + "->natpy_contains(" + lhs_ref + ")");
-            }
-            // Generic fallback (dunder-methods.md §7): anything else --
-            // an Iterable[T]/Container[T]-typed reference, or a
-            // user-defined class implementing one of those -- has no raw
-            // fast-path method; only its real (dunder-mapped, but kept
-            // unrenamed, same as __len__ above) `__contains__` exists.
-            // checker.cpp's type_of_compare has already required the RHS
-            // class to declare __contains__ for this to type-check at all
-            // (and marked the left operand for boxing against its
-            // parameter), so this is a direct, unconditional dispatch. Unlike the templated
-            // helpers above, `__contains__` is a real method whose declared parameter is a
-            // `Ref<...>` with no implicit conversion from a bare pointer, so this needs
-            // `lhs_ref` rather than `lhs`.
-            std::string needle = copy_unstable_dunder_arg(lhs_ref, lhs_node, node, container_t, "__contains__", 0);
-            const std::string self = reaches_member_by_shape(rhs_node.type) ? "NatPy::rt::natpy_member_access(" + rhs + ")->"
-                                     : rhs + (is_value(container_t) ? "." : "->");
-            return negate(self + "__contains__(" + needle + ")");
-        }
-        // Slots compare by identity first, as a list's elements do; std::tuple's own `==` is that where no slot can tell.
-        if ((opkind == "Eq" || opkind == "NotEq") && is_core_type(lhs_node.type, "tuple") &&
-            is_core_type(rhs_node.type, "tuple") && lhs_node.type->id == rhs_node.type->id &&
-            !lhs_node.type->nullable) {
-            const auto tells = [](const TypeId& slot) {
-                return slot.is_type_param || !(slot.module.empty() && slot.args.empty() && slot.name != "object") &&
-                                                 !(slot.module == "builtins" && slot.name == "str");
-            };
-            const std::vector<TypeId>& slots = lhs_node.type->id.args;
-            if (std::any_of(slots.begin(), slots.end(), tells)) {
-                return std::string(opkind == "Eq" ? "" : "!") + "NatPy::rt::PythonEquator{}(" + lhs + ", " + rhs + ")";
-            }
-        }
-        // The None a call returns, an `object | None` in C++, next to a value of any other type.
-        if ((opkind == "Eq" || opkind == "NotEq") && (is_none(lhs_node.type) || is_none(rhs_node.type))) {
-            return std::string(opkind == "Eq" ? "" : "!") + "NatPy::rt::natpy_py_eq(" + lhs + ", " + rhs + ")";
-        }
-        // Integers of different signedness compare by value, as Python's do (primitives.md §2.6):
-        // C++'s usual conversions would turn `-1 < 1u` into a comparison of two unsigned values.
-        {
-            std::optional<bool> ls = integer_signedness(lhs_node.type);
-            std::optional<bool> rs = integer_signedness(rhs_node.type);
-            if (ls.has_value() && rs.has_value() && *ls != *rs) {
-                static const std::map<std::string, std::string> safe = {
-                    {"Eq", "natpy_int_eq"}, {"NotEq", "natpy_int_ne"}, {"Lt", "natpy_int_lt"},
-                    {"LtE", "natpy_int_le"}, {"Gt", "natpy_int_gt"}, {"GtE", "natpy_int_ge"},
-                };
-                return "NatPy::rt::" + safe.at(opkind) + "(" + lhs + ", " + rhs + ")";
-            }
-        }
-        if (opkind == "Eq" || opkind == "NotEq") {
-            if (auto same = emit_same_function(lhs, lhs_node, rhs, rhs_node))
-                return (opkind == "Eq" ? "" : "!") + *same;
-        }
-        // `==`/`!=` on an opaque type parameter: a raw C++ `==` would mean
-        // whatever the substitution happens to provide (pointer identity for
-        // a `Ref<T>` whose class declares `__eq__`, none at all for a value
-        // struct without one). `PythonEquator` is the same structural
-        // dispatch `list[T].index`/`in` already route through (collections.h),
-        // and folds to the primitive `==` for an int/float/str substitution.
-        auto is_opaque_operand = [](const std::optional<ResolvedType>& t) { return is_type_param(t); };
-        if ((opkind == "Eq" || opkind == "NotEq") &&
-            (is_opaque_operand(lhs_node.type) || is_opaque_operand(rhs_node.type))) {
-            // `T | None` next to `T`: two C++ types.
-            const bool one_type = type_or_unknown(lhs_node.type).id == type_or_unknown(rhs_node.type).id;
-            std::string check = std::string(one_type ? "NatPy::rt::PythonEquator{}(" : "NatPy::rt::natpy_py_eq(") + lhs + ", " + rhs + ")";
-            return opkind == "Eq" ? check : ("!" + check);
-        }
-        // An ordering a bound declares against another type.
-        const auto has_bound = [this](const TypedNode& n) {
-            const natpy::sema::ResolvedTypeParam* const param = type_param_decl(n.type);
-            return param != nullptr && find_class_interface(param->bound, ctx_) != nullptr;
-        };
-        if ((has_bound(lhs_node) || has_bound(rhs_node)) &&
-            type_or_unknown(lhs_node.type).id != type_or_unknown(rhs_node.type).id) {
-            static const std::map<std::string, std::string> kOrders = {
-                {"Lt", "lt"}, {"LtE", "le"}, {"Gt", "gt"}, {"GtE", "ge"}};
-            return "NatPy::rt::natpy_bound_" + kOrders.at(opkind) + "(" + lhs + ", " + rhs + ")";
+            default: break;
         }
         const std::string sym = comparison_symbol(opkind);
-        // Zero-allocation literal comparison: when both operands are `str`
-        // and exactly one side is a literal string Constant, compare
-        // against a `std::string_view` instead of materializing an
-        // ephemeral `str` object for the literal (builtins::str's friend
-        // `operator==`/`operator<=>` overloads accept `std::string_view`
-        // directly -- natpy_stdlib/builtins.py). Both-literal comparisons
-        // are left as-is (each literal is a compile-time constant either
-        // way, and any repeat-use deduplication is handled by literal
-        // hoisting, not here).
-        // Nullable operands (`str | None`) go through object.h's generic
-        // `NullableRef<T> == Ref<T>` template, which has no matching
-        // `std::string_view` overload -- skip the optimization there and
-        // let it fall through to the ordinary `natpy_make_ref<str>(...)` lowering.
-        const bool lhs_is_str = is_builtin_value(lhs_node.type, {"str"});
-        const bool rhs_is_str = is_builtin_value(rhs_node.type, {"str"});
-        if (lhs_is_str && rhs_is_str) {
+        // A literal beside a `str` is compared as the text it is, with no `str` object made for it: the operators of
+        // builtins::str take a `std::string_view`, those of a nullable handle do not.
+        if (is_builtin_value(lhs_node.type, {"str"}) && is_builtin_value(rhs_node.type, {"str"})) {
             std::optional<std::string> lhs_view = str_literal_view_text(lhs_node);
             std::optional<std::string> rhs_view = str_literal_view_text(rhs_node);
             if (lhs_view.has_value() && !rhs_view.has_value()) return "(" + *lhs_view + " " + sym + " " + rhs + ")";
             if (rhs_view.has_value() && !lhs_view.has_value()) return "(" + lhs + " " + sym + " " + *rhs_view + ")";
         }
         // A number beside a literal gives the comparison its type.
-        const bool numbers = is_python_float_or_int(lhs_node.type) && is_python_float_or_int(rhs_node.type) &&
+        const bool int_left = is_python_int_operand(lhs_node.type);
+        const bool numbers = is_python_number(lhs_node) && is_python_number(rhs_node) &&
                              (lhs_node.kind != TypedNodeKind::Constant || rhs_node.kind != TypedNodeKind::Constant ||
-                              is_python_int_operand(lhs_node.type) != is_python_int_operand(rhs_node.type));
+                              int_left != is_python_int_operand(rhs_node.type));
+        if (!numbers) return "(" + lhs + " " + sym + " " + rhs + ")";
         auto operand = [](const TypedNode& n, const std::string& text) {
             return number_precedence(n) > 0 ? strip_one_paren_if_full(text) : plain_int_literal(text);
         };
-        if (numbers && is_python_int_operand(lhs_node.type) != is_python_int_operand(rhs_node.type) && !typed_.native_numbers) {
-            const bool int_left = is_python_int_operand(lhs_node.type);
-            const TypedNode& i_node = int_left ? lhs_node : rhs_node;
-            const TypedNode& f_node = int_left ? rhs_node : lhs_node;
-            if (!converts_exactly(i_node, f_node)) {
-                const std::string order = "NatPy::rt::natpy_int_float_order(" + operand(i_node, int_left ? lhs : rhs) +
-                                          ", " + operand(f_node, int_left ? rhs : lhs) + ")";
-                return int_left ? "(" + order + " " + sym + " 0)" : "(0 " + sym + " " + order + ")";
-            }
+        const std::string l = operand(lhs_node, lhs);
+        const std::string r = operand(rhs_node, rhs);
+        if (pair.rule == Rule::IntFloat && !typed_.native_numbers &&
+            !converts_exactly(int_left ? lhs_node : rhs_node, int_left ? rhs_node : lhs_node)) {
+            const std::string order = "NatPy::rt::natpy_int_float_order(" + (int_left ? l + ", " + r : r + ", " + l) + ")";
+            return int_left ? "(" + order + " " + sym + " 0)" : "(0 " + sym + " " + order + ")";
         }
-        if (numbers) return "(" + operand(lhs_node, lhs) + " " + sym + " " + operand(rhs_node, rhs) + ")";
-        return "(" + lhs + " " + sym + " " + rhs + ")";
+        return "(" + l + " " + sym + " " + r + ")";
     }
 
     // Whether comparing the `int` `i` with the `float` `f` as doubles decides as Python does: a double holds every
@@ -8999,7 +8700,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
     static std::string comparison_symbol(const std::string& opkind) {
         static const std::map<std::string, std::string> table = {
-            {"Eq", "=="}, {"NotEq", "!="}, {"Lt", "<"}, {"LtE", "<="}, {"Gt", ">"}, {"GtE", ">="},
+            {"Eq", "=="}, {"NotEq", "!="}, {"Lt", "<"},   {"LtE", "<="},
+            {"Gt", ">"},  {"GtE", ">="},   {"Is", "=="}, {"IsNot", "!="},
         };
         return table.at(opkind);
     }
@@ -9069,11 +8771,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return "(" + at_common_class(lhs, l, pair.left) + " " + comparison_symbol(opkinds[i]) + " " +
                        at_common_class(rhs, r, pair.right) + ")";
             }
-            if (pair.rule == Rule::IsNone) {
-                return emit_compare_pair(node, opkinds[i] == "Eq" ? "Is" : "IsNot", lhs, l, rhs, r);
+            if (pair.rule == Rule::NoneTest) {
+                const bool left = is_none_literal(*l.ast);
+                return emit_none_test(pair, opkinds[i] == "NotEq" || opkinds[i] == "IsNot", left ? r : l, left ? rhs : lhs);
             }
             auto operand = [&](const natpy::ir::Flow& flow, const TypedNode& n, std::string text) {
-                if (text == "this" && flow.slot.has_value() && pair.rule == Rule::Operands) {
+                if (text == "this" && flow.slot.has_value() && pair.rule == Rule::Contains) {
                     text = "NatPy::rt::natpy_self_ref(this)";
                 }
                 return apply_steps(flow.conversions, &n, n.type, std::move(text), is_place(n));
@@ -9087,11 +8790,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 if (pair.result.has_value() && (negated || n_pairs > 1)) text = truthy_expr(text, pair.result);
                 return negated ? "!" + text : text;
             }
-            if (pair.rule == Rule::DynamicEq) {
-                std::string eq = "NatPy::rt::natpy_py_eq(" + lhs + ", " + rhs + ")";
-                return opkinds[i] == "NotEq" ? "!" + eq : eq;
-            }
-            return emit_compare_pair(node, opkinds[i], lhs, l, rhs, r);
+            return emit_compare_pair(node, pair, opkinds[i], lhs, l, rhs, r);
         };
 
         if (n_pairs == 1) {
@@ -11536,20 +11235,8 @@ private:
             }
 
             if (bname == "pow" && node.children.size() == 2) {
-                // Mirrors emit_binop's Pow branch exactly (operators-
-                // dunders.md §5/§5a) -- same int-vs-float rounding rule.
-                std::string p_lhs = emit_expr(node.children[0]);
-                std::string p_rhs = emit_expr(node.children[1]);
-                const std::string pow_native = native_scalar_cpp_type(node.type);
-                if (is_native_float(pow_native)) {
-                    return "std::pow(static_cast<" + pow_native + ">(" + p_lhs + "), static_cast<" + pow_native + ">(" +
-                           p_rhs + "))";
-                }
-                if (!pow_native.empty()) return "NatPy::rt::natpy_arith_pow(" + p_lhs + ", " + p_rhs + ")";
-                const std::string python_pow = python_number_pow(node, p_lhs, p_rhs);
-                if (!typed_.native_numbers) return python_pow;
-                return native_numbers_binop("Pow", node, node.children[0], node.children[1], p_lhs, p_rhs)
-                    .value_or(python_pow);
+                return emit_arithmetic(node, "Pow", node.children[0], node.children[1], emit_expr(node.children[0]),
+                                       emit_expr(node.children[1]));
             }
 
             if (bname == "pow") {
@@ -11558,39 +11245,9 @@ private:
             }
 
             if (bname == "divmod") {
-                // divmod(a, b) -> (a // b, a % b) (operators-dunders.md §5).
-                // Two lowerings, chosen by checker.cpp's type_of_call "divmod" case:
-                //  - both operands numeric primitives: built directly as a std::make_tuple(...)
-                //    literal, reusing the floor-division identity FloorDiv's branch above already
-                //    relies on, plus the sign-corrected modulo lowering just above, rather than a
-                //    separate runtime function. Int-vs-float promotion mirrors pow()'s
-                //    either-operand-is-float rule just above.
-                //  - otherwise the resolved `__divmod__`/`__rdivmod__`, called by name exactly
-                //    like emit_binop's own class-dunder branch calls `__floordiv__`.
-                std::string d_lhs = emit_expr(node.children[0]);
-                std::string d_rhs = emit_expr(node.children[1]);
-                if (node.annotations.resolved_dunder.has_value()) {
-                    return emit_dunder_call(node.children[0], node.children[1], d_lhs, d_rhs, node.annotations);
-                }
-                if (is_type_param(node.children[0].type) || is_type_param(node.children[1].type)) {
-                    return "NatPy::rt::natpy_generic_divmod(" + plain_int_literal(d_lhs) + ", " + plain_int_literal(d_rhs) + ")";
-                }
-                const std::vector<TypeId>& parts = type_or_unknown(node.type).id.args;
-                const std::string elem = parts.empty() ? "" : native_scalar_cpp_type(ResolvedType{parts[0]});
-                if (!elem.empty()) {
-                    return "NatPy::rt::" +
-                           (is_native_float(elem) ? "natpy_native_divmod<" + elem + ">"
-                                                  : std::string("natpy_arith_divmod")) +
-                           "(" + d_lhs + ", " + d_rhs + ")";
-                }
-                const bool float_result =
-                    is_core_type(node.children[0].type, "float") || is_core_type(node.children[1].type, "float");
-                if (typed_.native_numbers && float_result) {
-                    // -fnative-numbers: as on two `cython.double`s.
-                    return "NatPy::rt::natpy_native_divmod<double>(" + d_lhs + ", " + d_rhs + ")";
-                }
-                return std::string("NatPy::rt::") + (float_result ? "natpy_fdivmod(" : "natpy_idivmod(") + d_lhs + ", " +
-                       d_rhs + ")";
+                // (a // b, a % b) (operators-dunders.md §5).
+                return emit_arithmetic(node, "DivMod", node.children[0], node.children[1], emit_expr(node.children[0]),
+                                       emit_expr(node.children[1]));
             }
 
             if (bname == "max" || bname == "min") {

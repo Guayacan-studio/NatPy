@@ -70,6 +70,7 @@ NATPY_SOURCES = [
     "src/sema/variance.cpp",
     "src/sema/binding.cpp",
     "src/sema/checker.cpp",
+    "src/sema/operator_rules.cpp",
     "src/sema/settle_conversions.cpp",
     "src/sema/instantiation_growth.cpp",
     "src/sema/generic_dispatch.cpp",

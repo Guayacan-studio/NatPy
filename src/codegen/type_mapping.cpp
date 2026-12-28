@@ -895,19 +895,6 @@ std::string render_double_literal(double value) {
     return s;
 }
 
-std::optional<bool> integer_signedness(const std::optional<ResolvedType>& type) {
-    if (!type.has_value() || type->nullable) return std::nullopt;
-    if (is_core_type(type->id, "int")) return true;
-    static const std::set<std::string> kSigned = {"char", "short", "int", "long", "long long", "int8_t",
-                                                  "int16_t", "int32_t", "int64_t"};
-    static const std::set<std::string> kUnsigned = {"unsigned long", "unsigned long long", "size_t", "uint8_t",
-                                                    "uint16_t", "uint32_t", "uint64_t"};
-    std::string cpp = native_scalar_cpp_type(type);
-    if (kSigned.count(cpp) != 0) return true;
-    if (kUnsigned.count(cpp) != 0) return false;
-    return std::nullopt;
-}
-
 std::string native_scalar_cpp_type(const std::optional<ResolvedType>& type) {
     if (!type.has_value()) return "";
     const sema::NativeTypeInfo* nti = sema::find_native_scalar(type->id);

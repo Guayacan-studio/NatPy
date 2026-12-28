@@ -362,10 +362,6 @@ std::string render_bytes_literal_expr(const std::string& raw, const std::string&
 // `"2.0"`).
 std::string render_double_literal(double value);
 
-// Whether a non-nullable integer type (a Python `int` or a native integer scalar, never `bool`) is
-// signed; nullopt for any other type.
-std::optional<bool> integer_signedness(const std::optional<natpy::sema::ResolvedType>& type);
-
 // The C++ spelling of a non-nullable native numeric scalar type (`cython.float` -> "float"), or "".
 std::string native_scalar_cpp_type(const std::optional<natpy::sema::ResolvedType>& type);
 

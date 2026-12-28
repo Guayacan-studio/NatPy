@@ -357,6 +357,36 @@ struct IndexBoxGuard {
     std::string text;  // canonical form, for deduplication
 };
 
+// How an arithmetic operator computes (operator-ir.md): what kind of value it works in and who does it. The operator itself
+// is the node's own.
+enum class Arithmetic : uint8_t {
+    Undecided,       // reported, or no arithmetic at all
+    Format,          // `str % args`, `bytes % args`
+    FixedTuple,      // `(a, b) + (c,)`, `(0,) * 3`
+    Dunder,          // the class's method in `resolved_dunder`
+    BoundDunder,     // the same, of the class that bounds the left operand's type parameter
+    BoundReflected,  // the reflected one, of the right operand's
+    BoundOperator,   // of a Protocol's parameter, which may be a number
+    Generic,         // a type parameter's own, as its instantiation computes
+    Bool,            // `&`, `|` and `^` of two bools
+    Int,             // a Python int: 64 bits that wrap, and an error on a zero divisor or a negative exponent
+    IntQuotient,     // `/` of two of them, exact before it rounds
+    Float,           // a Python float: an error on a zero divisor
+    NativeInt,       // a `cython` integer of its own width, which wraps
+    NativeFloat,     // a `cython` float, by IEEE rules
+    Cpp,             // the operator C++ has for the operands
+};
+
+// How `x in c` looks for `x`.
+enum class Membership : uint8_t {
+    Always,  // a member in its own enum
+    Range,   // computed
+    Slots,   // each slot of a fixed tuple
+    Items,   // each item of a list or a `tuple[T, ...]`
+    Lookup,  // the container's own search: a hash, or a substring
+    Dunder,  // its class's `__contains__`
+};
+
 struct TypedAnnotations {
     // A call whose callee is a bare `Name` that does NOT denote the builtin of that spelling: a local, or a
     // module-level function, variable, class or import binds it (checker.cpp's builtin_name_rebound_by_module).
@@ -467,11 +497,8 @@ struct TypedAnnotations {
     bool static_slot = false;
     std::optional<std::string> method_name_override;
 
-    // Division-kind marker for a BinOp whose op is Div/FloorDiv
-    // (operators-dunders.md §5): true = '/' (float division), false = '//'
-    // (floor division). Only meaningful when set (see `division_marked`).
-    bool is_float_div = false;
-    bool division_marked = false;
+    // A BinOp, a UnaryOp but `not`, an AugAssign without an in-place dunder, and a call of `pow` or `divmod`.
+    Arithmetic arithmetic = Arithmetic::Undecided;
 
     // A numeric literal that adopts its native (`cython.*`) operand partner's type in arithmetic
     // (primitives.md §2.1): codegen renders it in that type (`2.0f`) rather than as `int64_t`/`double`.
@@ -816,18 +843,38 @@ struct TypedAnnotations {
     // for it. An operand between two pairs is evaluated once and converted for each.
     struct ComparePair {
         enum class Rule : uint8_t {
-            // By the operands' own C++ types, `is` and `in` included.
+            // The operator C++ has for the operands; `is` of a bool or an enum's member is its `==`.
             Operands,
+            // Integers of different signedness, by value (primitives.md §2.6).
+            MixedSigns,
+            // An int beside a float, exactly (operators-dunders.md §8).
+            IntFloat,
+            // `==` as a container compares its items: by identity first, and for a type parameter by what it turns out to be.
+            Equator,
+            // `==` or `is` of two functions: what each was made from.
+            Function,
+            // An ordering that a type parameter's bound declares against another type.
+            BoundOrder,
+            // `is`: one object, whatever view each operand is seen through.
+            Identity,
+            // `is` of two type parameters' values.
+            SameValue,
+            // `is` of `True`, `False` or an enum's member and what may hold one, the left operand when `reflected`.
+            HeldBool,
+            HeldMember,
+            // `in`, as `membership` says.
+            Contains,
             // Two containers of one kind whose C++ classes differ, `list[int] == list[object]`: element by element with
             // Python's `==` or `<`, as `container` says.
             ByValue,
             // `==`, `!=` or an ordering of two references at the class both derive from, `left.slot`: its `__eq__` /
             // `__lt__`, else identity (operators-dunders.md §8).
             CommonClass,
-            // Python's dynamic `==`: an `object` against a reference with no common class to compare at.
+            // Python's dynamic `==`: an `object` against a reference with no common class to compare at, a None that a call
+            // returned, `T | None` against `T`.
             DynamicEq,
-            // `==` or `!=` against None, answered as `is` answers it.
-            IsNone,
+            // `is`, `==` or `!=` against the literal None, as `none` says.
+            NoneTest,
             // An ordering decided by a class's own dunder against another type, `==` against None by an `__eq__`
             // that takes it, or any comparison whose dunder returns no bool (`result`): a call by name, since no C++
             // operator of `Ref<A>` and an `int` exists.
@@ -836,6 +883,10 @@ struct TypedAnnotations {
         enum class Container : uint8_t { Tuple, Sequence, Set, Dict, OrderedDict, Array };
         Rule rule = Rule::Operands;
         Container container = Container::Tuple;
+        Membership membership = Membership::Dunder;
+        // Whether the operand is None: known here, asked of its nullable storage, or up to its type parameter's.
+        enum class NoneAnswer : uint8_t { Never, Always, Asks, Instantiation };
+        NoneAnswer none = NoneAnswer::Never;
         Flow left;
         Flow right;
         // Rule::Dunder: the dunder, whether its receiver is the right operand (`3 < a` through `a.__gt__`), and the

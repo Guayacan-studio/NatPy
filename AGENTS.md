@@ -261,6 +261,9 @@ The document map:
 - [`docs/04-compiler-internals/conversion-ir.md`](docs/04-compiler-internals/conversion-ir.md) —
   the typed IR's explicit conversion chain from a value's type to its slot's, decided by the checker and only
   spelled by codegen, and the check that every chain ends at its slot (`NATPY_VERIFY_IR`, on in the harness).
+- [`docs/04-compiler-internals/operator-ir.md`](docs/04-compiler-internals/operator-ir.md) —
+  how each operator computes and compares: one rule decided in `src/sema/operator_rules.cpp`, judged by the analyses and
+  only spelled by codegen.
 - [`docs/04-compiler-internals/ownership-ir.md`](docs/04-compiler-internals/ownership-ir.md) —
   who owns a value in the typed IR: moves, borrows, pins, what an expression does with its operands (S5.9) and the form
   of every temporary, decided before S6 writes and never from emitted text, plus their check.

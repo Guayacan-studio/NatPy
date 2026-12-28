@@ -44,10 +44,7 @@ slot) for each:
 - `compare_pairs` — one entry for each pair of a comparison, with the flow of
   its left and of its right operand. In `1 < 2 in xs`, with `xs` a
   `list[object]`, the 2 is a number for the first pair and a box for the second.
-  The entry's `rule` says how the pair is then compared: C++'s own operator, two
-  references at the class they share, two containers by value, Python's
-  dynamic `==`, `==` against None as `is`, or a comparison dunder with its parameter's type and passing
-  ([operators-dunders.md §8](../03-semantics/operators-dunders.md)).
+  The entry's `rule` says how the pair is then compared ([operator-ir.md §2](operator-ir.md)).
 
 An empty chain means that C++ takes the value as it is: the types are the same,
 or C++ converts implicitly between them (§4 lists the cases).

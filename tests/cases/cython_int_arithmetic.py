@@ -12,7 +12,8 @@
 #   native element types through arguments, optionals, extend/+= and nesting; lists and sets of
 #   different numeric element types compare by value; nested tuples and NaN compare as in Python;
 #   float needles and tuple keys look up by value; literals past int64 fit uint64 slots exactly; a
-#   generic body wraps on native integers. Not CPython-importable (cython.* has no real-Python
+#   generic body wraps on native integers; `/` and `**` of native integers kept as a float raise
+#   ZeroDivisionError, which their callers may catch. Not CPython-importable (cython.* has no real-Python
 #   meaning).
 # exercises: 01-type-system/primitives.md
 
@@ -341,7 +342,33 @@ def round_two() -> None:
     assert xs[sz:] == [3]
 
 
+def _ratio(a: cython.int, b: cython.int) -> float:
+    return a / b
+
+
+def _power(a: cython.int, b: float) -> float:
+    return a**b
+
+
+def native_ints_in_float_arithmetic() -> None:
+    three: cython.int = 3
+    zero: cython.int = 0
+    assert _ratio(three, 2) == 1.5
+    assert _power(three, 2.0) == 9.0
+    raised = 0
+    try:
+        _ratio(three, zero)
+    except ZeroDivisionError:
+        raised += 1
+    try:
+        _power(zero, -1.0)
+    except ZeroDivisionError:
+        raised += 1
+    assert raised == 2
+
+
 def __main__() -> int:
+    native_ints_in_float_arithmetic()
     round_two()
     by_value_everywhere()
     native_lists()
