@@ -9757,6 +9757,18 @@ private:
         return std::nullopt;
     }
 
+    // An `object` narrowed to an `int` may hold a bool, which only the object still tells: `isinstance(v, int) and not
+    // isinstance(v, bool)` tests what the variable holds.
+    void read_as_declared_for_bool_test(TypedNode& operand, const AstNode& target) {
+        const std::optional<ResolvedType>& held = operand.annotations.narrowed_from;
+        if (!held.has_value() || !is_object_id(held->id) || operand.type->id != TypeId{"", "int", {}}) return;
+        const std::vector<const AstNode*> classes = class_tuple_items(target);
+        if (std::none_of(classes.begin(), classes.end(), [](const AstNode* c) { return get_id(*c) == "bool"; })) return;
+        operand.type = held;
+        operand.annotations.narrowed_from.reset();
+        operand.annotations.narrowing = {};
+    }
+
     // CondFacts for `type(x) is C` (or `==`, `is not`, `!=`): `x` is a `C` where the classes are the same.
     std::optional<CondFacts> exact_class_facts(const TypedNode& test, const std::string& opkind) {
         const bool same = opkind == "Is" || opkind == "Eq";
@@ -10464,6 +10476,15 @@ private:
         }
     }
 
+    // The `else:` of a loop runs once, after it: the loop rebinds nothing that a closure made there captures.
+    TypedNode walk_loop_else(const std::vector<AstValue>& orelse) {
+        std::set<std::string> rebound = std::move(loop_rebound_names_.back());
+        loop_rebound_names_.pop_back();
+        TypedNode block = walk_block_stmts(orelse, false);
+        loop_rebound_names_.push_back(std::move(rebound));
+        return block;
+    }
+
     void check_while(const AstNode& stmt, TypedNode& node) {
         LoopRebindScope scope(*this, stmt);
         check_while_impl(stmt, node);
@@ -10498,7 +10519,7 @@ private:
         // orelse from here, not from the raw AST, so a while/else whose body was never walked here
         // compiles as if the clause didn't exist (its assignments silently dropped).
         const std::vector<AstValue>& orelse = stmt.list("orelse");
-        if (!orelse.empty()) node.children.push_back(walk_block_stmts(orelse, false));
+        if (!orelse.empty()) node.children.push_back(walk_loop_else(orelse));
         if (block_has_loop_break(stmt.list("body"))) narrow_env_ = join_facts(narrow_env_, head);
     }
 
@@ -11420,7 +11441,7 @@ private:
         }
         narrow_env_ = head;
         if (!stmt.list("orelse").empty()) {
-            node.children.push_back(walk_block_stmts(stmt.list("orelse"), false));
+            node.children.push_back(walk_loop_else(stmt.list("orelse")));
             if (block_has_loop_break(stmt.list("body"))) narrow_env_ = join_facts(narrow_env_, head);
         }
     }
@@ -16281,8 +16302,7 @@ private:
             if (it == slot_of_arg.end()) return false;
             // A lambda somewhere in the argument of a `T`, which another argument may bind to a `Callable`.
             if (!is_callable_type(*it->second)) {
-                return a->kind() != "Call" && contains_out_of_scope_type_param(it->second->id) &&
-                       contains_lambda(*a, /*with_params=*/true);
+                return contains_out_of_scope_type_param(it->second->id) && holds_untyped_lambda(*a);
             }
             return a->kind() == "Lambda" || a->kind() == "Name" || a->kind() == "Attribute" ||
                    a->kind() == "Subscript" || contains_lambda(*a);
@@ -18949,6 +18969,7 @@ private:
                                           own_.variables.count(get_id(*pos_ast[1])) != 0);
                 const bool reads_value = pos_ast[1]->kind() != "Name" && reads_object(*pos_ast[1]);  // `r.kind`, `kinds["v"]`
                 node.children.push_back(type_expr(*pos_ast[0]));
+                read_as_declared_for_bool_test(node.children[0], *pos_ast[1]);
                 const std::optional<ResolvedType> operand_type = node.children[0].type;
                 if (!name_is_shadowed && !reads_value) {
                     check_isinstance_class(*pos_ast[1]);
@@ -21927,13 +21948,14 @@ private:
         return false;
     }
 
-    // `with_params`: only a lambda that has some, which a slot must type.
-    static bool contains_lambda(const AstNode& n, bool with_params = false) {
-        if (n.kind() == "Lambda") {
-            const AstNode& params = n.node("args");
-            if (!with_params || (!raw_param_names(params).empty())) return true;
-        }
-        return any_child(n, [&](const AstNode& c) { return contains_lambda(c, with_params); });
+    static bool contains_lambda(const AstNode& n) { return n.kind() == "Lambda" || any_child(n, contains_lambda); }
+
+    // Whether `n` holds a lambda with parameters that only the slot of `n` can type. One given to a call inside `n`
+    // takes its types from that call.
+    static bool holds_untyped_lambda(const AstNode& n) {
+        if (n.kind() == "Call") return false;
+        if (n.kind() == "Lambda" && !raw_param_names(n.node("args")).empty()) return true;
+        return any_child(n, holds_untyped_lambda);
     }
 
     // The `R` half of the same `Callable[[A...], R]` slot, saved/restored alongside

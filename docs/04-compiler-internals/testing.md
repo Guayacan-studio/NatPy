@@ -423,6 +423,33 @@ current `--max-stage` on all three platforms. A new language feature lands with
 its fixture(s) in the same change; a spec change greps `exercises:` to find the
 fixtures it must update.
 
+## 6a. Random programs compared with CPython
+
+The fixtures hold what someone thought of writing. `tests/fuzz/fuzz_programs.py` writes programs nobody thought of:
+`program_generator.py` builds random modules that are well typed by construction (classes with inheritance and operators,
+dataclasses, value types, `T | None`, `object`, narrowing, closures, containers, exceptions), whose cases print what they
+compute. Each runs under CPython and then as natpy compiled it, on both memory backends. A finding is a program natpy
+rejects, one whose C++ does not compile, one that crashes, or one that prints something else.
+
+```bash
+# 500 programs from a seed taken from the clock; --reduce cuts each kind of finding down to the statements that matter
+python3 tests/fuzz/fuzz_programs.py --natpy <natpy> -n 500 --reduce --out fuzz-findings
+# The program of one seed again, and a saved finding again
+python3 tests/fuzz/fuzz_programs.py --natpy <natpy> --seed 17 -n 1
+python3 tests/fuzz/fuzz_programs.py --natpy <natpy> --replay fuzz-findings/output_17.py
+```
+
+The battery runs the same 25 programs every time (`--fuzz-programs`), so that a change is not judged by the luck of a
+draw; after a change to the type rules or to codegen, run some hundreds with a new seed too. Like the grammar fuzzer, it
+is not measured for coverage (§11.4).
+
+**A difference is not a bug by itself.** NatPy gives up some semantics on purpose (AGENTS.md, "Deliberate deviations").
+The generator keeps away from them, or marks where they act: `_F(e)` and `_I(e)` in a program are an int or a bool stored
+in a `float` or `int` slot, which NatPy converts, and CPython runs them as `float(e)` and `int(e)`. CPython also stops at an
+int that needs more than 64 bits, and the case is left out. A new finding is one of three things: a bug, fixed with a
+fixture of its own (`tests/cases/fuzz_programs_findings.py` groups them); a mistake of the generator; or a semantic not
+worth its cost at run time, which is then documented as a deviation and kept out of the generator.
+
 ## 7. What the battery covers
 
 Single-module `cases/` pin one feature each: inheritance and virtual dispatch,

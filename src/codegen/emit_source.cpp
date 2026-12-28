@@ -1769,8 +1769,10 @@ public:
     // body gets no shadow and keeps referencing the const-ref parameter
     // directly (the no-copy optimization is untouched).
     void emit_reassigned_param_shadow_prologue(std::ostream& out, int indent, const std::vector<ResolvedParam>& params,
-                                                const std::set<std::string>& native_mutable) {
+                                                const std::set<std::string>& native_mutable, bool kwonly_bundled) {
         for (const ResolvedParam& p : params) {
+            // Unpacked into a local of its own already (emit_kwonly_unpack_prologue).
+            if (kwonly_bundled && p.kind == natpy::frontend::ParamKind::KeywordOnly) continue;
             if (p.passing != natpy::sema::ParamPassing::ConstRef ||
                 !(p.is_reassigned_in_body || p.is_mutated_in_body || native_mutable.count(p.name) > 0)) {
                 continue;
@@ -2064,7 +2066,7 @@ public:
         // this function.
         for (const std::string& gname : body.global_names) mark_global(gname);
         emit_default_hoist_prologue(out, body_indent, rf.name, rf.params, !kw_struct_type.empty());
-        emit_reassigned_param_shadow_prologue(out, body_indent, rf.params, body.native_mutable_params);
+        emit_reassigned_param_shadow_prologue(out, body_indent, rf.params, body.native_mutable_params, !kw_struct_type.empty());
         if (!kw_struct_type.empty()) emit_kwonly_unpack_prologue(out, body_indent, rf.name, rf.params);
         std::string saved_ret_cpp = current_return_cpp_type_;
         std::optional<ResolvedType> saved_ret_type = current_return_type_;
@@ -2595,7 +2597,7 @@ public:
         // See emit_free_function's matching comment.
         for (const std::string& gname : body.global_names) mark_global(gname);
         emit_default_hoist_prologue(out, body_indent, ci.name + "_" + rf.name, rf.params, !kw_struct_type.empty());
-        emit_reassigned_param_shadow_prologue(out, body_indent, rf.params, body.native_mutable_params);
+        emit_reassigned_param_shadow_prologue(out, body_indent, rf.params, body.native_mutable_params, !kw_struct_type.empty());
         if (!kw_struct_type.empty()) emit_kwonly_unpack_prologue(out, body_indent, ci.name + "_" + rf.name, rf.params);
         std::string saved_ret_cpp = current_return_cpp_type_;
         std::optional<ResolvedType> saved_ret_type = current_return_type_;
@@ -2941,7 +2943,7 @@ public:
         if (!kw_struct_type.empty()) emit_kwonly_unpack_prologue(out, body_indent, ci.name + "___init__", init.params);
         emit_default_hoist_prologue(out, body_indent, ci.name + "___init__", init.params, !kw_struct_type.empty(),
                                     &hoisted_cells);
-        emit_reassigned_param_shadow_prologue(out, body_indent, init.params, body.native_mutable_params);
+        emit_reassigned_param_shadow_prologue(out, body_indent, init.params, body.native_mutable_params, !kw_struct_type.empty());
         emit_nested_default_holders(out, body_indent, body.body);
         // A statement folded into the initializer list above still owns its index's planned declarations.
         for (size_t idx = 0; idx < stmts.size(); ++idx) {
@@ -5846,7 +5848,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     std::string render_return_value(const TypedNode& retval) {
         // The None of the function's own nullable storage; a nested `def` has no resolved type of its own.
         if (is_none_literal(*retval.ast)) {
-            return current_return_type_.has_value() ? none_literal_for(*current_return_type_) : "NatPy::rt::natpy_none";
+            if (!current_return_type_.has_value()) return "NatPy::rt::natpy_none";
+            // The storage is spelled where `T` decides it: `natpy_none` converts to a `std::optional` of a tuple with
+            // one nullable item in two ways, as the tuple is built from a None too.
+            if (current_return_type_->is_type_param) return current_return_cpp_type_ + "{}";
+            return none_literal_for(*current_return_type_);
         } else if (is_generator(retval.type) && !retval.annotations.conversions.has(ConversionKind::Variance) &&
                    current_return_cpp_type_.find("NatPy::rt::Ref<") == 0) {
             // `return some_generator()` from a function declared
@@ -10710,7 +10716,13 @@ private:
             if (param != nullptr && is_none_literal(*a) &&
                 (param->passing == ParamPassing::OptionalValue || param->type.is_type_param ||
                  (is_optional_storage(param->type) && param->type.id.name != "_NoneType"))) {
-                args += none_literal_for(param->type);
+                // The slot is the parameter as this call instantiates it, where that is known.
+                const auto given = by_ast.find(a);
+                const std::optional<ResolvedType> slot =
+                    given == by_ast.end() ? std::nullopt : given->second->annotations.slot;
+                const bool known = slot.has_value() && !slot->is_type_param && is_optional_storage(*slot) &&
+                                   slot->id.name != "_NoneType";
+                args += none_literal_for(known ? *slot : param->type);
                 continue;
             }
             const TypedNode& arg_node = typed_argument(by_ast, a);
@@ -13122,11 +13134,12 @@ private:
         // `wrap_box`/`natpy_to_object` would wrongly match `natpy_to_object`'s generic
         // value-boxing overload and produce a real, non-null boxed object, so
         // `x is None` on it would read `false`. It is spelled `natpy_none`
-        // rather than emit_constant's context-blind `nullptr`, which converts
-        // to a `NullableRef<U>` slot but not to the `std::optional<U>` one a
-        // `list[int | None]` literal has.
-        bool is_none = is_none_literal(*child.ast);
-        if (is_none) return "NatPy::rt::natpy_none";
+        // rather than emit_constant's context-blind `nullptr`, unless the slot
+        // is known to be a `std::optional`: one of a tuple with a single
+        // nullable item is built from `natpy_none` in two ways.
+        if (is_none_literal(*child.ast)) {
+            return slot_cpp_type.starts_with("std::optional<") ? "std::nullopt" : "NatPy::rt::natpy_none";
+        }
         if (!slot_is_object) {
             std::string text = emit_stored_value_expr(child);
             return upcast_ref_into_nullable(generator_into_slot(text, child, child.annotations.slot),

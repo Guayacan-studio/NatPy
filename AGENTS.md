@@ -698,10 +698,11 @@ files; this list exists so agents can spot them quickly:
 
 **Deliberate deviations from Python semantics** (see full details in the docs):
 
-- **An `int` stored in a `float` slot is a `float`** -- a parameter, field, element or variable of type `float` given `12`
-  prints `12.0`, where CPython keeps the int; an expression that is an int here and a float there (`n or 0.5`, an
-  `object` tested with `isinstance(x, (int, float))`) keeps what it is as a value and is a `float` in arithmetic
-  (nullability.md §4.1)
+- **An `int` stored in a `float` slot is a `float`, and a `bool` stored in an `int` slot is an `int`** -- a parameter,
+  field, element or variable of type `float` given `12` prints `12.0`, and one of type `int` given `True` prints `1`,
+  where CPython keeps the object; an expression that is an int here and a float there (`n or 0.5`, an `object` tested
+  with `isinstance(x, (int, float))`) keeps what it is as a value and is a `float` in arithmetic; an `object` narrowed by
+  `isinstance(x, int)` is read as an `int` too (nullability.md §4.1)
 - **An `IntEnum`/`StrEnum` member inside a container or an `object` prints as its plain `int`/`str`** -- `print([Level.LOW])`
   gives `[1]`, where CPython gives `[<Level.LOW: 1>]`; the member itself prints as in CPython (value-vs-reference.md §7)
 - **`dataclasses.replace`/`asdict`/`astuple` and `copy.deepcopy` follow the static class** -- given an instance of a

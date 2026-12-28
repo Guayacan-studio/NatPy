@@ -49,6 +49,7 @@ SCRIPT_TIMEOUT_SECONDS = 3600
 TESTS_DIR = HARNESS_DIR.parent
 REPO_ROOT = TESTS_DIR.parent
 FUZZ_SCRIPT = TESTS_DIR / "fuzz" / "fuzz_frontend.py"
+FUZZ_PROGRAMS_SCRIPT = TESTS_DIR / "fuzz" / "fuzz_programs.py"
 # Every standalone library-bundle round-trip script (testing.md §8): each is
 # an independent two-or-more-invocation scenario run_fixture()'s single-
 # invocation-per-project model can't express, so each gets its own script
@@ -480,6 +481,7 @@ _MEM_RUN_MB = 150
 _MEM_E2E_BASE_MB = 400
 _MEM_E2E_PER_CPU_MB = 250
 _MEM_FUZZ_PER_CPU_MB = 250
+_MEM_FUZZ_PROGRAMS_PER_CPU_MB = 900  # each builds a program
 # An end-to-end script or the fuzzer runs one natpy at a time over a few modules; more CPUs buy them little.
 _E2E_MAX_CPUS = 2
 
@@ -489,6 +491,7 @@ _E2E_MAX_CPUS = 2
 _DEFAULT_WEIGHTS = {
     "check": 2.0, "build": 6.0, "aggregate-build": 400.0, "oracle-shard": 20.0, "run-shard": 10.0, "e2e": 60.0,
     "fuzz": 60.0,
+    "fuzz_programs": 60.0,
 }
 _DURATIONS_FILE = "harness-durations.json"
 
@@ -804,6 +807,22 @@ def run_fuzz(natpy: str, count: int, cpus: int) -> tuple[str, str, str]:
     return _script_result(proc)
 
 
+def run_fuzz_programs(args, cpus: int) -> tuple[str, str, str]:
+    """Runs tests/fuzz/fuzz_programs.py over the same few programs every time: a change is judged by what it did, not by
+    the luck of a draw. A longer run with other seeds is a command of its own (testing.md §6a)."""
+    env = _script_env(cpus)
+    if "LLVM_PROFILE_FILE" in env:
+        env["LLVM_PROFILE_FILE"] = os.devnull
+    toolchain_args = ["--windows-toolchain", args.windows_toolchain] if args.windows_toolchain else []
+    proc = _run_capture(
+        [sys.executable, str(FUZZ_PROGRAMS_SCRIPT), "--natpy", args.natpy, "--cxx", args.cxx, *toolchain_args,
+         "--seed", "1", "-n", str(args.fuzz_programs), "-j", str(max(1, cpus)),
+         "--out", str(Path(args.workdir) / "fuzz-findings")],
+        timeout=None, env=env, cwd=REPO_ROOT,
+    )
+    return _script_result(proc)
+
+
 def run_e2e_script(script: Path, args, cpus: int, part: tuple[int, int] | None = None) -> tuple[str, str, str]:
     """Runs one LIBRARY_BUNDLE_E2E_SCRIPTS entry, or one `part` (K, N) of it: a multi-invocation scenario
     run_fixture()'s single invocation per project cannot express, folded into this harness's exit code. Its `--workdir`
@@ -1082,7 +1101,9 @@ def main() -> int:
     ap.add_argument("--coverage-out", default="", metavar="FILE",
                      help="with --coverage-stdlib: write here what the fixtures' programs covered")
     ap.add_argument("--no-fuzz", action="store_true",
-                     help="skip the tests/fuzz/fuzz_frontend.py grammar-fuzzing step")
+                     help="skip the fuzzers, tests/fuzz/fuzz_frontend.py and tests/fuzz/fuzz_programs.py")
+    ap.add_argument("--fuzz-programs", type=int, default=25,
+                     help="random programs compared with CPython by tests/fuzz/fuzz_programs.py (default: 25)")
     ap.add_argument("--fuzz-count", type=int, default=200,
                      help="mutants for the fuzzing step (default: 200, matching fuzz_frontend.py's own default)")
     ap.add_argument("--no-library-bundle-e2e", action="store_true",
@@ -1198,6 +1219,16 @@ def main() -> int:
 
             scheduler.submit(make_job("fuzz_frontend", "fuzz", fuzz_body, cpus_max=_E2E_MAX_CPUS,
                                       mem_base_mb=256, mem_per_cpu_mb=_MEM_FUZZ_PER_CPU_MB))
+
+            def fuzz_programs_body(granted: int) -> None:
+                t0 = time.monotonic()
+                if reporter.stop.is_set():
+                    return
+                status, detail, full = run_fuzz_programs(args, granted)
+                reporter.report(status, "fuzz", "fuzz", "fuzz_programs", (time.monotonic() - t0) * 1000, detail, full)
+
+            scheduler.submit(make_job("fuzz_programs", "fuzz_programs", fuzz_programs_body, cpus_max=6,
+                                      mem_base_mb=256, mem_per_cpu_mb=_MEM_FUZZ_PROGRAMS_PER_CPU_MB))
         if not args.no_library_bundle_e2e:
             for script in LIBRARY_BUNDLE_E2E_SCRIPTS:
                 count = E2E_PARTS.get(script.stem)

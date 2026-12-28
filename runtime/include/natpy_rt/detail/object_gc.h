@@ -254,7 +254,9 @@ private:
 
 public:
     NATPY_RT_FORCE_INLINE NullableRef() noexcept = default;
-    NATPY_RT_FORCE_INLINE NullableRef(std::nullptr_t) noexcept {}
+    // Takes `nullptr` alone: the literal 0 is a null pointer constant too, and `f(0)` must not see a None here.
+    template <std::same_as<std::nullptr_t> N>
+    NATPY_RT_FORCE_INLINE NullableRef(N) noexcept {}
 
     // Direct-initialization empty state for natpy_late_init_value<T>() -- see its
     // own comment (detail/late_init.h) for why this must be preferred over
