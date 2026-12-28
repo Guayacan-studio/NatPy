@@ -737,12 +737,21 @@ void map_types(ResolvedFunction& fn, F&& f) {
 // ones; `owner`, the class constructed, owns each default (ResolvedParam::dataclass_default_owner).
 std::vector<ResolvedParam> dataclass_init_params(const std::vector<ResolvedField>& fields, const TypeId& owner);
 
-// The parameters a call constructing `ci` binds against, found as CPython finds `__init__`:
-// the nearest class of `ci`'s chain declaring one, or the nearest dataclass (dataclass_init_params). nullopt when no class in the chain declares
-// either (`object()`'s empty constructor).
+// What constructing an object of a class runs, found as CPython finds `__init__`: the first class of the MRO that declares
+// one, that `@dataclass` gives one, or that is an exception of the runtime, whose own takes any arguments.
+struct Constructor {
+    enum class Kind { None, Init, Dataclass, Exception };
+    Kind kind = Kind::None;
+    const ClassInterface* owner = nullptr;   // the class it is of, for Init and Dataclass
+    const ResolvedFunction* init = nullptr;  // for Init: the declaration, whose overloads a call chooses among
+};
+Constructor constructor_of(const ClassInterface& ci, const ClassLookup& find_class);
+
+// The parameters a call constructing `ci` binds against: its constructor's (constructor_of). nullopt when it has none
+// (`object()`'s empty constructor).
 std::optional<std::vector<ResolvedParam>> constructor_params(const ClassInterface& ci, const ClassLookup& find_class);
 
-// Whether the first `__init__` of `ci`'s chain is a builtin exception's, which takes any arguments.
+// Whether `ci` is constructed by a runtime exception's `__init__`, which takes any arguments.
 bool exception_ctor_is_builtin(const ClassInterface& ci, const ClassLookup& find_class);
 
 // Whether `@dataclass` gives `ci` itself the dunder `name` -- `__eq__` (eq=True), `__hash__`

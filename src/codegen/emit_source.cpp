@@ -2645,28 +2645,6 @@ private:
     }
 
 
-    // The nearest single-inheritance ancestor's `__init__`, its parameter types re-expressed in `ci`'s own scope through
-    // every generic base edge walked on the way up.
-    std::optional<ResolvedFunction> find_inherited_init(const ClassInterface& ci) {
-        if (ci.bases.empty()) return std::nullopt;
-        const ClassInterface* cur = find_class_interface(ci.bases[0].id, ctx_);
-        std::vector<TypeId> edge_args = ci.bases[0].id.args;
-        while (cur != nullptr) {
-            for (const ResolvedFunction& m : cur->methods) {
-                if (m.name == "__init__") {
-                    ResolvedFunction out = m;
-                    map_types(out.params,
-                        [&](const ResolvedType& t) { return substitute_type_params(t, cur->type_params, edge_args, ctx_); });
-                    return out;
-                }
-            }
-            if (cur->bases.empty()) return std::nullopt;
-            edge_args = natpy::sema::substitute_type_params(cur->bases[0].id, cur->type_params, edge_args).args;
-            cur = find_class_interface(cur->bases[0].id, ctx_);
-        }
-        return std::nullopt;
-    }
-
     // `method`, declared by `ci` or a base of it, with its parameter and return types read through an instance whose type
     // arguments are `args`.
     ResolvedFunction through_receiver(const ClassInterface& ci, const std::vector<TypeId>& args,
@@ -2709,6 +2687,28 @@ private:
         }
         apart.params = substitute_params(method.params, method.type_params, renamed, ctx_);
         return substitute_params(params_at_call(call, apart, ci, args), apart.type_params, type_args, ctx_);
+    }
+
+    // The arguments of `call`, bound to `method` of the class `cid` (`ci` its declaration); `type_args` are what the call
+    // binds the method's own type parameters to.
+    std::string method_args(const TypedNode& call, const std::map<const AstNode*, const TypedNode*>& by_ast,
+                            const ResolvedFunction& method, const ClassInterface& ci, const TypeId& cid,
+                            const std::vector<TypeId>* type_args = nullptr) {
+        const std::vector<ResolvedParam> params = type_args == nullptr
+                                                      ? params_at_call(call, method, ci, cid.args)
+                                                      : generic_params_at_call(call, method, ci, cid.args, *type_args);
+        return render_bound_args(call, by_ast, &params, kwonly_call_struct_type(&method, &ci, "", &cid));
+    }
+
+    // The function `value` names, as an argument of a `Callable` parameter that needs an adapter; nullopt for any other
+    // argument, one the checker already gave an adapter of the parameter's types included.
+    std::optional<std::string> function_in_slot(const TypedNode& value, const ResolvedType& slot) {
+        const std::string name = value.kind == TypedNodeKind::Name ? name_read(value.ast) : "";
+        if (!is_core_type(slot.id, "Callable") || name.empty() || is_declared(name)) return std::nullopt;
+        std::string call_prefix;
+        const ResolvedFunction* fn = find_free_function_for_value(name, call_prefix);
+        if (fn == nullptr || !function_value_arg_needs_adapter(value, *fn, slot)) return std::nullopt;
+        return emit_function_value_arg(value, *fn, call_prefix, slot);
     }
 
     // The actual C++ call-argument list text for invoking a function taking `params`,
@@ -9283,44 +9283,23 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return isa(bare_reference_inner_type(cls, own_.dotted_name, &ctx_));
     }
 
-    // The constructor-argument-order parameter list a call to `ci`'s
-    // constructor binds against (mirrors checker.cpp's type_of_constructor_call,
-    // whose own `find_method_in_class_or_bases` already walks the chain for
-    // S5's type-check of the call: the real `__init__` if present -- own or
-    // inherited, same find_inherited_init walk emit_header.cpp/this file use
-    // to synthesize the delegating constructor itself -- else the synthesized
-    // per-field dataclass signature) -- needed here (not just by S5) so a
-    // `None` literal argument can be rendered against the *target*
-    // parameter's actual type (nullptr vs std::nullopt; see render_bound_args).
-    // A class with no own __init__ must resolve to its inherited one here
-    // too, not just at its own ctor's declaration site: S5 already type-
-    // checks a call site like `Block(12, ...)` against the inherited
-    // signature (it accepts the call), but without this walk, argument
-    // binding at the call site itself had no params to bind against,
-    // rendering broken/empty arguments despite S5 having accepted the call.
-    // `selected_overload` (checker.cpp's choice among an overloaded/union-parameter `__init__`) picks
-    // that overload's own parameter list.
+    // The parameters of what constructs `ci` (sema's constructor_of), as `ci` instantiates the class that has it;
+    // `selected_overload` is the checker's choice among an overloaded `__init__`'s.
     std::vector<ResolvedParam> ctor_param_types(const ClassInterface& ci,
                                                 std::optional<size_t> selected_overload = std::nullopt) {
-        auto pick = [&](const ResolvedFunction& init) -> const std::vector<ResolvedParam>& {
-            return selected_overload.has_value() ? init.overloads.at(*selected_overload).params : init.params;
-        };
-        for (const ResolvedFunction& m : ci.methods) {
-            if (m.name == "__init__") return pick(m);
+        using Kind = natpy::sema::Constructor::Kind;
+        const natpy::sema::Constructor constructor =
+            natpy::sema::constructor_of(ci, [this](const TypeId& id) { return find_class_interface(id, ctx_); });
+        std::vector<ResolvedParam> params;
+        if (constructor.kind == Kind::Init) {
+            const ResolvedFunction& init = *constructor.init;
+            params = selected_overload.has_value() ? init.overloads.at(*selected_overload).params : init.params;
+        } else if (constructor.kind == Kind::Dataclass) {
+            params = natpy::sema::dataclass_init_params(collect_value_type_fields(*constructor.owner, ctx_), ci.id);
         }
-        // A dataclass's own synthesized `__init__` shadows any inherited one, as in CPython, and
-        // a subclass inherits it like any other `__init__`.
-        const ClassInterface* dataclass_owner = ci.dataclass.present ? &ci : nullptr;
-        if (!ci.is_value_type && !(ci.dataclass.present && ci.dataclass.init)) {
-            dataclass_owner = inherited_dataclass_ctor_owner(ci, ctx_);
-            if (dataclass_owner == nullptr) {
-                if (std::optional<ResolvedFunction> inherited = find_inherited_init(ci)) {
-                    return pick(*inherited);
-                }
-            }
-        }
-        if (dataclass_owner == nullptr) return {};
-        return natpy::sema::dataclass_init_params(collect_value_type_fields(*dataclass_owner, ctx_), ci.id);
+        if (constructor.owner == nullptr || constructor.owner == &ci || constructor.owner->type_params.empty()) return params;
+        const TypeId base = required(base_instantiation(ci, *constructor.owner, ctx_), "base that constructs a class");
+        return substitute_params(params, constructor.owner->type_params, base.args, ctx_);
     }
 
     // The runtime exception's member `name`, qualified where a field of the exception's class hides it.
@@ -10093,29 +10072,8 @@ private:
                 continue;
             }
 
-            std::string arg_text;
-            arg_text = emit_expr(arg_node);
-            // A bare free-function reference passed directly as an argument
-            // into a Callable-typed parameter (`apply_to_elem(describe,
-            // ...)`): `emit_expr` above has no expected-annotation AST
-            // to consult here (unlike emit_ann_assign's LHS annotation), so
-            // it fell straight through emit_name's plain resolved_name(id)
-            // fallback -- the exact same raw-function-pointer-into-
-            // std::function mismatch emit_name's own Callable-annotation
-            // branch fixes, just reached from a different call site. The
-            // callee's own ResolvedParam (available here, unlike an AST
-            // annotation) is enough to detect the same shape directly.
-            if (param != nullptr && param->type.id.module.empty() && param->type.id.name == "Callable" &&
-                arg_node.kind == TypedNodeKind::Name) {
-                std::string fname = arg_node.ast->string_field("id").value_or("");
-                if (!is_declared(fname)) {
-                    std::string call_prefix;
-                    if (const ResolvedFunction* fn = find_free_function_for_value(fname, call_prefix);
-                        fn != nullptr && function_value_arg_needs_adapter(arg_node, *fn, param->type)) {
-                        arg_text = emit_function_value_arg(arg_node, *fn, call_prefix, param->type);
-                    }
-                }
-            }
+            const std::optional<std::string> function = param != nullptr ? function_in_slot(arg_node, param->type) : std::nullopt;
+            std::string arg_text = function.has_value() ? *function : emit_expr(arg_node);
             if (param != nullptr) {
                 // A non-`None` value bound to a generic `std::optional<T>` parameter
                 // (a locally-nullable bracketed type parameter, e.g. `first_or`'s
@@ -10213,18 +10171,8 @@ private:
             if (a == nullptr) continue;
             field_inits += (field_inits.empty() ? "." : ", .") + cpp_safe_identifier(params[i].name) + " = ";
             const TypedNode& value = typed_argument(by_ast, a);
-            std::string kw_text;
-            // A function by name takes the adapter its slot needs, as render_bound_args gives a positional one.
-            if (const std::string fname = name_read(value.ast);
-                is_core_type(params[i].type.id, "Callable") && !fname.empty() && !is_declared(fname)) {
-                std::string call_prefix;
-                const ResolvedFunction* fn = find_free_function_for_value(fname, call_prefix);
-                if (fn != nullptr && function_value_arg_needs_adapter(value, *fn, params[i].type)) {
-                    kw_text = emit_function_value_arg(value, *fn, call_prefix, params[i].type);
-                }
-            }
-            if (kw_text.empty()) kw_text = render_raw_arg(value);
-            field_inits += kw_text;
+            const std::optional<std::string> function = function_in_slot(value, params[i].type);
+            field_inits += function.has_value() ? *function : render_raw_arg(value);
         }
         return (kwonly_struct_type.implied ? "" : kwonly_struct_type.type) + "{" + field_inits + "}";
     }
@@ -10551,15 +10499,11 @@ private:
                                        : class_id_for_name(attr_base->string_field("id").value_or(""));
                 const ClassInterface* owner = &class_of(cid);
                 const ResolvedFunction* method = &method_of(*owner, attr);
-                const std::vector<ResolvedParam> subst_params =
-                    generic_params_at_call(node, *method, *owner, cid.args, concrete_ids);
                 return render_class_name(cid) + render_generic_args(cid, own_.dotted_name, &ctx_) +
                        "::" + (mentions_type_param(cid) ? "template " : "") +
                        cpp_method_name(attr, owner->is_value_type) + "<" +
                        render_tmpl_args(&method->params, method->type_params) + ">(" +
-                       render_bound_args(node, by_ast, &subst_params,
-                                         kwonly_call_struct_type(method, owner, "", &cid)) +
-                       ")";
+                       method_args(node, by_ast, *method, *owner, cid, &concrete_ids) + ")";
             }
             std::optional<ResolvedType> recv_type = node.children[0].type;
             // `super().m(...)` / `Base.m(obj, ...)`: exactly that class's method, whatever the object is.
@@ -10574,24 +10518,14 @@ private:
                 const bool dependent = mentions_type_param(*exact_class);
                 const bool named = node.annotations.unbound_method_class.has_value() && receiver_text != "this";
                 const std::string object = named ? receiver_text + (ci->is_value_type ? "." : "->") : "this->";
-                const std::vector<ResolvedParam> params =
-                    generic_params_at_call(node, *m, *ci, recv_type->id.args, concrete_ids);
                 return object + bare_reference_inner_type(*recv_type, own_.dotted_name, &ctx_) +
                        "::" + (dependent ? "template " : "") +
                        dispatched_body_cpp_name(*ci, *m, cpp_method_name(attr, false), ctx_) + "<" +
                        render_tmpl_args(&m->params, m->type_params) + ">(" +
-                       render_bound_args(node, by_ast, &params, kwonly_call_struct_type(m, ci, "", &recv_type->id)) +
-                       ")";
+                       method_args(node, by_ast, *m, *ci, recv_type->id, &concrete_ids) + ")";
             }
             std::string cpp_name = cpp_method_name(attr, ci->is_value_type);
             std::string dot_or_arrow = (receiver_text == "this") ? "->" : (is_value(recv_type) ? "." : "->");
-            const std::vector<ResolvedParam> subst_params =
-                generic_params_at_call(node, *m, *ci, recv_type->id.args, concrete_ids);
-            // Same bundling as an ordinary inferred call to this
-            // method (kwonly_call_struct_type's own doc comment) --
-            // explicit call-site instantiation changes nothing about
-            // how the trailing kwonly-bundle argument is spelled.
-            KwBundle kw_struct_type = kwonly_call_struct_type(m, ci, "", &recv_type->id);
             std::string tmpl_args = render_tmpl_args(&m->params, m->type_params);
             // A receiver whose own type still mentions a type
             // parameter is a dependent expression, so C++ needs the
@@ -10609,7 +10543,7 @@ private:
             bool dependent_receiver = (receiver_text == "this" ? enclosing_class_is_generic_ : auto_param_depth_ > 0) ||
                                       recv_type->is_type_param || mentions_type_param(recv_type->id);
             return receiver_text + dot_or_arrow + (dependent_receiver ? "template " : "") + cpp_name + "<" + tmpl_args +
-                   ">(" + render_bound_args(node, by_ast, &subst_params, kw_struct_type) + ")";
+                   ">(" + method_args(node, by_ast, *m, *ci, recv_type->id, &concrete_ids) + ")";
         }
         const std::string fname = node.annotations.builtin_variant.value_or(name_read(&callee_ast));
         const std::optional<FreeFunction> found = find_free_function(fname);
@@ -10636,9 +10570,7 @@ private:
         // emit_attribute's identical `base == "this"` exception for
         // plain field access.
         std::string dot_or_arrow = (receiver_text == "this") ? "->" : ((is_value_class(ci)) ? "." : "->");
-        const std::vector<ResolvedParam> params = params_at_call(node, *m, *ci, recv_type.id.args);
-        return receiver_text + dot_or_arrow + cpp_name + "(" +
-               render_bound_args(node, by_ast, &params, kwonly_call_struct_type(m, ci, "", &recv_type.id)) + ")";
+        return receiver_text + dot_or_arrow + cpp_name + "(" + method_args(node, by_ast, *m, *ci, recv_type.id) + ")";
     }
 
 
@@ -11835,9 +11767,8 @@ private:
                 // find: bind against its field signature, as a construction of that base would.
                 ResolvedFunction synthesized_init;
                 if (attr == "__init__" && base_ci != nullptr &&
-                    !has_own_method(*base_ci, "__init__") &&
-                    ((base_ci->dataclass.present && base_ci->dataclass.init) ||
-                     inherited_dataclass_ctor_owner(*base_ci, ctx_) != nullptr)) {
+                    natpy::sema::constructor_of(*base_ci, [this](const TypeId& id) { return find_class_interface(id, ctx_); })
+                            .kind == natpy::sema::Constructor::Kind::Dataclass) {
                     synthesized_init.name = attr;
                     synthesized_init.params = ctor_param_types(*base_ci);
                     base_method = &synthesized_init;
@@ -11880,14 +11811,8 @@ private:
                     call_text = qualifier + "__init__(" + exception_args_expr(node.children, 1) + ")";
                 } else {
                     // A base that inherits only `object`'s `__init__` declares none.
-                    std::string args;
-                    if (base_method != nullptr) {
-                        const std::vector<ResolvedParam> params =
-                            params_at_call(node, *base_method, *base_ci, super_id.args);
-                        args = render_bound_args(node, by_ast, &params,
-                                                 kwonly_call_struct_type(base_method, base_ci, "", &super_id));
-                    }
-                    call_text = qualifier + cpp_name + "(" + args + ")";
+                    call_text = qualifier + cpp_name + "(" +
+                                (base_method == nullptr ? "" : method_args(node, by_ast, *base_method, *base_ci, super_id)) + ")";
                 }
                 for (const std::string& target : hoisted_targets) {
                     walrus_prebound_names_.erase(target);
@@ -11936,9 +11861,7 @@ private:
             const auto static_call = [&](const TypeId& cid, const std::string& cls) {
                 const ClassInterface& ci = class_of(cid);
                 const ResolvedFunction* m = bound_signature(&method_of(ci, attr), node);
-                const std::vector<ResolvedParam> params = params_at_call(node, *m, ci, cid.args);
-                return cls + "::" + cpp_method_name(attr, ci.is_value_type) + "(" +
-                       render_bound_args(node, by_ast, &params, kwonly_call_struct_type(m, &ci, "", &cid)) + ")";
+                return cls + "::" + cpp_method_name(attr, ci.is_value_type) + "(" + method_args(node, by_ast, *m, ci, cid) + ")";
             };
             if (node.annotations.static_call_class.has_value()) {
                 const TypeId& cid = *node.annotations.static_call_class;
@@ -12023,12 +11946,10 @@ private:
                 }
                 // A receiver that is more than a name is still evaluated.
                 const bool plain = receiver_text == "this" || node.children[0].kind == TypedNodeKind::Name;
-                const std::vector<ResolvedParam> params = params_at_call(node, *m, *ci, rid.args);
                 return (plain ? qualified_class_name(rid, own_.dotted_name, &ctx_) +
                                     render_generic_args(rid, own_.dotted_name, &ctx_) + "::"
                               : member_of) +
-                       cpp_name + "(" +
-                       render_bound_args(node, by_ast, &params, kwonly_call_struct_type(m, ci, "", &rid)) + ")";
+                       cpp_name + "(" + method_args(node, by_ast, *m, *ci, rid) + ")";
             }
             // See the super().<item dunder>(slice) branch above (typed_ir.h's native_item_call).
             if (node.annotations.native_item_call.has_value()) cpp_name = *node.annotations.native_item_call;
@@ -12042,11 +11963,7 @@ private:
             // "Callable local" call shape render_raw_args already exists to handle (see its own
             // doc comment). Route through render_raw_args in that case instead, same as any
             // other std::function invocation with no bound-param signature.
-            std::vector<ResolvedParam> params;
-            if (m != nullptr) params = params_at_call(node, *m, *ci, recv_type.id.args);
-            std::string call_args = m != nullptr ? render_bound_args(node, by_ast, &params,
-                                                                     kwonly_call_struct_type(m, ci, "", &recv_type.id))
-                                                 : render_raw_args(node, by_ast);
+            std::string call_args = m != nullptr ? method_args(node, by_ast, *m, *ci, recv_type.id) : render_raw_args(node, by_ast);
             // `m == nullptr` here means `attr` resolved as a Callable-typed FIELD, not a
             // method (checker.cpp's type_of_callable_field_call, which builds a real
             // CallBindingPlan straight off the field's own `Callable[...]` shape regardless

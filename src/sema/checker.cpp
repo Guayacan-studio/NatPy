@@ -1894,19 +1894,10 @@ private:
         return false;
     }
 
-    // The class whose synthesized dataclass `__init__` constructs `ci`: `ci` itself, or the
-    // nearest ancestor reached before any class declaring its own `__init__`; nullptr when an
-    // explicit `__init__` (or none at all) constructs it.
+    // The class whose synthesized dataclass `__init__` constructs `ci`, itself or an ancestor; null when none does.
     const ClassInterface* dataclass_ctor_owner(const ClassInterface& ci) {
-        const ClassInterface* cur = &ci;
-        while (cur != nullptr) {
-            for (const ResolvedFunction& m : cur->methods) {
-                if (m.name == "__init__") return nullptr;
-            }
-            if (cur->dataclass.present) return cur->dataclass.init ? cur : nullptr;
-            cur = cur->bases.empty() ? nullptr : find_class_interface(cur->bases[0].id);
-        }
-        return nullptr;
+        const natpy::sema::Constructor constructor = natpy::sema::constructor_of(ci, variance_lookup());
+        return constructor.kind == natpy::sema::Constructor::Kind::Dataclass ? constructor.owner : nullptr;
     }
 
     // True when the checker knows every constructor `ci` has: `ci` and each ancestor resolve to a
@@ -17384,12 +17375,10 @@ private:
                 diagnostics_.emplace_back(Severity::Error, Stage::Check, *violation, expr.span());
             }
         }
-        // A dataclass's synthesized `__init__` shadows any inherited one and is inherited
-        // like any other `__init__`, as in CPython.
-        const ResolvedFunction* init = find_method_in_class_or_bases(*ci, "__init__");
-        const ClassInterface* dataclass_owner = dataclass_ctor_owner(*ci);
-        const ClassLookup class_lookup = [this](const TypeId& id) { return find_class_interface(id); };
-        if (dataclass_owner != nullptr || natpy::sema::exception_ctor_is_builtin(*ci, class_lookup)) init = nullptr;
+        const natpy::sema::Constructor constructor = natpy::sema::constructor_of(*ci, variance_lookup());
+        const ResolvedFunction* init = constructor.init;
+        const ClassInterface* dataclass_owner =
+            constructor.kind == natpy::sema::Constructor::Kind::Dataclass ? constructor.owner : nullptr;
         if (init != nullptr) {
             note_callee(node, *ci, init, /*static_dispatch=*/true);
         } else if (ci->enum_kind == EnumKind::None && !ci->is_interface) {
@@ -18349,11 +18338,13 @@ private:
             if (std::optional<TypeId> tid = class_type_id_by_name(id)) {
                 const ClassInterface* ci = find_class_interface(*tid);
                 if (ci == nullptr || !ci->type_params.empty() || ci->is_protocol) return std::nullopt;
-                if (const ClassInterface* owner = dataclass_ctor_owner(*ci)) {
-                    return synthesize_dataclass_init(id, *ci, *owner, *tid);
+                const natpy::sema::Constructor constructor = natpy::sema::constructor_of(*ci, variance_lookup());
+                if (constructor.kind == natpy::sema::Constructor::Kind::Dataclass) {
+                    return synthesize_dataclass_init(id, *ci, *constructor.owner, *tid);
                 }
-                if (const ResolvedFunction* init = find_method_in_class_or_bases(*ci, "__init__")) {
-                    return plain_partial_target(*init) ? std::optional<ResolvedFunction>(*init) : std::nullopt;
+                if (constructor.init != nullptr) {
+                    return plain_partial_target(*constructor.init) ? std::optional<ResolvedFunction>(*constructor.init)
+                                                                   : std::nullopt;
                 }
                 return ResolvedFunction{};
             }

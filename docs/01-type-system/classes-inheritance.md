@@ -318,6 +318,10 @@ auto obj = NatPy::rt::natpy_make_init<MyClass>(2, 4);
 // natpy_make_init<T>(args...) == { Ref<T> r = natpy_make_ref<T>(); r->__init__(args...); return r; }
 ```
 
+Which constructor a class runs is decided once, by sema's `constructor_of`, as CPython finds `__init__`: the first class
+of the MRO that declares one, that `@dataclass` gives one (not under `init=False`), or that is a builtin exception. The
+checker, the emitted class and every call read that answer.
+
 A class that declares no `__init__` of its own emits none, and
 `natpy_make_init<Derived>(args)` finds the nearest ancestor's by ordinary C++ name
 lookup — the same one Python's own semantics name. A `@dataclass` with no
@@ -536,8 +540,7 @@ Compile rules:
   struct's constructor, as it is without `init=False` (see
   [value-vs-reference.md §2a](value-vs-reference.md)). `init=False` on a
   `@value_type` with no `__init__` is a compile error. On a non-`@value_type`
-  dataclass `init=False` is a no-op (a reference `@dataclass` already honors
-  a hand-written `__init__`).
+  dataclass it leaves the constructor to the next class of the MRO (§4a).
 - `repr` → emit a `__repr__` method. Not yet supported. Using this option will emit a compiler error.
 - `eq` → emit `__eq__` equality comparison (§5a), for reference and value
   dataclasses alike.
