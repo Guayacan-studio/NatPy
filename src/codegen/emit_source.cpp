@@ -160,19 +160,6 @@ std::string narrowed_unwrap_expr(const std::string& expr, const natpy::sema::Res
     return expr + (is_optional_storage(t) ? ".value()" : ".unwrap()");
 }
 
-// The C++ spelling of a `None` literal stored into a slot of type `target`.
-// One rule, three shapes: an opaque type parameter's nullable storage isn't
-// known until instantiation, so it takes `natpy_none`, which converts to
-// whichever of the two it turns out to be; a std::optional-backed slot takes
-// `std::nullopt`; every other nullable slot is a `NullableRef<T>`, which
-// takes `nullptr`. `emit_constant` itself is context-blind (it renders a bare
-// `None` as `nullptr`), so every slot-typed position calls this instead.
-std::string none_literal_for(const natpy::sema::ResolvedType& target) {
-    if (target.is_type_param) return "NatPy::rt::natpy_none";
-    if (is_optional_storage(target)) return "std::nullopt";
-    return "nullptr";
-}
-
 // Bare names out of a resolved type-parameter list, mirroring checker.cpp's
 // own type_param_names -- SourceEmitter::set_active_type_params only tracks
 // active names, not the resolved bound/default carried alongside them.
@@ -813,16 +800,12 @@ public:
                 if (raw_value_ast == nullptr) {
                     value_text = t + "{}";
                 } else {
-                    if (is_none_literal(*raw_value_ast) && is_optional_storage(var_it->second)) {
-                        value_text = "std::nullopt";
-                    } else {
-                        // Placement-new'd inside `__natpy_init_module__`, a block scope: the value's lambdas keep
-                        // their capture-defaults (strip_capture_default is for values with no enclosing block).
-                        const TypedNode& value = stmt.children[1];
-                        value_text = lead(before, 1, value, Lifetime::Block, [&] {
-                            return generator_into_slot(emit_stored_value_expr(value), value, var_it->second);
-                        });
-                    }
+                    // Placement-new'd inside `__natpy_init_module__`, a block scope: the value's lambdas keep
+                    // their capture-defaults (strip_capture_default is for values with no enclosing block).
+                    const TypedNode& value = stmt.children[1];
+                    value_text = lead(before, 1, value, Lifetime::Block, [&] {
+                        return generator_into_slot(emit_stored_value_expr(value), value, var_it->second);
+                    });
                 }
                 const natpy::diagnostics::SourceSpan& at = stmt.ast->span();
                 const std::string init = "    new (__natpy_storage_" + id + ") " + t + "(" + value_text + ");\n";
@@ -1099,9 +1082,7 @@ public:
     std::string current_return_cpp_type_;
 
     // The same return type as a resolved type, for the decisions the
-    // rendered spelling above cannot answer -- chiefly whether a bare
-    // `return None` lands in an opaque type parameter's nullable storage
-    // (`none_literal_for`). Empty while inside a nested `def`.
+    // rendered spelling above cannot answer. Empty while inside a nested `def`.
     std::optional<natpy::sema::ResolvedType> current_return_type_;
 
     // The receiver's source-spelled name for the function/method body
@@ -1488,10 +1469,6 @@ public:
                                          const std::optional<ResolvedType>& self_type, const std::string& dunder,
                                          size_t index) {
         if (text == "this") return emit_stored_value_expr(arg);  // a bare `self`: the parameter takes a handle
-        if (text == "nullptr") {
-            const ResolvedFunction* called = find_method(find_class_interface(self_type, ctx_), dunder, ctx_);
-            return called != nullptr && called->overloads.empty() ? none_literal_for(called->params.at(index).type) : text;
-        }
         if (!arg.type.has_value() || !natpy::sema::is_aggregate_param_type(*arg.type)) {
             return text;
         }
@@ -2910,8 +2887,7 @@ public:
             }
             if (at < ci.fields.size() && !ast_contains_walrus(*stmt.children[1].ast) &&
                 reads_only_hoisted_self_fields(*stmt.children[1].ast, body.receiver_name, hoisted_fields)) {
-                field_inits[*field] = is_none_literal(*stmt.children[1].ast) ? none_literal_for(ci.fields[at].type)
-                                                                              : emit_stored_value_expr(stmt.children[1]);
+                field_inits[*field] = emit_stored_value_expr(stmt.children[1]);
                 hoisted_fields.insert(*field);
                 next_field = at + 1;
                 continue;
@@ -3180,9 +3156,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 Led yielded =
                     led(node.children[0], Lifetime::Block, [&] { return emit_stored_value_expr(node.children[0]); });
                 const ResolvedType& slot = required(node.children[0].annotations.slot, "slot of a yielded value");
-                yielded.text = yielded.text == "nullptr" ? none_literal_for(slot)
-                                                         : stored_in(node.children[0], yielded.text, slot,
-                                                                     cpp_storage_type(slot, own_.dotted_name, &ctx_));
+                yielded.text = stored_in(node.children[0], yielded.text, slot, cpp_storage_type(slot, own_.dotted_name, &ctx_));
                 if (protected_yield_depth_ > 0) yielded.text = "NatPy::rt::natpy_protected_yield(" + yielded.text + ")";
                 write_led(out, indent, yielded.prelude,
                           [&](int at) { out << ind(at) << "co_yield " << yielded.text << ";\n"; });
@@ -3513,29 +3487,19 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const bool has_value = node.children.size() > 1;
         std::string value_text;
         if (has_value) {
-            // A `None` literal assigned into a nullable *value*-typed slot
-            // (`x: int | None = None`, including through a `type` alias of
-            // one) needs `std::nullopt`, not `nullptr` -- emit_constant's
-            // default None spelling assumes a reference-type NatPy::rt::Ref<T> target.
-            // (Call-site None binding goes through a separate path, see
-            // render_bound_args.)
-            if (is_none_literal(*node.children[1].ast) && (declared.is_type_param || is_optional_storage(declared))) {
-                value_text = none_literal_for(declared);
-            } else {
-                const TypedNode& value = node.children[1];
-                const bool declares = declares_a_local(*target_ast);
-                if (declares && final_kind == natpy::frontend::FinalAnnotation::None) {
-                    build_as(value, target_ast->string_field("id").value_or(""), cpp_type);
-                }
-                value_text = lead(out, indent, value, Lifetime::Quiet, [&] { return emit_stored_value_expr(value); });
-                if (built_into_target(value)) {
-                    mark_declared(target_ast->string_field("id").value_or(""));
-                    return;
-                }
-                // An Attribute target converts in emit_assign_to_attribute.
-                if (target_ast->kind() == "Name") {
-                    value_text = generator_into_slot(value_text, node.children[1], declared);
-                }
+            const TypedNode& value = node.children[1];
+            const bool declares = declares_a_local(*target_ast);
+            if (declares && final_kind == natpy::frontend::FinalAnnotation::None) {
+                build_as(value, target_ast->string_field("id").value_or(""), cpp_type);
+            }
+            value_text = lead(out, indent, value, Lifetime::Quiet, [&] { return emit_stored_value_expr(value); });
+            if (built_into_target(value)) {
+                mark_declared(target_ast->string_field("id").value_or(""));
+                return;
+            }
+            // An Attribute target converts in emit_assign_to_attribute.
+            if (target_ast->kind() == "Name") {
+                value_text = generator_into_slot(value_text, node.children[1], declared);
             }
         }
 
@@ -3737,28 +3701,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (value_block && value_in_local) value_text = "std::move(" + value_text + ")";
         if (one_name) value_text = generator_into_slot(value_text, *value_node, node.children[0].type);
         bool container_ctor = value_node->ast->kind() == "Call" && is_container_ctor_call(*value_node->ast);
-
-        // A `None` literal assigned into a nullable *optional-storage* slot
-        // (`self.gauss_next = None` where `gauss_next: float | None`, a bare
-        // `x = None` where `x: T | None` was declared earlier, or
-        // `d[key] = None` where dict[K, V]'s V is `Callable[...] | None`)
-        // needs `std::nullopt`, not `nullptr` -- mirrors emit_ann_assign's and
-        // the `return`-statement case's identical special-case; emit_constant
-        // itself is context-blind and always renders a bare `None` literal as
-        // `nullptr`, which does not compile against `std::optional<T>`
-        // storage. `is_optional_storage` (not a bare `category ==
-        // TypeCategory::Value` check) so this agrees with `Callable`/`tuple`'s
-        // own std::optional-despite-Reference-category carve-out (see that
-        // function's doc comment) -- without it, `d[key] = None` for a
-        // `dict[K, Callable[...] | None]` silently stored an ENGAGED
-        // `std::optional<std::function<...>>` wrapping an empty function
-        // (`std::function`'s own `nullptr` constructor), not a disengaged
-        // `std::nullopt`, so the stored "None" read back as a present,
-        // non-None-looking callable instead of comparing/printing as None.
-        // Decided per-target (not once for the whole `value_text` above)
-        // since a chained assignment (`a = b = None`) could in principle mix
-        // an optional-storage and a reference-typed target.
-        bool value_is_none_literal = is_none_literal(*value_node->ast);
         // `a = b = value` evaluates `value` once and binds the same object to every target, left to right. The
         // value text is not repeatable (a constructor call would build two objects, a `std::move(x)` at the last
         // use would leave the second target empty), so it is evaluated into a local the targets copy, the last
@@ -3806,10 +3748,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         for (size_t i = 0; i < n_targets; ++i) {
             const TypedNode& target_typed = node.children[i];
             const AstNode& target_ast = *target_typed.ast;
-            std::string target_value_text =
-                (value_is_none_literal && (is_type_param(target_typed.type) || is_optional_storage(target_typed.type)))
-                    ? none_literal_for(*target_typed.type)
-                    : value_text;
+            std::string target_value_text = value_text;
             const bool takes_chain = chained && i + 1 == n_targets;
             if (takes_chain) {
                 target_value_text = "std::move(" + chain_value + ")";
@@ -3966,9 +3905,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             element.type = target_typed.annotations.unpacked_from;
             element.annotations.conversions = target_typed.annotations.conversions;
             value_text = apply_expr_conversions(element, element_text);
-        }
-        if (is_none(target_typed.annotations.unpacked_from) && is_optional_storage(target_typed.type)) {
-            value_text = none_literal_for(*target_typed.type);
         }
         if (k == "Name") {
             if (target_typed.annotations.discarded_target) return;
@@ -5846,14 +5782,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
     // The C++ expression a `return <retval>` yields, spelled for this function's return type.
     std::string render_return_value(const TypedNode& retval) {
-        // The None of the function's own nullable storage; a nested `def` has no resolved type of its own.
-        if (is_none_literal(*retval.ast)) {
-            if (!current_return_type_.has_value()) return "NatPy::rt::natpy_none";
-            // The storage is spelled where `T` decides it: `natpy_none` converts to a `std::optional` of a tuple with
-            // one nullable item in two ways, as the tuple is built from a None too.
-            if (current_return_type_->is_type_param) return current_return_cpp_type_ + "{}";
-            return none_literal_for(*current_return_type_);
-        } else if (is_generator(retval.type) && !retval.annotations.conversions.has(ConversionKind::Variance) &&
+        if (is_generator(retval.type) && !retval.annotations.conversions.has(ConversionKind::Variance) &&
                    current_return_cpp_type_.find("NatPy::rt::Ref<") == 0) {
             // `return some_generator()` from a function declared
             // `-> Iterable[T]`/`-> Iterator[T]` (and not itself a
@@ -6357,6 +6286,14 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return "(" + text + ", NatPy::rt::NullableRef<NatPy::rt::object>())";
     }
 
+    std::string none_of(const ResolvedType& slot) const {
+        // A callee's own type parameter has no name here.
+        if (slot.is_type_param && ctx_.active_type_params.count(slot.id.name) == 0) return "NatPy::rt::natpy_none";
+        return none_in_slot(slot, own_.dotted_name, &ctx_);
+    }
+    // It where C++ needs the slot's own type: an arm of a conditional, an argument that picks the overload.
+    std::string typed_none_of(const ResolvedType& slot) { return storage_of(slot) + "()"; }
+
     // The conversions `emit_expr` applies around an already-computed base expression text for
     // `node` -- `std::move`, then its conversion chain in order (NullableUpcast applies only where a
     // parameter or closure result spells it, upcast_into_marked_slot). Factored out so a caller that must supply
@@ -6447,6 +6384,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     if (erased_enum_as(have, *step.to)) break;
                     [[fallthrough]];
                 case ConversionKind::ExactCast:
+                    if (is_none(have)) {
+                        text = after_running(text, typed_none_of(*step.to));
+                        break;
+                    }
                     // A bare `self` is the raw `this`; a cast to a handle needs one.
                     if (text == "this") text = "NatPy::rt::natpy_self_ref(this)";
                     text = "static_cast<" + cpp_storage_type(*step.to, own_.dotted_name, &ctx_) + ">(" + text + ")";
@@ -6465,8 +6406,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     text = wrap_none_result(*value, text);
                     break;
                 case ConversionKind::NoneToSlot:
-                    // It runs, then is the slot's None.
-                    text = "((void)(" + text + "), NatPy::rt::natpy_none)";
+                    text = after_running(text, none_of(*step.to));
                     break;
             }
             place = false;
@@ -7414,13 +7354,18 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return in_nullable_slot(text, param.nullable);
     }
 
+    bool names_foreign_param(const TypeId& id) const {
+        return (id.is_type_param && ctx_.active_type_params.count(id.name) == 0) ||
+               std::any_of(id.args.begin(), id.args.end(), [this](const TypeId& a) { return names_foreign_param(a); });
+    }
+
     // `text`, a `-> None` callable, adapted to return the value `node`'s slot expects after running (checker.cpp's
-    // adapt_none_callable): `_NoneType()` or a nullable result's None.
+    // adapt_none_callable): `_NoneType()` or a nullable result's None. A callee's own type parameter has no name here,
+    // and `natpy_none_t` converts to what it is there.
     std::string wrap_none_result(const TypedNode& node, const std::string& text) {
         const ResolvedType& result = *node.annotations.conversions.target(ConversionKind::NoneResult);
         return "NatPy::rt::natpy_returning<" +
-               (result.is_none_marker ? std::string("NatPy::rt::natpy_none_t")
-                                      : cpp_storage_type(result, own_.dotted_name, &ctx_)) +
+               (names_foreign_param(result.id) ? std::string("NatPy::rt::natpy_none_t") : storage_of(result)) +
                ">(" + text + ")";
     }
 
@@ -8354,13 +8299,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return std::nullopt;
     }
 
-    // `text`, the operand `n` that a class's own operator takes: no parameter is deduced from a `nullptr`, and what a
-    // `-> None` call returns is an `object | None` in C++.
-    static std::string none_operand(const TypedNode& n, const std::string& text) {
-        if (is_none_literal(*n.ast)) return "NatPy::rt::natpy_none";
-        return is_none(n.type) ? "((void)(" + text + "), NatPy::rt::natpy_none)" : text;
-    }
-
     // `lhs op rhs` through the dunder a class declares for it.
     std::string user_binop(const TypedNode& node, const TypedNode& lhs_node, const TypedNode& rhs_node, std::string lhs,
                            std::string rhs) {
@@ -8372,10 +8310,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // A None is written as the parameter of the dunder, and that dunder is called by name: an operator could not choose
         // among overloads, and one shadowed by its forward form does not exist.
         const bool none = is_none(argument.type) && argument.annotations.slot.has_value();
-        if (none) {
-            const std::string value = storage_of(argument.annotations.slot) + "()";
-            other = is_none_literal(*argument.ast) ? value : "((void)(" + other + "), " + value + ")";
-        }
         other = copy_unstable_dunder_arg(other, argument, node, (reflected ? rhs_node : lhs_node).type, dunder, 0);
         // C++ has no operator of Python's meaning for these, and an operator takes no template arguments.
         static const std::set<std::string> kNamedOnly = {"Div", "FloorDiv", "Mod", "Pow", "MatMult"};
@@ -8587,11 +8521,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // `local`, a bound and tested operand of an `and`/`or`, as the chain's own type (its TypedAnnotations::join).
     std::string boolop_coerce_operand(const std::string& local, const TypedNode& operand,
                                        const ResolvedType& result_type) {
-        // A `None` operand is the result storage's own empty value (std::optional has no constructor from nullptr).
-        if (is_none(operand.type)) {
-            const std::string none = cpp_storage_type(result_type, own_.dotted_name, &ctx_) + "()";
-            return after_running(local, none);
-        }
+        if (is_none(operand.type)) return after_running(local, typed_none_of(result_type));
         return joined(operand, local);
     }
 
@@ -9036,7 +8966,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // helpers above, `__contains__` is a real method whose declared parameter is a
             // `Ref<...>` with no implicit conversion from a bare pointer, so this needs
             // `lhs_ref` rather than `lhs`.
-            if (is_none_literal(*lhs_node.ast)) lhs_ref = "NatPy::rt::natpy_none";
             std::string needle = copy_unstable_dunder_arg(lhs_ref, lhs_node, node, container_t, "__contains__", 0);
             const std::string self = reaches_member_by_shape(rhs_node.type) ? "NatPy::rt::natpy_member_access(" + rhs + ")->"
                                      : rhs + (is_value(container_t) ? "." : "->");
@@ -9234,7 +9163,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                    cpp_method_name(d.dunder, self_is_value) + "(NatPy::rt::natpy_none); }()";
         }
         auto call = [&](const std::string& self_text, std::string other_text) {
-            other_text = none_operand(other_node, other_text);
             std::string arg = copy_unstable_aggregate_arg(other_text, other_node, site, d.param_type, d.param_passing);
             return member_of(self_text, self_node.type) + cpp_method_name(d.dunder, self_is_value) + "(" + arg + ")";
         };
@@ -9436,7 +9364,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const std::string tuple_type = has_callable || at_slot ? storage_of(type) : "std::tuple";
         auto element = [&](const TypedNode& elt) -> std::string {
             const std::optional<ResolvedType>& slot = elt.annotations.slot;
-            if (is_none_literal(*elt.ast) && is_nullable(slot)) return none_literal_for(*slot);
             std::string text = emit_stored_value_expr(elt);
             if (is_generator(elt.type)) return generator_into_slot(text, elt, at_slot ? slot : std::nullopt);
             if (at_slot && elt.type.has_value() && !elt.annotations.conversions.boxes()) {
@@ -9500,7 +9427,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // The key of `x[key]`: a bare `self` is the raw `this` pointer, and a None literal has no type to convert from.
     std::string emit_dict_key(const TypedNode& key) {
         if (is_bare_self_or_cls_name(key)) return render_raw_arg(key);
-        if (is_none_literal(*key.ast)) return "NatPy::rt::natpy_none";
         return emit_expr(key);
     }
 
@@ -10041,7 +9967,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (is_bare_self_or_cls_name(*n)) {
                 return item.nullable ? elem_type + "(" + render_raw_arg(*n) + ")" : render_raw_arg(*n);
             }
-            if (is_none_literal(*n->ast)) return elem_type + "{}";
             return upcast_into_marked_slot(stored_in(*n, emit_expr(*n), item, elem_type, /*braced=*/true), *n);
         };
         // A plain element's value is known at this call site, but a spread's
@@ -10108,9 +10033,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const TypedNode& value = typed_argument(by_ast, a);
             elems.push_back(
                 "{" + render_str_literal(kw_name) + ", " +
-                (is_none_literal(*value.ast)          ? val_type + "{}"
-                 : is_bare_self_or_cls_name(value) ? val_type + "(" + render_raw_arg(value) + ")"
-                                                   : upcast_into_marked_slot(emit_expr(value), value)) +
+                (is_bare_self_or_cls_name(value) ? val_type + "(" + render_raw_arg(value) + ")"
+                                                  : upcast_into_marked_slot(emit_expr(value), value)) +
                 "}");
         }
         std::string collected = "NatPy::rt::natpy_display<" + inner + ">({" + comma_list(elems) + "})";
@@ -10705,27 +10629,12 @@ private:
                 args += omitted_argument(node, *param, dataclass_default_qualifier);
                 continue;
             }
-            // An explicit `None` argument takes the spelling the parameter's
-            // own storage wants (`none_literal_for`): a type parameter -- bare
-            // (`list[int | None].append(None)`) or nullable (`T | None`) --
-            // takes `natpy_none`, which converts to whichever nullable storage
-            // `T` substitutes to; an `OptionalValue` parameter takes
-            // `std::nullopt`. Without this the literal would fall through to
-            // the generic argument path below, which renders the *argument's*
-            // own (nonsensical, `None`-typed) `cpp_storage_type`.
-            if (param != nullptr && is_none_literal(*a) &&
-                (param->passing == ParamPassing::OptionalValue || param->type.is_type_param ||
-                 (is_optional_storage(param->type) && param->type.id.name != "_NoneType"))) {
-                // The slot is the parameter as this call instantiates it, where that is known.
-                const auto given = by_ast.find(a);
-                const std::optional<ResolvedType> slot =
-                    given == by_ast.end() ? std::nullopt : given->second->annotations.slot;
-                const bool known = slot.has_value() && !slot->is_type_param && is_optional_storage(*slot) &&
-                                   slot->id.name != "_NoneType";
-                args += none_literal_for(known ? *slot : param->type);
+            const TypedNode& arg_node = typed_argument(by_ast, a);
+            // Its slot is the parameter as this call instantiates it. A borrowed parameter takes a pointer.
+            if (param != nullptr && is_none_literal(*a) && param->ownership != natpy::sema::ParamOwnership::Borrowed) {
+                args += arg_node.annotations.conversions.empty() ? none_of(param->type) : emit_expr(arg_node);
                 continue;
             }
-            const TypedNode& arg_node = typed_argument(by_ast, a);
             // Passing bare `self`/`cls` into a NatPy::rt::Ref<T>/NatPy::rt::NullableRef<T>-typed
             // parameter (functions-and-calls.md's argument-passing rules,
             // value-vs-reference.md §4's ParamPassing table) needs the same
@@ -10765,11 +10674,8 @@ private:
                     arg_text = "(" + emit_expr(arg_node) + ").get()";
                 } else if (is_bare_self_or_cls_name(arg_node)) {
                     arg_text = self_pointer(arg_node);
-                } else if (is_none_literal(*arg_node.ast)) {
-                    arg_text = "nullptr";
-                } else if (arg_node.annotations.conversions.has(ConversionKind::NoneToSlot)) {
-                    arg_text = with_prelude(
-                        arg_node, [&] { return "((void)(" + emit_expr_inner(arg_node) + "), nullptr)"; });
+                } else if (is_none(arg_node.type)) {
+                    arg_text = with_prelude(arg_node, [&] { return after_running(emit_expr_inner(arg_node), "nullptr"); });
                 } else if (const Operand::Temporary held = temporary_of(arg_node); held != Operand::Temporary::None) {
                     arg_text = with_prelude(arg_node, [&] { return emit_expr_inner(arg_node); }) +
                                (held == Operand::Temporary::Borrowed ? "" : ".get()");
@@ -11524,8 +11430,7 @@ private:
             std::vector<std::string> override_texts;
             for (size_t i = 0; i < names.size(); ++i) {
                 const TypedNode& value = node.children[i + 1];
-                // `nullptr` would be no value of an `int | None` field.
-                std::string text = is_none_literal(*value.ast) ? "NatPy::rt::natpy_none" : emit_expr(value);
+                std::string text = emit_expr(value);
                 // A subclass into a `Base | None` field: C++ won't chain the two conversions.
                 for (const ResolvedField& f : fields) {
                     if (f.name != names[i] || !f.type.nullable) continue;
@@ -11706,11 +11611,8 @@ private:
                     return "NatPy::rt::natpy_next<" + item + ", " + qualified_generic_class_name("StopIteration", ctx_) + ">(" +
                            source + ")";
                 }
-                const bool none = is_none(node.children[1].type);
                 return "NatPy::rt::natpy_next_or<" + item + ">(" + source + ", " +
-                       (none ? none_literal_for(item_type)
-                             : upcast_into_marked_slot(emit_stored_value_expr(node.children[1]), node.children[1])) +
-                       ")";
+                       upcast_into_marked_slot(emit_stored_value_expr(node.children[1]), node.children[1]) + ")";
             }
 
             // The builtin-name lowerings below apply only when the name still denotes the builtin (checker.cpp
@@ -12969,11 +12871,8 @@ private:
     }
 
     std::string render_raw_arg(const TypedNode& arg_node) {
-        // Converts to either nullable storage, where `nullptr` is no std::optional.
-        if (is_none_literal(*arg_node.ast)) {
-            const std::optional<ResolvedType>& slot = arg_node.annotations.slot;
-            return slot.has_value() && is_core_type(slot->id, "object") ? void_result_value("0") : "NatPy::rt::natpy_none";
-        }
+        // One that no slot types converts to either nullable storage, where `nullptr` is no std::optional.
+        if (is_none_literal(*arg_node.ast) && arg_node.annotations.conversions.empty()) return "NatPy::rt::natpy_none";
         const bool self = is_bare_self_or_cls_name(arg_node);
         return upcast_into_marked_slot(self ? emit_stored_value_expr(arg_node) : emit_expr(arg_node), arg_node);
     }
@@ -13030,12 +12929,10 @@ private:
         // Defaults are evaluated where the `def` runs, once, into the holders the enclosing body declared
         // (emit_nested_default_holders); every bound call passes them on.
         for (size_t i = 0; i < node.annotations.nested_def_defaults.size(); ++i) {
-            // A `None` default spells natpy_none, which converts to either nullable storage the holder holds.
             const TypedNode& value = node.children[i + 1];
-            bool none = is_none(value.type);
             out << ind(indent) << nested_def_default_name(node.annotations.nested_def_id.value_or(0),
                                                           node.annotations.nested_def_defaults[i])
-                << ".emplace(" << (none ? std::string("NatPy::rt::natpy_none") : emit_stored_value_expr(value))
+                << ".emplace(" << emit_stored_value_expr(value)
                 << ");\n";
         }
 
@@ -13130,16 +13027,6 @@ private:
     // are the checker's (settle_conversions.h).
     std::string emit_literal_element(const TypedNode& child, const std::string& slot_cpp_type) {
         bool slot_is_object = slot_cpp_type == kObjectRefCppType || slot_cpp_type == kNullableObjectRefCppType;
-        // A `None` element is never boxed -- routing it through
-        // `wrap_box`/`natpy_to_object` would wrongly match `natpy_to_object`'s generic
-        // value-boxing overload and produce a real, non-null boxed object, so
-        // `x is None` on it would read `false`. It is spelled `natpy_none`
-        // rather than emit_constant's context-blind `nullptr`, unless the slot
-        // is known to be a `std::optional`: one of a tuple with a single
-        // nullable item is built from `natpy_none` in two ways.
-        if (is_none_literal(*child.ast)) {
-            return slot_cpp_type.starts_with("std::optional<") ? "std::nullopt" : "NatPy::rt::natpy_none";
-        }
         if (!slot_is_object) {
             std::string text = emit_stored_value_expr(child);
             return upcast_ref_into_nullable(generator_into_slot(text, child, child.annotations.slot),
@@ -13870,7 +13757,7 @@ private:
         std::string otherwise;
         if (has_default) {
             const TypedNode& given = node.children[1];
-            otherwise = is_none(given.type) ? none_literal_for(*node.type) : take_given(given);
+            otherwise = take_given(given);
         }
         const std::string found = fresh_temp_name("__next");
         const std::string found_t = "std::optional<" + (is_none(elt.type) ? item : storage_of(elt.type)) + ">";
@@ -13878,7 +13765,7 @@ private:
             size_t child_idx = 0;
             emit_comprehension_loops(out, comp, comp.ast->list("generators"), 0, child_idx, indent, [&](std::ostream& o, int at) {
                 const std::string value = is_none(elt.type) && is_nullable(node.type)
-                                              ? none_literal_for(*node.type)
+                                              ? none_of(*node.type)
                                               : lead(o, at, elt, Lifetime::Block, [&] { return emit_stored_value_expr(elt); });
                 o << ind(at) << found << ".emplace(" << value << ");\n" << ind(at) << leave << "\n";
             });
@@ -14269,9 +14156,7 @@ private:
             if (result.nullable) {
                 // A None arm that is not the literal is an expression with effects, evaluated before its empty value.
                 auto arm = [&](const TypedNode& child, const std::string& text) -> std::string {
-                    if (!child.type.has_value() || !child.type->is_none_marker) return cpp_type + "(" + text + ")";
-                    if (text == "nullptr") return cpp_type + "()";
-                    return "((void)(" + text + "), " + cpp_type + "())";
+                    return is_none(child.type) ? after_running(text, cpp_type + "()") : cpp_type + "(" + text + ")";
                 };
                 return "(" + test + " ? " + arm(node.children[1], true_expr) + " : " + arm(node.children[2], false_expr) +
                        ")";
@@ -14284,18 +14169,16 @@ private:
             if (arm->annotations.narrowed_from.has_value()) continue;  // already a handle (emit_expr_inner)
             if (is_borrowed_name(*arm) && !is_borrowed_name(*other)) *text = "NatPy::rt::natpy_borrow_to_owned(" + *text + ")";
         }
-        if (true_expr != "nullptr") true_expr = joined(node.children[1], std::move(true_expr));
-        if (false_expr != "nullptr") false_expr = joined(node.children[2], std::move(false_expr));
-        if (is_nullable(node.type)) {
+        const bool nullable = is_nullable(node.type);
+        for (auto [arm, text] : {std::pair{&node.children[1], &true_expr}, std::pair{&node.children[2], &false_expr}}) {
+            if (!nullable || !is_none(arm->type)) *text = joined(*arm, std::move(*text));
+        }
+        if (nullable) {
             // Both branches are built as the nullable storage: `?:` finds no common type for a `Ref<T>` and a
-            // `nullptr`, nor for a value and `std::nullopt`. A `None` branch is the storage's own empty value.
-            const std::string cpp_type = cpp_storage_type(*node.type, own_.dotted_name, &ctx_);
-            const std::string none = is_optional_storage(*node.type) ? "std::nullopt" : cpp_type + "()";
+            // `nullptr`, nor for a value and `std::nullopt`.
             for (auto [arm, text] : {std::pair{&node.children[1], &true_expr}, std::pair{&node.children[2], &false_expr}}) {
-                const bool runs = *text != "nullptr" && is_none(arm->type);
-                *text = *text == "nullptr" ? none
-                        : runs             ? after_running(*text, cpp_type + "()")
-                                           : cpp_type + "(" + *text + ")";
+                *text = is_none(arm->type) ? after_running(*text, typed_none_of(*node.type))
+                                           : storage_of(node.type) + "(" + *text + ")";
             }
         }
         return "(" + test + " ? " + true_expr + " : " + false_expr + ")";

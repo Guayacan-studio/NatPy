@@ -574,6 +574,16 @@ std::string cpp_storage_type(const ResolvedType& type, const std::string& curren
     return type.nullable ? "NatPy::rt::NullableRef<" + inner + ">" : "NatPy::rt::Ref<" + inner + ">";
 }
 
+std::string none_in_slot(const ResolvedType& slot, const std::string& current_module, const AnnotationContext* ctx) {
+    if (slot.is_type_param) {
+        // A receiver's bare parameter does not say its storage.
+        return slot.nullable ? cpp_storage_type(slot, current_module, ctx) + "{}" : "NatPy::rt::natpy_none";
+    }
+    // `builtins._NoneType`, a value type, takes the `nullptr` itself.
+    return slot.nullable && cpp_storage_type(slot, current_module, ctx).starts_with("std::optional<") ? "std::nullopt"
+                                                                                                        : "nullptr";
+}
+
 std::string bare_reference_inner_type(const ResolvedType& type, const std::string& current_module,
                                       const AnnotationContext* ctx) {
     return bare_inner_from_type_id(type.id, type.category, current_module, ctx);

@@ -813,13 +813,18 @@ private:
         if (nullable_lambda_params_.count(param) == 0) return type;
         known = wide;
         if (none) {
-            arg.annotations.slot = known;
+            pass_none_as(arg, known);
         } else if (!type->nullable) {
             maybe_mark_box(arg, known);
             retarget_value_to_target(arg, known);
             mark_upcast_into_nullable(arg, known);
         }
         return known;
+    }
+    // An untyped lambda's parameter is `auto`: its argument is of exactly the type the body reads it at.
+    static void pass_none_as(TypedNode& arg, const ResolvedType& type) {
+        arg.annotations.slot = type;
+        arg.annotations.conversions.set(ConversionKind::ExactCast, type);
     }
     // The types a call of an untyped lambda gives its parameters: those of the arguments, which nothing else says more of.
     std::vector<std::optional<ResolvedType>> lambda_argument_types(std::vector<TypedNode>& args) {
@@ -836,7 +841,7 @@ private:
                 types.push_back(iterator);
                 continue;
             }
-            if (a.type.has_value() && a.type->is_none_marker) a.annotations.slot = object_or_none();
+            if (a.type.has_value() && a.type->is_none_marker) pass_none_as(a, object_or_none());
             types.push_back(a.type.has_value() && a.type->is_none_marker ? object_or_none() : a.type);
         }
         return types;
@@ -5626,10 +5631,7 @@ private:
             returns_none = fn->returns_none;
         }
         if (!returns_none) return false;
-        // A nullable result is filled by `natpy_none`, which converts to whatever nullable storage the slot's result
-        // turns out to be -- so a result still naming a type parameter needs no substitution here.
-        value_node.annotations.conversions.set(ConversionKind::NoneResult,
-                                               to_none_value ? type_from_id(result) : make_none_marker());
+        value_node.annotations.conversions.set(ConversionKind::NoneResult, type_from_id(result));
         if (value_node.type.has_value()) value_node.type->id.args.back() = result;
         return true;
     }
@@ -5728,7 +5730,11 @@ private:
     bool place_none_values(TypedNode& value_node, const ResolvedType& target) {
         if (target.is_type_param) return false;
         if (value_node.kind == TypedNodeKind::IfExp && value_node.children.size() >= 3) {
-            for (size_t i = 1; i < value_node.children.size(); ++i) place_none_values(value_node.children[i], target);
+            for (size_t i = 1; i < value_node.children.size(); ++i) {
+                TypedNode& branch = value_node.children[i];
+                // A branch goes into the type of the whole (TypedAnnotations::join), and only that into the slot.
+                if (place_none_values(branch, target)) branch.annotations.slot.reset();
+            }
             return false;
         }
         if (!value_node.type.has_value() || !value_node.type->is_none_marker) return false;
@@ -5736,7 +5742,7 @@ private:
         // A None-typed slot (a `-> None` function's return, a local bound only to None) keeps the value as it is.
         if (target.is_none_marker) return true;
         if (target.nullable) {
-            value_node.annotations.conversions.set(ConversionKind::NoneToSlot);
+            value_node.annotations.slot = target;
             return true;
         }
         if (target.id == none_value_type_id()) return false;
@@ -7380,7 +7386,9 @@ private:
                 // also refuses None markers; the AST-level is_none_literal
                 // check here covers the plain `return None` spelling before
                 // any of that.
-                if (return_type_stack_.back().has_value() && !value_is_none_literal) {
+                if (return_type_stack_.back().has_value() && value_is_none_literal) {
+                    value_node.annotations.slot = *return_type_stack_.back();
+                } else if (return_type_stack_.back().has_value()) {
                     maybe_mark_box(value_node, *return_type_stack_.back());
                     // `return list()` / `return [list() for _ in range(n)]`
                     // against a `-> list[list[T]]`-shaped declared return
@@ -11141,6 +11149,7 @@ private:
         if (slot->is_none_marker && target_node.kind == TypedNodeKind::Name && awaits_first_value(get_id(*target_node.ast))) return;
         if (elem_type->is_none_marker) {
             target_node.annotations.unpacked_from = elem_type;
+            target_node.annotations.conversions = conversion_steps(*elem_type, *slot);
             return;
         }
         TypedNode element;
@@ -13756,8 +13765,8 @@ private:
             // A display is built with the parameter's element types (`floats + [3]`).
             if (builds_container(argument)) retarget_value_to_target(argument, *plan.argument.slot);
             argument.annotations.slot = plan.argument.slot;
-            if (argument.type.has_value() && argument.type->is_none_marker) return;  // the slot's own None, whatever computed it
             argument.annotations.conversions = plan.argument.conversions;
+            if (argument.type.has_value() && argument.type->is_none_marker) return;  // the slot's own None, whatever computed it
             // An operand is only read, so members of an enum do for the ints or strs they are.
             const TypeId& slot = plan.argument.slot->id;
             const std::optional<TypeId> erased =
@@ -14479,6 +14488,7 @@ private:
         natpy::ir::Flow flow;
         flow.conversions = std::exchange(operand.annotations.conversions, std::move(own));
         flow.slot = std::exchange(operand.annotations.slot, std::move(own_slot));
+        if (natpy::analysis::is_none(operand.type)) flow.conversions = conversion_steps(*operand.type, target);
         return flow;
     }
 
@@ -14927,6 +14937,7 @@ private:
                                   rt->id.name == "tuple" || rt->id.name == "_OrderedDict" ||
                                   rt->id.name == "_BaseSet");
         if (builtin_fast_path) {
+            if (natpy::analysis::is_none(lhs_node.type)) return {};  // the lookup is a template that takes any None
             // Elements/keys held as `object` are boxed, so the probed value is boxed alike.
             if (!rt->id.args.empty()) {
                 ResolvedType elem = type_from_id(rt->id.args[0]);
@@ -15085,6 +15096,9 @@ private:
             pair.reflected = reflected;
             pair.param_type = substitute_via_declaring_class(m->params[0].type, *ci, self.type->id, dunder);
             pair.param_passing = m->params[0].passing;
+            natpy::ir::Flow& none = reflected ? pair.left : pair.right;
+            none.slot = pair.param_type;
+            none.conversions = conversion_steps(make_none_marker(), pair.param_type);
             return;
         }
     }
@@ -16548,9 +16562,7 @@ private:
             // own `T`, the literal's error for one nothing makes nullable (place_none_values).
             if (target.is_type_param && arg_node.type.has_value() && arg_node.type->is_none_marker &&
                 !is_none_literal(*arg)) {
-                if (param_is_receiver_substituted_type_param) {
-                    arg_node.annotations.conversions.set(ConversionKind::NoneToSlot);
-                } else {
+                if (!param_is_receiver_substituted_type_param) {
                     check_assignment_compatibility(fn.params[i].type, true, arg->span());
                 }
             }
@@ -17061,8 +17073,7 @@ private:
             if (a == nullptr) continue;
             for (TypedNode& child : node.children) {
                 if (child.ast != a || child.annotations.conversions.has(ConversionKind::Box) ||
-                    child.annotations.conversions.has(ConversionKind::Variance) ||
-                    child.annotations.conversions.has(ConversionKind::NoneToSlot)) {
+                    child.annotations.conversions.has(ConversionKind::Variance)) {
                     continue;
                 }
                 child.annotations.conversions.erase(ConversionKind::ExactCast);
@@ -19271,6 +19282,8 @@ private:
                         maybe_mark_box(default_node, *result);
                         retarget_value_to_target(default_node, *result);
                         mark_upcast_into_nullable(default_node, *result);
+                    } else if (result.has_value()) {
+                        default_node.annotations.slot = *result;
                     }
                     if (!is_callable_type(elem)) reject_untyped_function(default_node);
                     node.children.push_back(std::move(default_node));
@@ -21636,6 +21649,8 @@ private:
                                                       "incompatible type: a possibly-None key for a '" +
                                                           type_identity_display(*base_type) + "'",
                                                       key.span);
+                        } else if (key.type->is_none_marker) {
+                            key.annotations.slot = key_type;
                         }
                     } else if (std::optional<std::string> why = assignability_mismatch(*key.type, key_type)) {
                         diagnostics_.emplace_back(Severity::Error, Stage::Check, "incompatible key type: " + *why,
@@ -22350,9 +22365,7 @@ private:
                         typed.ast = &a;
                         typed.type = slot;
                         typed.annotations.selected_overload_value = *none_pick;
-                        typed.annotations.conversions.set(ConversionKind::NoneResult,
-                                                          slot_result == none_value_type_id() ? type_from_id(slot_result)
-                                                                                              : make_none_marker());
+                        typed.annotations.conversions.set(ConversionKind::NoneResult, type_from_id(slot_result));
                         return typed;
                     }
                 }

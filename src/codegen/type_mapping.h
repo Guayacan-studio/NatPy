@@ -136,6 +136,12 @@ std::string qualified_generic_class_name(const std::string& name, const Annotati
 std::string cpp_storage_type(const natpy::sema::ResolvedType& type, const std::string& current_module,
                              const AnnotationContext* ctx);
 
+// The None of a slot of type `slot` (conversion-ir.md §2, NoneToSlot): the one place that spells it. Where a type
+// parameter decides the storage it is that storage's own empty value, since `natpy_none` converts to a `std::optional`
+// of a tuple with one nullable item in two ways: the tuple is built from a None too.
+std::string none_in_slot(const natpy::sema::ResolvedType& slot, const std::string& current_module,
+                         const AnnotationContext* ctx = nullptr);
+
 // Renders `<Arg0Cpp, Arg1Cpp, ...>` for a generic TypeId's concrete args,
 // each spelled via cpp_storage_type (e.g. `Box<int>`'s id.args `[int]` ->
 // `<int64_t>`); empty string when `id.args` is empty. Used to instantiate a

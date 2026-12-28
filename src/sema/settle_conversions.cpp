@@ -60,6 +60,33 @@ void settle_element(TypedNode& element, const TypeId& slot, const TypeOf& type_o
     }
 }
 
+// None into `slot`: the one decision every None takes, the literal's and any other None-typed value's. A slot that is None
+// itself keeps the value, and `_NoneType` takes it by a C++ conversion. A receiver's bare `T` was judged at its call.
+bool takes_none(const ResolvedType& have, const ResolvedType& slot) {
+    return have.is_none_marker && !slot.is_none_marker && (slot.nullable || slot.is_type_param);
+}
+void settle_none(TypedNode& n) {
+    ConversionChain& chain = n.annotations.conversions;
+    if (n.annotations.join.has_value() || !n.type.has_value() || !n.annotations.slot.has_value()) return;
+    // An overload's argument is written at the type of its parameter already.
+    if (takes_none(*n.type, *n.annotations.slot) && !chain.has(ConversionKind::ExactCast)) {
+        chain.set(ConversionKind::NoneToSlot, *n.annotations.slot);
+    }
+}
+
+// A None assigned to one target takes that target's type, and to several (`a = b = None`) each one's.
+void settle_assigned_none(TypedNode& assign) {
+    TypedNode& value = assign.children.back();
+    if (!value.type.has_value() || !value.type->is_none_marker) return;
+    const size_t targets = assign.children.size() - 1;
+    for (size_t i = 0; i < targets; ++i) {
+        TypedNode& target = assign.children[i];
+        if (!target.type.has_value() || !takes_none(*value.type, *target.type)) continue;
+        if (targets > 1) target.annotations.chained.set(ConversionKind::NoneToSlot, *target.type);
+        else value.annotations.slot = target.type;
+    }
+}
+
 // The way of a branch to `whole`, the type of the conditional it belongs to.
 void settle_branch(TypedNode& branch, const ResolvedType& whole, const ClassLookup& lookup) {
     if (!branch.type.has_value()) return;
@@ -77,6 +104,7 @@ bool is_store_target(const TypedNode& node) {
 
 void settle(TypedNode& node, const TypeOf& type_of, const ClassLookup& lookup) {
     for (TypedNode& c : node.children) settle(c, type_of, lookup);
+    if (node.kind == TypedNodeKind::Assign) settle_assigned_none(node);
     if (!node.type.has_value()) return;
     const std::vector<TypeId>& args = node.type->id.args;
     if (node.kind == TypedNodeKind::DictExpr && args.size() == 2) {  // a display nothing gave types has none
@@ -88,7 +116,14 @@ void settle(TypedNode& node, const TypeOf& type_of, const ClassLookup& lookup) {
         // An element is converted where the display is placed (Checker::place_tuple_display); a display with a `None`
         // element names its slots there only.
         const std::optional<ResolvedType>& placed = node.annotations.tuple_display_target;
-        const std::vector<TypeId>& slots = placed.has_value() ? placed->id.args : args;
+        const TypeId& built = placed.has_value() ? placed->id : node.type->id;
+        const std::vector<TypeId>& slots = built.args;
+        if (built.name == "_VarTuple" && slots.size() == 1) {  // `(None, *xs)`
+            for (TypedNode& c : node.children) {
+                if (c.type.has_value() && c.type->is_none_marker) c.annotations.slot = type_of(slots[0]);
+            }
+            return;
+        }
         if (slots.size() != node.children.size()) return;
         for (size_t i = 0; i < slots.size(); ++i) {
             // An element assigned to a target of its own (`a, b = x, y`) has that target as its slot.
@@ -96,17 +131,28 @@ void settle(TypedNode& node, const TypeOf& type_of, const ClassLookup& lookup) {
             if (!slot.has_value()) slot = type_of(slots[i]);
         }
     } else if (node.kind == TypedNodeKind::IfExp && node.children.size() == 3) {
-        if (is_bare(node.type->id, "Callable")) return;  // each branch builds the whole's function type
-        for (size_t i = 1; i < 3; ++i) settle_branch(node.children[i], *node.type, lookup);
+        for (size_t i = 1; i < 3; ++i) {
+            TypedNode& branch = node.children[i];
+            // Any branch but a None builds the whole's function type.
+            const bool none = branch.type.has_value() && branch.type->is_none_marker;
+            if (none || !is_bare(node.type->id, "Callable")) settle_branch(branch, *node.type, lookup);
+        }
     } else if (node.kind == TypedNodeKind::BoolOp && !(is_bare(node.type->id, "bool") && !node.type->nullable)) {
         for (TypedNode& c : node.children) settle_branch(c, *node.type, lookup);
     }
+}
+
+// Once every slot is known, the parents' and the branches' included.
+void settle_nones(TypedNode& node) {
+    settle_none(node);
+    for (TypedNode& c : node.children) settle_nones(c);
 }
 
 }  // namespace
 
 ConversionChain conversion_steps(const ResolvedType& from, const ResolvedType& to, const ClassLookup& lookup) {
     ConversionChain chain;
+    if (takes_none(from, to)) chain.set(ConversionKind::NoneToSlot, to);
     if (from.is_none_marker || to.is_none_marker) return chain;
     if (from.is_generator && to.is_generator) return chain;  // one raw handle or the other
     ResolvedType have = from;
@@ -195,9 +241,6 @@ ResolvedType type_after(const ConversionChain& chain, ResolvedType have) {
             have = ResolvedType{};
             have.id = TypeId{"", "object", {}};
             have.set_nullable(nullable);
-        } else if (step.kind == ConversionKind::NoneToSlot) {
-            have = ResolvedType{};
-            have.is_none_marker = true;
         } else if (step.kind != ConversionKind::NoneResult && step.to.has_value()) {
             have = *step.to;
         }
@@ -206,9 +249,13 @@ ResolvedType type_after(const ConversionChain& chain, ResolvedType have) {
 }
 
 void settle_conversions(natpy::ir::TypedModule& module, const TypeOf& type_of, const ClassLookup& lookup) {
-    settle(module.top_level, type_of, lookup);
-    for (auto& [name, fn] : module.functions) settle(fn.body, type_of, lookup);
-    for (auto& [name, def] : module.default_values) settle(def.value, type_of, lookup);
+    auto whole = [&](TypedNode& root) {
+        settle(root, type_of, lookup);
+        settle_nones(root);
+    };
+    whole(module.top_level);
+    for (auto& [name, fn] : module.functions) whole(fn.body);
+    for (auto& [name, def] : module.default_values) whole(def.value);
 }
 
 }  // namespace natpy::sema

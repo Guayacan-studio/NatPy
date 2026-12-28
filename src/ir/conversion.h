@@ -45,10 +45,11 @@ enum class ConversionKind : uint8_t {
     // An argument to exactly the selected overload's parameter type, so that C++ picks that overload as well
     // (functions-and-calls.md §11).
     ExactCast,
-    // A `-> None` callable to one that returns a value: `to` is the value's type, a None marker for a nullable
-    // result (generics.md §7a).
+    // A `-> None` callable to one that returns a value of type `to`: `_NoneType` or a nullable one
+    // (generics.md §7a).
     NoneResult,
-    // A None-typed value that is not the literal to the None of a nullable slot (nullability.md §1).
+    // None, the literal or what any other None-typed value is once it ran, to the None of the slot `to`
+    // (nullability.md §1).
     NoneToSlot,
 };
 
@@ -56,7 +57,7 @@ const char* conversion_name(ConversionKind kind);
 
 struct Conversion {
     ConversionKind kind;
-    // The type the step yields. Unset for the steps whose kind says it all: Unbox, Box and NoneToSlot.
+    // The type the step yields. Unset for the steps whose kind says it all: Unbox and Box.
     std::optional<natpy::sema::ResolvedType> to;
     // Variance only.
     std::optional<natpy::sema::ResolvedType> from;

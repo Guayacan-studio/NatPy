@@ -69,8 +69,8 @@ A chain holds at most one step of each kind, always in this order:
 | `Upcast` | a `Sub` → `Base`, where C++ needs both sides at one type: a branch | [classes-inheritance.md](../01-type-system/classes-inheritance.md) |
 | `NullableUpcast` | a non-null `Sub` → `Base \| None`, two C++ conversions that do not chain implicitly | [nullability.md](../01-type-system/nullability.md) |
 | `ExactCast` | an argument → exactly the selected overload's parameter type | [functions-and-calls.md §11](../03-semantics/functions-and-calls.md) |
-| `NoneResult` | a `-> None` callable → one whose result is a value | [generics.md §7a](../01-type-system/generics.md) |
-| `NoneToSlot` | a None-typed value that is not the literal → the None of a nullable slot | [nullability.md §1](../01-type-system/nullability.md) |
+| `NoneResult` | a `-> None` callable → one whose result is `_NoneType` or a nullable type | [generics.md §7a](../01-type-system/generics.md) |
+| `NoneToSlot` | a None, the literal or any other None-typed value once it ran → the None of a nullable slot | [nullability.md §1](../01-type-system/nullability.md) |
 
 ## 3. Who decides
 
@@ -96,6 +96,13 @@ takes. A lambda inside either takes its parameters' types from the slot it ends 
 steps for those flows, and codegen uses it for the slots of a tuple it takes
 apart.
 
+**None** is decided in one place too. The checker gives a None-typed value its slot like any other value, and the end of
+S5 (`settle_nones`) sets `NoneToSlot` on each one whose slot is nullable, wherever it stands: an assignment, one target
+of several, a branch, an unpacking's target, a comparison's operand. C++ has no one spelling of it: `natpy_none`
+converts to a `std::optional` of a tuple with one nullable item in two ways, since the tuple can be built from a None
+as well. So the step names the slot's type and `none_in_slot` (`src/codegen/type_mapping.cpp`), the one function that
+writes a None into a slot, a default argument's too, spells it from that type's storage.
+
 The operand of a binary dunder (`a + b`, `a += b`, `divmod(a, b)`) is the
 argument of a call whose overload is already chosen: `dunder_argument_flow`
 gives it the parameter as its slot, and a display is built with that slot's
@@ -118,6 +125,8 @@ A branch is judged against the type of the whole, and an operand of a comparison
 against the slot of its pair. A narrowed read and an unpacking's target are
 judged against their own type. A branch's `Unwrap` is accepted only on an `or`'s operand
 before the last.
+
+A None that reaches a nullable slot without a step fails the check, a type parameter's slot included.
 
 A builtin container whose type leaves out its type arguments fails the check wherever it stands, but in the body of a
 lambda with no type of its own, which each call completes.

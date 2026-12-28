@@ -887,15 +887,7 @@ std::string render_default_value_expr(const ResolvedParam& p, const std::string&
     // call relies on it.
     if (d == nullptr) return cpp_param_type(p.type, current_module, ctx) + "{}";
     const bool handle = p.passing == ParamPassing::Ref || p.passing == ParamPassing::NullableRef;
-    if (is_none_literal(*d)) {
-        // The storage is spelled where `T` decides it: `natpy_none` converts to a `std::optional` of a tuple with one
-        // nullable item in two ways, as the tuple is built from a None too.
-        if (p.type.is_type_param) return cpp_storage_type(p.type, current_module, ctx) + "{}";
-        // The storage and not the passing decides: a type argument may have made a value of a `T | None`.
-        const bool optional = p.passing == ParamPassing::OptionalValue ||
-                              cpp_storage_type(p.type, current_module, ctx).starts_with("std::optional<");
-        return optional ? "std::nullopt" : "nullptr";
-    }
+    if (is_none_literal(*d)) return none_in_slot(p.type, current_module, ctx);
     // Every default that is not a bare literal is emitted from the typed IR the checker built for it against the
     // parameter's own type (checker.cpp's check_default_value), so its nested literals, ternaries and constructor
     // calls retarget exactly as at any other use site.
