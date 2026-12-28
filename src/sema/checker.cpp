@@ -3535,9 +3535,7 @@ private:
                 continue;
             }
             retarget_container_literal(display, want);
-            if (display.type->id.name == want.id.name) {
-                node.type = display.type;
-            }
+            node.type->id = display.type->id;  // also where `want` is an interface, which says the items only
         }
     }
 

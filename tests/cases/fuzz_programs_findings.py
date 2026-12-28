@@ -2,11 +2,12 @@
 # summary: what random programs (tests/fuzz/fuzz_programs.py) found wrong: a literal 0 given to an `int | str | None`
 #   parameter, None in the slot of a tuple with one nullable item, isinstance(v, bool) of an `object` already known to
 #   be an int, a keyword-only aggregate parameter that is rebound, a lambda next to an argument that holds another
-#   generic call with a lambda, a closure made in the `else` of a loop
+#   generic call with a lambda, a closure made in the `else` of a loop,
+#   a repeated display given to an interface
 # exercises: 01-type-system/unions.md, 01-type-system/nullability.md, 03-semantics/functions-and-calls.md
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 
 from test_registry import ITestRegistry
 
@@ -143,6 +144,25 @@ def test_closure_in_the_else_of_a_loop() -> None:
         print(g())
 
 
+def _size(xs: Iterable[object | None]) -> int:
+    n = 0
+    for _ in xs:
+        n += 1
+    return n
+
+
+def _shown(xs: Sequence[float | None]) -> str:
+    return str([x for x in xs])
+
+
+def test_repeated_display_for_an_interface() -> None:
+    x: float | None = 1.5
+    print(_size([1.0] * 2), _size(3 * [x, None]), _size([[1]] * 2), _size([] * 2), _shown([2.0] * 2), _shown(2 * [x, 3.0]))
+    y: list[int | None] = [0] * 3
+    y[1] = None
+    print(y)
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_literal_zero_is_no_none, test_literal_zero_is_no_none.__name__)
     registry.add_test_method(test_none_next_to_a_tuple_of_one_nullable, test_none_next_to_a_tuple_of_one_nullable.__name__)
@@ -150,3 +170,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_rebound_keyword_only_aggregate, test_rebound_keyword_only_aggregate.__name__)
     registry.add_test_method(test_lambda_next_to_a_nested_generic_call, test_lambda_next_to_a_nested_generic_call.__name__)
     registry.add_test_method(test_closure_in_the_else_of_a_loop, test_closure_in_the_else_of_a_loop.__name__)
+    registry.add_test_method(test_repeated_display_for_an_interface, test_repeated_display_for_an_interface.__name__)

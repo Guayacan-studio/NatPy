@@ -93,10 +93,22 @@ class Cls:
 
 PRELUDE = '''from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
+from enum import Enum, IntEnum
 
 from natpy import value_type
+
+
+class Color(Enum):
+    RED = 1
+    BLUE = 2
+
+
+class Level(IntEnum):
+    LOW = 1
+    HIGH = 5
 
 
 class Oops(Exception):
@@ -198,6 +210,100 @@ def kind(v: int | str | None) -> str:
     return "i" + str(v)
 
 
+class Shape(ABC):
+    @abstractmethod
+    def area(self) -> float: ...
+
+    def label(self, n: int = 1) -> str:
+        return "shape " + str(self.area() * n)
+
+
+class Square(Shape):
+    side: float
+
+    def __init__(self, side: float) -> None:
+        self.side = side
+
+    def area(self) -> float:
+        return self.side * self.side
+
+
+class Named(Square):
+    name: str
+
+    def __init__(self, side: float, name: str) -> None:
+        super().__init__(side)
+        self.name = name
+
+    def label(self, n: int = 1) -> str:
+        return self.name + " " + super().label(n)
+
+    @staticmethod
+    def unit(name: str) -> Named:
+        return Named(1.0, name)
+
+
+class Counted[T](Box[T]):
+    n: int
+
+    def __init__(self, v: T, n: int = 0) -> None:
+        super().__init__(v)
+        self.n = n
+
+    def get(self) -> T:
+        self.n += 1
+        return super().get()
+
+
+def total(shapes: Sequence[Shape]) -> float:
+    t = 0.0
+    for s in shapes:
+        t += s.area()
+    return t
+
+
+def size(xs: Iterable[object | None]) -> int:
+    n = 0
+    for _ in xs:
+        n += 1
+    return n
+
+
+def lookup[V](m: Mapping[str, V], k: str) -> V | None:
+    return m.get(k)
+
+
+def largest[T: (int, float, str)](xs: Sequence[T], d: T) -> T:
+    best = d
+    for x in xs:
+        if x > best:
+            best = x
+    return best
+
+
+def joined(sep: str, *parts: str) -> str:
+    return sep.join(parts)
+
+
+def leaving(k: int) -> str:
+    for i in range(3):
+        try:
+            if i == k:
+                return "return " + str(i)
+            if i + 3 == k:
+                break
+            if i + 6 == k:
+                raise Worse(i)
+        except Oops as e:
+            print("caught", e)
+            continue
+        finally:
+            print("finally", i)
+    else:
+        return "else"
+    return "end"
+
+
 def run(k: int, f: Callable[[], None]) -> None:
     print("case", k)
     try:
@@ -213,6 +319,7 @@ class Generator:
         self.n = 0
         self.classes: list[Cls] = []
         self.functions: list[tuple[str, list[tuple[str, Type, bool, bool]], Type]] = []
+        self.producers: list[tuple[str, list[tuple[str, Type, bool, bool]], Type]] = []  # generators, by item type
         self.cases = cases
         self.traces = 0
         self.enclosed = 0  # > 0 inside a lambda or a comprehension, where a walrus would bind elsewhere
@@ -447,8 +554,21 @@ class Generator:
             args[at:] = tail
         return f"{name}({', '.join(args)})"
 
+    def shape(self, env: Env, d: int) -> str:
+        side = self.expr(FLOAT, env, d)
+        return self.r.choice((f"Square({side})", f"Named({side}, {self.expr(STR, env, d)})",
+                              f"Named.unit({self.expr(STR, env, d)})", f"Square(_F({self.expr(INT, env, d)}))"))
+
     def e_int(self, t: Type, env: Env, d: int) -> str:
         e = lambda u: self.expr(u, env, d)  # noqa: E731
+        if self.chance(0.12):
+            u = self.type(1)
+            return self.r.choice((
+                f"size({e(lst(u if u[0] != 'fn' else INT))})", f"size({e(STR)})", f"largest({e(lst(INT))}, {e(INT)})",
+                f"Level({self.r.choice((1, 5, 7))}).value", f"({self.r.choice(('Level.LOW', 'Level.HIGH'))} + {e(INT)})",
+                f"Color.{self.r.choice(('RED', 'BLUE'))}.value", f"round({e(FLOAT)})", f"ord({e(STR)}[{e(INT)}])",
+                f"divmod({e(INT)}, {e(INT)})[{self.r.randint(0, 1)}]", f"Counted[int]({e(INT)}, {e(INT)}).get()",
+                f"hash({e(INT)} == {e(INT)})", f"({e(INT)} ** {self.r.randint(0, 3)})"))
         r = self.r.randrange(17)
         if r < 5:
             return f"({e(INT)} {self.r.choice(('+', '-', '*', '+', '-', '//', '%', '&', '|', '^'))} {e(INT)})"
@@ -478,6 +598,11 @@ class Generator:
 
     def e_float(self, t: Type, env: Env, d: int) -> str:
         e = lambda u: self.expr(u, env, d)  # noqa: E731
+        if self.chance(0.12):
+            return self.r.choice((
+                f"{self.shape(env, d)}.area()", f"total([{self.shape(env, d)}, {self.shape(env, d)}])",
+                f"largest({e(lst(FLOAT))}, {e(FLOAT)})", f"round({e(FLOAT)}, {self.r.randint(0, 3)})",
+                f"min({e(lst(FLOAT))}, default={e(FLOAT)})"))
         r = self.r.randrange(10)
         if r < 3:
             return f"({e(FLOAT)} {self.r.choice(('+', '-', '*', '/', '//', '%'))} {e(FLOAT)})"
@@ -504,6 +629,15 @@ class Generator:
 
     def e_bool(self, t: Type, env: Env, d: int) -> str:
         e = lambda u: self.expr(u, env, d)  # noqa: E731
+        if self.chance(0.12):
+            a, b = self.r.choice(("RED", "BLUE")), self.r.choice(("RED", "BLUE"))
+            return self.r.choice((
+                f"(Color.{a} is Color.{b})", f"(Color.{a} == Color({self.r.randint(1, 2)}))",
+                f"({e(INT)} >= Level.HIGH)", f"isinstance({self.shape(env, d)}, Named)",
+                f"{e(STR)}.{self.r.choice(('startswith', 'endswith'))}({e(STR)})",
+                f"{e(STR)}.{self.r.choice(('isdigit', 'isalpha', 'isupper', 'isspace'))}()",
+                f"(type({self.shape(env, d)}) is Square)", f"({e(('set', INT))} <= {e(('set', INT))})",
+                f"({e(('dict', STR, INT))} == {e(('dict', STR, INT))})"))
         r = self.r.randrange(15)
         if r < 3:
             u = self.r.choice((INT, INT, FLOAT, STR, ("tuple", INT, STR), lst(INT)))
@@ -561,6 +695,17 @@ class Generator:
 
     def e_str(self, t: Type, env: Env, d: int) -> str:
         e = lambda u: self.expr(u, env, d)  # noqa: E731
+        if self.chance(0.15):
+            return self.r.choice((
+                f"{self.shape(env, d)}.label({self.r.choice(('', '3', 'n=0'))})", f"leaving({self.r.randint(0, 9)})",
+                f"joined({e(STR)}, {e(STR)}, *{e(lst(STR))})", f"joined({e(STR)}, *{e(lst(STR))}, {e(STR)})",
+                f"joined({e(STR)})", f"str(Color.{self.r.choice(('RED', 'BLUE'))})",
+                f"Color.{self.r.choice(('RED', 'BLUE'))}.name", f"repr(Level.{self.r.choice(('LOW', 'HIGH'))})",
+                f"str(Level({e(INT)}))", f"{e(STR)}.partition({e(STR)})[{self.r.randint(0, 2)}]",
+                f"{e(STR)}.zfill({self.r.randint(0, 6)})", f"{e(STR)}.center({self.r.randint(0, 7)}, '*')",
+                f"'{{}}-{{:>4}}'.format({e(INT)}, {e(STR)})", f"('%d|%s|%.2f' % ({e(INT)}, {e(STR)}, {e(FLOAT)}))",
+                f"largest({e(lst(STR))}, {e(STR)})", f"chr({self.r.randint(32, 126)})", f"hex({e(INT)})",
+                f"(lookup({e(('dict', STR, STR))}, {e(STR)}) or {e(STR)})"))
         r = self.r.randrange(15)
         if r < 2:
             return f"({e(STR)} + {e(STR)})"
@@ -615,6 +760,8 @@ class Generator:
 
     def e_opt(self, t: Type, env: Env, d: int) -> str:
         e, u = (lambda x: self.expr(x, env, d)), t[1]
+        if self.chance(0.1) and u[0] != "opt":
+            return f"lookup({self.expr(('dict', STR, u), env, d)}, {e(STR)})"
         r = self.r.randrange(8)
         if r < 2:
             return f"({e(u)} if {self.cond(env, d)} else None)"
@@ -633,6 +780,9 @@ class Generator:
 
     def e_list(self, t: Type, env: Env, d: int) -> str:
         e, u = (lambda x: self.expr(x, env, d)), t[1]
+        found = [f for f in self.producers if f[2] == u]
+        if found and self.chance(0.3):
+            return f"list({self.call(self.r.choice(found), env, d)})"
         r = self.r.randrange(12)
         if r < 3:
             return "[" + ", ".join(self.expr(u, env, d) for _ in range(self.r.randint(1, 3))) + "]"
@@ -709,6 +859,9 @@ class Generator:
         """The statement that prints `v` of type `t` without showing a hash order."""
         if self.printable(t):
             return f"print({v})"
+        if not v.isidentifier():  # what follows reads it more than once
+            name = self.fresh("o")
+            return f"{name} = {v}; {self.printed(t, name)}"
         if t[0] == "set":
             return f"print(sorted({v}))"
         if t[0] == "dict" and self.printable(t[2]):
@@ -718,6 +871,8 @@ class Generator:
         return "pass"
 
     def stmt(self, env: Env, d: int) -> list[str]:
+        if self.chance(0.12) and env.vars:
+            return self.rare(env, d)
         r = self.r.randrange(24)
         if r < 6 or not env.vars:
             return self.declare(env)
@@ -753,6 +908,63 @@ class Generator:
         return [f"if {self.cond(env, 2)}:",
                 "    raise " + self.r.choice((f"Oops({self.expr(STR, env, 1)})", f"Worse({self.expr(INT, env, 1)})",
                                              f"ValueError({self.expr(STR, env, 1)})"))]
+
+    def rare(self, env: Env, d: int) -> list[str]:
+        """The statements a program has few of."""
+        r = self.r.randrange(8)
+        if r == 0:  # both sides are read before either is stored
+            swapped = [v for v in env.vars if v.cur == v.decl and not v.const and v.level >= 0 and v.decl in SCALARS]
+            pairs = [(a, b) for a in swapped for b in swapped if a is not b and a.cur == b.cur]
+            if pairs:
+                a, b = self.r.choice(pairs)
+                return [f"{a.name}, {b.name} = {b.name}, {self.expr(a.cur, env, 1)}", f"print({a.name}, {b.name})"]
+        if r == 1:
+            t = self.type(1)
+            first, rest = self.fresh("u"), self.fresh("u")
+            head = f"{first}, *{rest} = {self.expr(lst(t), env, 2)}"
+            env.add(first, t, True)
+            env.add(rest, lst(t), True)
+            return [head, self.printed(lst(t), rest)]
+        if r == 2:
+            return [f"assert {self.cond(env, 1)}"]
+        if r == 3:  # a nested function, called after what it captures is settled
+            name, inner = self.fresh("k"), env.closure()
+            params = [(self.fresh("p"), self.type(1)) for _ in range(self.r.randint(0, 2))]
+            for p, t in params:
+                inner.add(p, t)
+            res = self.type(1)
+            self.enclosed += 1
+            body = self.block(inner, 0, 2) + [f"return {self.s(res, inner, 2)}"]
+            self.enclosed -= 1
+            use = self.fresh("v")
+            args = ", ".join(self.s(t, env, 1) for _, t in params)
+            env.add(use, res, True)
+            return [f"def {name}({', '.join(f'{p}: {spell(t)}' for p, t in params)}) -> {spell(res)}:",
+                    *self.indent(body), f"{use} = {name}({args})", self.printed(res, use)]
+        if r == 4 and self.producers:
+            f = self.r.choice(self.producers)
+            v, inner = self.fresh("i"), None
+            head = f"for {v} in {self.call(f, env, 1)}:"
+            self.widen(env)
+            inner = env.inner(True)
+            inner.add(v, f[2], True)
+            return [head, *self.indent([self.printed(f[2], v), *self.block(inner, 0, 1)])]
+        if r == 5:
+            data = [v for v in env.vars if v.cur[0] == "cls" and self.klass(v.cur).kind != "plain"]
+            if data:
+                v = self.r.choice(data)
+                f, t = self.r.choice(self.klass(v.cur).fields)
+                return [f"print(replace({v.name}, {f}={self.s(t, env, 1)}), {v.name})"]
+        if r == 6:
+            dicts = [v for v in env.vars if v.cur[0] == "dict"]
+            if dicts:
+                v = self.r.choice(dicts)
+                return [f"if {self.expr(v.cur[1], env, 0)} in {v.name}:", f"    del {v.name}[{self.leaf(v.cur[1], env)}]",
+                        self.printed(v.cur, v.name)]
+        v = self.fresh("v")
+        shape = self.shape(env, 1)
+        return [f"{v}: Shape = {shape}", f"print({v}.label(), {v}.area())", f"if isinstance({v}, Named):",
+                f"    print({v}.name)"]
 
     def declare(self, env: Env) -> list[str]:
         t = self.type()
@@ -986,6 +1198,10 @@ class Generator:
             out += self.members(c, env, me)
         return [*out, "", ""]
 
+    @staticmethod
+    def has_name(env: Env, t: Type) -> bool:
+        return any(v.cur == t for v in env.vars)
+
     def members(self, c: Cls, env: Env, me: Type) -> list[str]:
         r, out = self.r, []
 
@@ -1001,11 +1217,16 @@ class Generator:
             out.append(f"    def {name}(self{sig}) -> {spell(res)}:")
             if body is None:
                 body = [f"print({c.name + '.' + name!r})"] if self.chance(0.6) else []
-                body += [f"return {self.s(res, inner, 2)}"]
+                again = c.base is None and base is not None and name in dict(base.all("methods")) and self.chance(0.4)
+                result = f"super().{name}({', '.join(p for p, _ in params)})" if again else self.s(res, inner, 2)
+                if again and not self.has_name(inner, res):
+                    body += [f"r: {spell(res)} = {result}"]
+                    result = "r"
+                body += [f"return {result}"]
             out.extend("        " + b for b in body)
 
         # Calls go only from a class to what is declared before it: nothing recurses.
-        hidden, self.functions = self.functions, []
+        hidden, self.functions, base = self.functions, [], c.base
         inherited = c.base.all("methods") if c.base else []
         saved, plan = dict(c.methods), []
         for m, sig in inherited:
@@ -1013,7 +1234,7 @@ class Generator:
                 plan.append((m, sig))
         if not inherited or self.chance(0.4):
             plan.append((self.fresh("m"), ([self.type(1) for _ in range(r.randint(0, 2))], self.type(1))))
-        base, c.base = c.base, None  # a body must not reach a method that an override may call back
+        c.base = None  # a body must not reach a method that an override may call back
         fields = c.fields
         c.fields = [*fields, *(base.all("fields") if base else [])]
         for m, (params, res) in plan:
@@ -1084,12 +1305,36 @@ class Generator:
         self.functions.append((name, params, res))
         return out
 
+    def make_producer(self) -> list[str]:
+        """A generator function."""
+        name, env, params = self.fresh("y"), Env([]), []
+        for _ in range(self.r.randint(0, 2)):
+            params.append((self.fresh("p"), self.type(1), False, False))
+            env.add(params[-1][0], params[-1][1])
+        t = self.type(1)
+        body = [f"print({name!r})", *self.block(env, 1, 1), f"yield {self.s(t, env, 2)}"]
+        v, inner = self.fresh("i"), env.inner(True)
+        self.widen(env)
+        inner.add(v, INT, True)
+        body += [f"for {v} in range({self.r.randint(0, 3)}):",
+                 *self.indent([*self.block(inner, 0, 1), f"yield {self.s(t, inner, 2)}"])]
+        if self.chance(0.3):
+            body += ["try:", f"    yield {self.s(t, env, 1)}", "finally:", f"    print({name!r}, 'done')"]
+        found = [f for f in self.producers if f[2] == t]
+        if found:
+            body += [f"yield from {self.call(self.r.choice(found), env, 1)}"]
+        sig = ", ".join(f"{p}: {spell(u)}" for p, u, _, _ in params)
+        self.producers.append((name, params, t))
+        return [f"def {name}({sig}) -> Iterator[{spell(t)}]:", *self.indent(body), "", ""]
+
     def module(self) -> str:
         out = [PRELUDE, ""]
         for i in range(self.r.randint(2, 5)):
             out += self.make_class(i)
         for _ in range(self.r.randint(2, 5)):
             out += self.make_function()
+            if self.chance(0.5):
+                out += self.make_producer()
         for i in range(self.cases):
             env = Env([])
             out += [f"def case_{i}() -> None:", *self.indent(self.block(env, 2, self.r.randint(3, 7))), "", ""]
