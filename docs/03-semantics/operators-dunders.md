@@ -741,6 +741,10 @@ one is not an instance of. An answer of `False` is final. None is asked of a cla
 may find an element that says it equals None. So `3 == e` through two `object`s runs `E.__eq__`. Two lists held as `object`, or as sequences of different
 items, are equal when their items are, whatever their element types.
 
+**One object against itself.** Where the static class declares no `__eq__`, and in a container, `==` and `!=` answer from
+identity first and run no code: `o == o` with `o: object` is `True` without a call, where CPython asks the object's own
+`__eq__`. Only an `__eq__` that prints, or that says an object differs from itself (a `nan` held as `object`), can show it.
+
 **A comparison dunder that returns no `bool`** (`def __lt__(self, v: object) -> Expr`, the shape of a query builder)
 gives the comparison its declared type, `==` and `!=` included: `(col >= 18) & (col < 65)` is an `Expr`. It is called by
 name (`ComparePair::result`), the right operand's first when its class derives from the left one's, as in CPython. As a

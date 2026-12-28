@@ -3,11 +3,11 @@
 #   parameter, None in the slot of a tuple with one nullable item, isinstance(v, bool) of an `object` already known to
 #   be an int, a keyword-only aggregate parameter that is rebound, a lambda next to an argument that holds another
 #   generic call with a lambda, a closure made in the `else` of a loop,
-#   a repeated display given to an interface
+#   a repeated display given to an interface, the None default of a parameter whose type is a type parameter
 # exercises: 01-type-system/unions.md, 01-type-system/nullability.md, 03-semantics/functions-and-calls.md
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from test_registry import ITestRegistry
 
@@ -163,6 +163,29 @@ def test_repeated_display_for_an_interface() -> None:
     print(y)
 
 
+def _get[T](found: T, take: bool, default: T | None = None) -> T | None:
+    return found if take else default
+
+
+class _Defaults[T]:
+    v: T | None
+
+    def __init__(self, v: T | None = None) -> None:
+        self.v = v
+
+    def pick(self, take: bool, *, other: T | None = None) -> T | None:
+        return self.v if take else other
+
+
+def test_none_default_of_a_type_parameter() -> None:
+    m: Mapping[str, tuple[float | None]] = {"a": (None,)}
+    print(m.get("a"), m.get("b"), m.get("b", (2.5,)))
+    given: tuple[int | None] = (None,)
+    print(_get(given, True), _get(given, False), _get("a", False), _get(3, False), _get([1], False))
+    print(_Defaults[tuple[int | None]]().v, _Defaults[tuple[int | None]](given).pick(True), _Defaults[int](4).pick(False))
+    print(_Defaults[str]("s").pick(False), _Defaults[object | None](1).pick(False))
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_literal_zero_is_no_none, test_literal_zero_is_no_none.__name__)
     registry.add_test_method(test_none_next_to_a_tuple_of_one_nullable, test_none_next_to_a_tuple_of_one_nullable.__name__)
@@ -171,3 +194,4 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_lambda_next_to_a_nested_generic_call, test_lambda_next_to_a_nested_generic_call.__name__)
     registry.add_test_method(test_closure_in_the_else_of_a_loop, test_closure_in_the_else_of_a_loop.__name__)
     registry.add_test_method(test_repeated_display_for_an_interface, test_repeated_display_for_an_interface.__name__)
+    registry.add_test_method(test_none_default_of_a_type_parameter, test_none_default_of_a_type_parameter.__name__)

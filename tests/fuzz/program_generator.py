@@ -1264,7 +1264,9 @@ class Generator:
             env2 = env.inner()
             env2.add("other", me, True)
             define("__eq__", [("other", opt(OBJ))], BOOL,  # taking `object` would leave None out (operators-dunders.md §8)
-                   [f"print('{c.name}.eq')", f"return isinstance(other, {c.name}) and self.{f} == other.{f}"])
+                   ["if other is self:",  # `o == o` through a base or an `object` does not ask (operators-dunders.md §8)
+                    "    return True", f"print('{c.name}.eq')",
+                    f"return isinstance(other, {c.name}) and self.{f} == other.{f}"])
             define("__hash__", [], INT, ["return 1"])
         if self.chance(0.25):
             # Without a trace: `a and b or c` may test `a` twice where CPython's compiler merges the two tests.
