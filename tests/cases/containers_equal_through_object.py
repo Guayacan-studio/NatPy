@@ -154,6 +154,10 @@ def test_views() -> None:
     assert not ks < {"q", "r", "s"} and not ks > {"q"} and not ks <= {"q", "r"} and not ks >= {"q", "r"}
     lists = {"a": [1]}
     assert lists.items() == {"a": [1]}.items() and lists.items() != {"a": [2]}.items()
+    # `Evens` declares no ordering here, so the view on the right answers.
+    evens = {0: "", 2: "", 4: ""}.keys()
+    assert Evens(4) <= evens and not Evens(8) <= evens and Evens(4) < evens and not Evens(6) < evens
+    assert Evens(8) >= evens and not Evens(4) >= evens and Evens(8) > evens and not Evens(6) > evens
     check_views(d)
     check_views(Table(d))
     o = OrderedDict([("a", 1), ("b", 2)])
