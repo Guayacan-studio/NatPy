@@ -33,8 +33,8 @@ path object (``__truediv__``, ``.parent``, ``.parents``, ``.with_name``,
 concrete subclass ``self`` actually is", so ``PurePosixPath``/
 ``PureWindowsPath`` deliberately keep the older, narrower scope (an opaque
 string-backed identifier: build it, compare it, ``str()`` it) while
-``Path`` gets the full CPython-realistic surface -- the only class real
-callers (``a real game``) actually need this from.
+``Path`` gets the full CPython-realistic surface -- the only class callers
+usually need it from.
 
 Deliberate deviations from CPython, all forced by what ``os``/``os.path``
 themselves can and can't do (see their own module docstrings):

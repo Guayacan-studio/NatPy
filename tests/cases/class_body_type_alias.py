@@ -10,10 +10,9 @@
 # real CPython (confirmed against a real interpreter), since TypeAliasType
 # has no `row` attribute. NatPy's erasure model (types are erased, not
 # represented at runtime) makes `C.AP` and `SomeEnum` fully interchangeable
-# at both module AND class scope, by design -- this is what a real game's
-# GridBase needs (`cls.AP.row` inside a @classmethod, `GridBase.AP.column`
-# externally). No oracle comparison is possible for this exact shape, so
-# this fixture is self-checked (assert/exit code) like every other
+# at both module AND class scope, by design (`cls.AP.row` inside a
+# @classmethod, `GridBase.AP.column` externally). No oracle comparison is
+# possible for this exact shape, so this fixture is self-checked (assert/exit code) like every other
 # native-only divergence (see dunder_native_only_divergences.py).
 from __future__ import annotations
 from enum import auto
@@ -29,7 +28,7 @@ class _tbody_alias__AP(StrEnum):
     column_span = auto()
 
 
-# The motivating real-world shape (a real game's GridBase): a class exposes an
+# The motivating shape: a class exposes an
 # enum of its own attachment-point names through a class-body type alias
 # rather than a bare module-level constant, so both `cls.AP` (inside its own
 # classmethods) and `ClassName.AP` (from any caller) name the same enum.
@@ -71,8 +70,7 @@ def test_class_body_type_alias_member_identity_across_receivers() -> None:
     assert tbody_alias__GridBase.row_key() == tbody_alias__GridBase.AP.row
 
 
-# Regression coverage for the exact real-game shape that first found this bug:
-# a class-body type alias to an enum with a member literally named `default`
+# A class-body type alias to an enum with a member literally named `default`
 # (a C++ keyword). `default` needs its own escaped spelling everywhere emitted
 # -- the alias target's `enum class Value { default_npy7, ... }` enumerator,
 # the nested `type` singleton's `const _kw_alias__AP default_npy7;` field, and

@@ -4,10 +4,9 @@
 #   IntEnum/StrEnum `| None`) -- the value-type analogue of ternary_nullable_return.py's
 #   NullableRef<T> case. Formerly a gap in emit_ifexp: a bare `None` branch always rendered as
 #   the literal `nullptr` (emit_constant's context-blind rendering), which std::optional<T> has
-#   no converting constructor from, so `?:` failed to compile with no common operand type. Found
-#   while fixing erased-IntEnum/StrEnum runtime construction (`SomeEnum(expr)`), whose real-world
-#   motivating use (a real game's game_node2d.py `override_image_blend` getter) is exactly this
-#   ternary shape.
+#   no converting constructor from, so `?:` failed to compile with no common operand type. A
+#   getter that builds an erased IntEnum/StrEnum at run time (`SomeEnum(expr)`) or returns None
+#   has exactly this ternary shape.
 from __future__ import annotations
 from test_registry import ITestRegistry
 from enum import IntEnum

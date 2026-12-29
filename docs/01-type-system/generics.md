@@ -464,7 +464,7 @@ still checked opaquely against `T` (§3) — the members do not have to share a
 base, an interface, or any category: `float` (a primitive) and `Vec2` (a
 `@value_type` struct) and a reference class can all sit in one set, since
 what has to type-check is each *instantiation's* body against that member,
-exactly as C++ evaluates the template. That is what makes a real game's
+exactly as C++ evaluates the template. That is what makes an
 `a + (b - a) * t`-shaped interpolation over `TVal` work: each member brings
 its own `+`/`-`/`*`.
 

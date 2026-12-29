@@ -66,11 +66,10 @@ fail to extend to a new call site's format string), this module leans
 into the one variadic mechanism NatPy does have: `pack(fmt, *values)`
 takes `*values: object`, and `unpack`/`unpack_from` return `tuple[object, ...]`.
 Each element is boxed/unboxed via ordinary implicit-box-on-append
-(value-vs-reference.md §6) and explicit `typing.cast` at the call site --
-exactly the pattern the game framing use case already exercises
-manually (`struct.unpack_from(">I", buf, 1)[0]` immediately narrowed to
-a concrete type by the caller). This keeps `pack`/`unpack`/`unpack_from`
-fully generic over any format string -- the actual, load-bearing
+(value-vs-reference.md §6) and explicit `typing.cast` at the call site
+(`struct.unpack_from(">I", buf, 1)[0]` immediately narrowed to a concrete
+type by the caller, as in wire framing). This keeps
+`pack`/`unpack`/`unpack_from` fully generic over any format string -- the actual, load-bearing
 requirement -- at the cost of requiring an explicit `cast(...)` on the
 caller's side to get a concretely-typed value back out, which is no
 worse than CPython's own dynamic-typing cost at this boundary (CPython

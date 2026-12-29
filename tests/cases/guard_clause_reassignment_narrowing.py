@@ -6,9 +6,8 @@
 #   narrow), which has no such member ("no member named 'unwrap'"). New interaction bug between
 #   PR #67 (guard-clause narrowing) and PR #69 (reassignment narrowing), distinct from the
 #   "redefinition of X__narrowed" duplicate-declaration bug already fixed on PR #67's branch --
-#   this one is a wrong-type codegen bug, not a duplicate C++ local. Reproduces a real game's
-#   image_brush.py::fill regression (`source: SDL3TextureWrapper | None`, guard-clause-narrowed,
-#   then `source = source.copy(alpha=...)` inside a nested `if`).
+#   this one is a wrong-type codegen bug, not a duplicate C++ local. The shape is a nullable
+#   parameter, guard-clause-narrowed, then `source = source.copy(...)` inside a nested `if`.
 # exercises: nullability.md
 from __future__ import annotations
 from test_registry import ITestRegistry
@@ -24,7 +23,7 @@ class Widget:
         return Widget(self.name + "_copy")
 
 
-# The exact image_brush.py shape: guard-clause-narrow via `if not source: return`, then a plain
+# The shape: guard-clause-narrow via `if not source: return`, then a plain
 # reassignment to another non-null value INSIDE A NESTED `if`, then a read after that `if` closes.
 def fill(source: Widget | None, flag: bool) -> str:
     if not source:

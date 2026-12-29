@@ -57,9 +57,8 @@ another build of the same checkout is running: SCons state is per checkout.
 A library is developed the same way, one link further down the chain. In the
 library's checkout build its wheels with `natpy` as for a release, without publishing
 (`natpy --variant <v> --emit wheel -o dist`, then `natpy --emit umbrella-wheel -o dist`;
-a library with a build graph of its own, like a real game's `scons engine_wheels`, has a
-target for it), then install them, **after** the compiler and stdlib wheels they were
-built with:
+a library with a build graph of its own has a target for it), then install them, **after**
+the compiler and stdlib wheels they were built with:
 
 ```sh
 python NatPy/tools/local_wheels.py install ~/repos/mygame --target macos-universal   # the compiler and stdlib
@@ -78,7 +77,7 @@ disappear until `uv sync`.
 ## 4. What to know
 
 - **`NATPY_LOCAL_WHEELS=1` is the convention** for a project whose own build graph syncs or checks the environment
-  (a real game's `engine_link`: `uv sync --locked`, `natpy --check-lock`): with it set, those steps are skipped. A
+  (`uv sync --locked`, `natpy --check-lock`): with it set, those steps are skipped. A
   project with such steps honours it; every other command is run with `uv run --no-sync`.
 
 - **Run with `--no-sync`.** `uv run` and `uv sync` make the environment match
@@ -92,9 +91,8 @@ disappear until `uv sync`.
   every compiler or stdlib change, then install again (`--reinstall` is cheap).
 - **One host.** `build` produces what this machine's toolchain can: the macOS stdlib
   payloads (and the iOS ones, with Xcode) on a Mac, the Windows ones on Windows. A target built elsewhere is
-  checked by that platform's CI leg or the machine in `troubleshoot-windows-build-errors`.
-- **A library in the chain** builds its own wheels with whatever graph it has (mygame: `scons engine_wheels
-  engine_local_release engine_targets=macos flavors=o0` writes the payloads, the umbrella and the builder wheel to
-  `dist/`) and the program installs that `dist/` with `--wheels`.
+  checked by that platform's CI leg or on a machine of that platform.
+- **A library in the chain** builds its own wheels with whatever graph it has (one command that writes the payloads
+  and the umbrella wheel to `dist/`) and the program installs that `dist/` with `--wheels`.
 - **Self-test:** `python tools/local_wheels.py --self-test`.
 - **Several projects.** Install into each one's environment; the wheels are read-only inputs, so one build serves all.

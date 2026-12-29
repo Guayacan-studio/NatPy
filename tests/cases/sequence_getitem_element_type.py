@@ -1,9 +1,8 @@
 # natpy-test: kind=case expect=run
 # summary: `Sequence[T].__getitem__` (and inherited `__getitem__`) must resolve its
 #   return type through the subscripted annotation's concrete args, not leave it as
-#   a bare, unresolved type param -- regression for a real game's animation_data.py
-#   `split()` workaround (indexing a `Sequence[int]` param used directly as a slice
-#   bound, which requires exactly `int`, not an unresolved `T`).
+#   a bare, unresolved type param -- e.g. indexing a `Sequence[int]` param used directly
+#   as a slice bound, which requires exactly `int`, not an unresolved `T`.
 # exercises: 05-stdlib/collections.md, 01-type-system/generics.md
 
 from __future__ import annotations

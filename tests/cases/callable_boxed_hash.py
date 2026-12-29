@@ -79,12 +79,12 @@ def test_bound_method_different_receiver_hash_can_differ() -> None:
 
 
 class ButtonLike:
-    """Mirrors a real game's `Button.action_callback` shape (a `Callable[[], None] | None`
-    property): NatPy's `@property` always lowers to a `_Property[I, V, S]` (builtins.py) whose
-    `__get__`/`__set__` are declared `object`-typed regardless of `V`, so a compiled class's
-    vtable instantiates `Boxed<std::optional<std::function<void()>>>` -- and therefore its
+    """A `Callable[[], None] | None` property: NatPy's `@property` always lowers to a
+    `_Property[I, V, S]` (builtins.py) whose `__get__`/`__set__` are declared `object`-typed
+    regardless of `V`, so a compiled class's vtable instantiates
+    `Boxed<std::optional<std::function<void()>>>` -- and therefore its
     `natpy_dynamic_hash` -- the moment such a property is merely DECLARED, whether or not the
-    program ever calls `hash()` on it. This is the exact shape that originally failed to compile."""
+    program ever calls `hash()` on it."""
 
     __action: Callable[[], None] | None
 

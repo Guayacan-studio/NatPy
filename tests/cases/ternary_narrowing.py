@@ -45,10 +45,8 @@ class Holder:
         self.min_width = 0
         self.min_height = 0
 
-    # Mirrors the real-game pattern (presentation_host_node.py's
-    # _apply_image, ported off an explicit `if value is not None:` workaround
-    # once this narrows): a bare truthy ternary test on a nullable receiver,
-    # both branches assigned in one statement each.
+    # A bare truthy ternary test on a nullable receiver, both branches
+    # assigned in one statement each.
     def apply(self, value: Box | None) -> None:
         self.min_width = value.get_width() if value else 0
         self.min_height = value.get_height() if value else 0

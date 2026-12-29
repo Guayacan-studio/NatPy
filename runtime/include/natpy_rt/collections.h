@@ -422,9 +422,8 @@ struct PythonEquator {
     // any instance of it is constructed at all, never mind whether the
     // program ever actually calls `==` on that instance. Without this
     // overload, merely holding a `dict[SomeRefClass, Optional[Callable]]`
-    // field anywhere -- e.g. `PresentationHostNode._callbacks` in
-    // a real game -- was a hard compile error, even though nothing ever
-    // compared it. Not `noexcept`: dispatching to Overload H below can
+    // field anywhere is a hard compile error, even though nothing ever
+    // compares it. Not `noexcept`: dispatching to Overload H below can
     // itself throw for a non-plain-function callable, and that exception
     // must propagate rather than `std::terminate` the program.
     template <typename T>

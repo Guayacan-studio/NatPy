@@ -1,9 +1,9 @@
 # natpy-test: kind=case expect=run
 # summary: a `property` object read off a class (`Cls.prop`-shaped, not an instance) and stored
 #   in a `property`-typed field, later dispatched generically via `.__get__`/`.__set__` against a
-#   base-typed (not the concrete owning class) receiver -- the shape a real game's `PropertyRef`
-#   needs (property_ref.py). Exercises the real `Property[I, V]` descriptor object reached through
-#   the abstract `property` interface, and the explicit `assert x is not None` narrow required
+#   base-typed (not the concrete owning class) receiver -- the shape of a property reference
+#   (an object plus one of its properties). Exercises the real `Property[I, V]` descriptor object
+#   reached through the abstract `property` interface, and the explicit `assert x is not None` narrow required
 #   before returning its `-> object | None` `__get__` result as a non-nullable `object`.
 # exercises: 01-type-system/classes-inheritance.md §7 (properties)
 
@@ -68,7 +68,7 @@ def test_get_and_apply_round_trip() -> None:
 
 def test_get_through_base_typed_target() -> None:
     # `target` is stored typed `Base`, not the concrete `Counter` -- the receiver is genuinely
-    # type-erased at the storage site, same as a real game's `PropertyRef.target: IGameNode`.
+    # type-erased at the storage site.
     counter = Counter(9)
     base_target: Base = counter
     ref = ValueRef(base_target, Counter.count)

@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: a keyword-only parameter's `is not None`/`is None` narrowing test, read from
 #   inside a walrus target's own construction expression, itself nested inside a
-#   super().__init__() argument -- matches a real game's button.py real shape:
+#   super().__init__() argument:
 #   `super().__init__(padding=padding, children=[outline := Panel(margin=Box(-padding.left if
 #   padding is not None else -3, ...), children=[selector_img := Image(...)])])`. Distinct
 #   from kwonly_nested_super_init_arg.py (a bare kwonly-param *read*, no narrowing test) and
@@ -54,7 +54,7 @@ class Block:
         self.selector_img = selector_img
 
 
-# Mirrors button.py: `padding` is this constructor's own keyword-only parameter, read via an
+# `padding` is this constructor's own keyword-only parameter, read via an
 # `is not None` narrowing test from inside `outline`'s own walrus'd construction expression,
 # which is itself nested inside another walrus target (`selector_img`) one level deeper.
 class Button(Block):

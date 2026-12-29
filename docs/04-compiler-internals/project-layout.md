@@ -414,8 +414,7 @@ relying on SCons's own MSVC auto-detection to find `cl.exe`/`link.exe`/
 auto-detection finds the installed toolset and the fixture harness, the C++
 unit tests and every end-to-end script pass with it; see
 `builder/BUILDER.md`'s "MSVC support" section for the
-verified configuration, and the `troubleshoot-windows-build-errors` skill
-for a host where detection fails.
+verified configuration.
 
 For the *backend* stage (S7, compiling/linking NatPy-emitted C++, as opposed
 to the compiler's own C++ sources this SCons build compiles above), pass

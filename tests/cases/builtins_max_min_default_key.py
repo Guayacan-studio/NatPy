@@ -1,10 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: max()/min()'s single-iterable form gains `key=`/`default=` keyword
-#   support (CPython's `min(iterable, *, key=None, default=None)` shape),
-#   previously entirely missing -- `max((x for x in c), default=0)` did not
-#   compile at all (a real game's grid_panel.py `_max_size` helper and
-#   quad_tree_node.py both hand-rolled a manual-loop workaround around this
-#   gap; NATPY_MIGRATION.md). Covers: `default=` on a non-empty iterable
+#   support (CPython's `min(iterable, *, key=None, default=None)` shape), as in
+#   `max((x for x in c), default=0)`. Covers: `default=` on a non-empty iterable
 #   (unused), `default=` on an empty iterable (returned), a generator
 #   expression as the iterable (not just a list/tuple), `key=` alone, and
 #   `key=` combined with `default=` on an empty iterable.

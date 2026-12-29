@@ -6,8 +6,7 @@ from __future__ import annotations
 from test_registry import ITestRegistry
 
 
-# `Base.__init__` is entirely keyword-only, mirroring
-# game/engine/controls/ui_element.py's `UIElement.__init__` shape.
+# `Base.__init__` is entirely keyword-only.
 class Base:
     visibility: int
     tab_index: int
@@ -20,11 +19,8 @@ class Base:
 
 
 # `Derived.__init__` forwards two of its own keyword-only params, by bare
-# name, to `Base`'s keyword-only params -- mirroring
-# game/engine/controls/framework_element.py's
-# `super().__init__(visibility=visibility, tab_index=tab_index, ...)` call
-# to `UIElement`. `label` is deliberately never forwarded, so `Base` must
-# fall back to its own declared default for it.
+# name, to `Base`'s keyword-only params. `label` is deliberately never
+# forwarded, so `Base` must fall back to its own declared default for it.
 class Derived(Base):
     extra: int
 

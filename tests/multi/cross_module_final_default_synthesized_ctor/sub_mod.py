@@ -7,7 +7,7 @@ from base_mod import Base
 # No own __init__: relies on the synthesized delegating constructor
 # (find_inherited_init, emit_header.cpp/emit_source.cpp) to reach Base.__init__,
 # whose max_width defaults to a Final constant declared in base_mod, a DIFFERENT
-# module than this one -- mirrors a real game's Block(FrameworkElement).
+# module than this one.
 @final
 class Sub(Base):
     pass

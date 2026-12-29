@@ -1,6 +1,6 @@
 # natpy-test: kind=case expect=run
 # summary: a super().__init__() argument walrus-reassigns a keyword-only parameter to ITSELF
-#   (`color=(color := color or Color())`, a real game's real controls/numeric_up_down.py shape),
+#   (`color=(color := color or Color())`),
 #   using a nullable `@value_type` dataclass' value-preserving `or` default. Two distinct bugs
 #   this used to trip, both in emit_source.cpp:
 #   1. `own_kwonly_arg_expr`/the "this constructor's own kwonly params" substitution block in

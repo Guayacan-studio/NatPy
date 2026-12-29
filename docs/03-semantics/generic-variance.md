@@ -322,9 +322,8 @@ value's concrete class: a `list[Cat]` value flowing into an
 `list`'s own indirect `_Sequence`/`_Reversible`/`_Collection` ancestry, and
 `list` itself stays exactly as invariant as always -- only `_Iterable`'s own
 inferred variance (looked up on `_Iterable`, never on `list`) licenses the
-coercion. This is exactly a real game's own motivating case for this feature
-(`ItemGenerator.data`, `panel.py`): a `list[TD]` value returned where
-`Iterable[object]` is declared.
+coercion. The motivating case for this feature has exactly this shape: a
+`list[TD]` value returned where `Iterable[object]` is declared.
 
 The soundness question itself -- "is `from` assignable to `to`" -- is
 answered by `src/sema/variance.h`'s `plan_conversion`, the single, shared,
@@ -820,10 +819,9 @@ hops unobservable from Python.
   type (a native scalar or a `@value_type` class) implementing `G[int]`
   (say) is assignable to a `G[object]`-declared slot for any covariant `G`,
   boxed on demand at the one point the view actually produces the value,
-  never as an eager, whole-collection copy. This closes a real game's actual
-  blocking case: `panel.py`'s `ItemGenerator[TW, TD].data` property
+  never as an eager, whole-collection copy. A generic class's property
   returning `list[TD]` (`TD` bound to a plain `int` at some call sites)
-  where `Iterable[object]` is declared no longer needs a manual per-element
+  where `Iterable[object]` is declared therefore needs no manual per-element
   copy loop.
 - **Identity-preserving pass-through for a no-op coercion.** When the
   value's own concrete instantiation already exactly matches the target's,

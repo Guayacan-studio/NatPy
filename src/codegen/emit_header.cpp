@@ -249,8 +249,8 @@ std::string render_class_template_params(const ClassInterface& ci, const Annotat
 // `ctx` must be threaded through (not nullptr) so the generic-args suffix's
 // own nested-arg rendering (type_mapping.cpp's guess_category_of) can look
 // up whether a subscripted generic argument is itself a `@value_type`
-// (`KeyFrameAnimationBase[Vector2F]`) -- without it, that argument defaults
-// to Reference and wrongly renders `Ref<Vector2F>`, instantiating a
+// (`Box[Vec2]`) -- without it, that argument defaults
+// to Reference and wrongly renders `Ref<Vec2>`, instantiating a
 // different (wrong) template specialization than the rest of the class's
 // own body, which resolves the same argument correctly via the AST-based path.
 std::string base_class_cpp_name(const ResolvedBase& b, const std::string& current_module,

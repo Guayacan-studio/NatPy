@@ -202,10 +202,10 @@ bool parse_format_template(const std::string& s, int depth, std::vector<ParsedFo
 // (`self.__cache`, `cls.foo.bar`) -- generalizes narrowed_names (previously Name-only, via
 // get_id) so `self.__attr is not None`/`assert self.__attr is not None` can narrow a SECOND,
 // structurally-identical read of `self.__attr` within the same narrowed region, not just a
-// local it was first copied into (the widely-used a real game workaround: `cache = self.__cache;
-// if cache is not None: ...`). Returns nullopt for anything else (a call, subscript, or a chain
-// not rooted in a Name) -- every caller already treats an empty/absent key as "no narrowing
-// recognized here", the same best-effort contract every other narrowing shape follows.
+// local it was first copied into (`cache = self.__cache; if cache is not None: ...`). Returns
+// nullopt for anything else (a call, subscript, or a chain not rooted in a Name) -- every caller
+// already treats an empty/absent key as "no narrowing recognized here", the same best-effort
+// contract every other narrowing shape follows.
 std::optional<std::string> narrowing_key_for_expr(const AstNode& node) {
     if (node.kind() == "Name") return get_id(node);
     if (node.kind() == "Attribute") {
@@ -2873,10 +2873,9 @@ private:
         // retarget_empty_container_literal's simpler, unconditional rule (also the only one of
         // the two that understands a two-arg `dict[K, V]` target; the non-empty per-element walk
         // below stays list/set-only, a plain-dict-literal counterpart is a separate, unaddressed
-        // gap). Fixes e.g. `GridData([])` binding a bare empty `[]` argument to a
-        // `list[list[int]]` parameter (a real game's grid_data.py `copy()`), which previously left
-        // the argument as the generic `list[object]` fallback with nothing here to retarget it,
-        // since every existing call site below only ever reaches a NON-empty literal.
+        // gap). Without it a bare empty `[]` argument bound to a `list[list[int]]` parameter
+        // (`GridData([])`) would stay the generic `list[object]` fallback, since every call site
+        // below only ever reaches a NON-empty literal.
         if (node.children.empty()) {
             retarget_empty_container_literal(node, want);
             return;
@@ -5140,9 +5139,9 @@ private:
     // virtual call (declared `-> object | None` on the abstract `property` base -- classes-
     // inheritance.md §7 -- since the wrapped getter's own value type is erased at that interface)
     // returned/assigned into a non-nullable-declared target previously passed `--check` silently and
-    // only surfaced as a cryptic C++ conversion error from `NullableRef<T>` to `Ref<T>` (confirmed via
-    // a real build against `property_ref`-shaped source: `MyClass.age`-typed `property` field's
-    // `.__get__()` returned from a `-> object`-declared method). Defaulted to nullopt so existing call
+    // only surfaced as a cryptic C++ conversion error from `NullableRef<T>` to `Ref<T>` (a
+    // `property`-typed field holding `MyClass.age`, whose
+    // `.__get__()` is returned from a `-> object`-declared method). Defaulted to nullopt so existing call
     // sites that only ever checked the None-literal case keep their exact prior behavior.
     // An erased `IntEnum`/`StrEnum` slot accepts only that exact enum
     // (value-vs-reference.md §7). The conversion is one-way: an `IntEnum`
@@ -8844,7 +8843,7 @@ private:
     // Deliberately keyed off the *target's own declared class* (`want`), not
     // the value's: the value doesn't have to be an instance of that exact
     // generic class at all, only implement it somewhere in its base chain --
-    // a real game's own motivating case (a `list[TD]` value flowing into an
+    // the motivating case (a `list[TD]` value flowing into an
     // `Iterable[object]`-declared return type) reaches `_Iterable[TD]` only
     // through `list`'s indirect `_Sequence`/`_Reversible`/`_Collection`
     // ancestry, and `list` itself stays exactly as invariant as it always
@@ -8961,8 +8960,8 @@ private:
         // unrelated class (generics.md §6's "opaque parameter" case) -- but plan_conversion's own
         // bare-`object` case already licenses the one sound shape (erasing that open parameter
         // all the way to `object`, sound for *every* concrete substitution it could ever take,
-        // a real game's own motivating `ItemGenerator[TW, TD].data` shape), so there is no need for
-        // a separate free-type-param special case here the way there used to be: find_base_
+        // e.g. a generic class's property returning its `list[TD]`), so there is no need for
+        // a separate free-type-param special case here: find_base_
         // instantiation below still finds `have`'s own (possibly type-param-carrying) base
         // instantiation of `want`'s class just fine, since `have`'s own top-level class name is
         // always concrete even when one of its arguments isn't.
@@ -12303,17 +12302,13 @@ private:
             node.type = builtin_slice_type();
         } else if (k == "ListComp" || k == "SetComp" || k == "GeneratorExp") {
             // A generator expression has no lazy-iterator codegen in this
-            // compiler (control-flow.md's `yield`/generator scope note) --
-            // same "build an eager list instead" rule NATPY_MIGRATION.md
-            // (a real game) already documents for a bare `yield` generator
-            // function. Reusing ListComp's own typing/codegen unmodified
-            // (same AST shape: `generators` + `elt`) makes a genexpr behave
-            // exactly like `[elt for ...]` -- eager, but correct -- instead
-            // of silently falling through to TypedNodeKind::Other/`0`
-            // (previously a genuine silent miscompile: no diagnostic, no
-            // codegen, `all(x == y for x, y in zip(a, b))` emitted a bare
-            // `all(0)`). Whichever *caller* consumes the resulting `list[T]`
-            // (e.g. `all(...)`/`any(...)`, which both accept `_Iterable[T]`)
+            // compiler (control-flow.md's `yield`/generator scope note): it
+            // builds an eager list instead. Reusing ListComp's own
+            // typing/codegen unmodified (same AST shape: `generators` +
+            // `elt`) makes a genexpr behave exactly like `[elt for ...]` --
+            // eager, but correct -- instead of silently falling through to
+            // TypedNodeKind::Other/`0`. Whichever *caller* consumes the
+            // resulting `list[T]` (e.g. `all(...)`/`any(...)`, which both accept `_Iterable[T]`)
             // decides whether the eagerness is observable; nothing about a
             // genexpr's own typing requires true laziness to be correct here.
             node.kind = (k == "SetComp") ? TypedNodeKind::SetComp : TypedNodeKind::ListComp;
@@ -16204,9 +16199,9 @@ private:
     // `LiteralString`-typed parameter's call-binding site (type_and_bind_args below).
     // Deliberately NOT a dataflow-wide analysis: it inspects only the argument
     // expression's own AST shape, never a referenced local's last-assigned value --
-    // a real game's real usage (the motivating caller) never needs a `LiteralString`-typed
-    // local carried across reassignment/control flow, only a literal expression at the
-    // call site itself, so that scope cut is deliberate (see literal-string.md).
+    // the motivating usage never needs a `LiteralString`-typed local carried across
+    // reassignment/control flow, only a literal expression at the call site itself, so
+    // that scope cut is deliberate (see literal-string.md).
     bool is_literal_string_expr(const AstNode& expr) {
         const std::string& k = expr.kind();
         if (k == "Constant") {
@@ -19236,7 +19231,7 @@ private:
                         is_callable_type(elem) ? type_callable_slot_arg(*pos_ast[1], *elem) : type_expr(*pos_ast[1]);
                     // Same None-widening rule as a ternary's own branch merge
                     // (merge_ifexp_branch_types) -- `next(it, None)` is by far the most common
-                    // shape (a real game's grid_panel.py), and reusing it also means a non-None
+                    // shape, and reusing it also means a non-None
                     // default whose type doesn't match the element type is diagnosed the same
                     // "no common-ancestor unification" way max/min's multi-arg form is, rather
                     // than silently picking one side.

@@ -232,8 +232,7 @@ def test_enum_class_iteration() -> None:
     doubled = [item.value * 2 for item in enum_class_iteration__Key]
     assert doubled == [2, 4, 6, 8]
 
-    # Dict comprehension over the class -- a real game's real motivating shape
-    # (presentation_host_node.py's `_ALL_KEYS = {item.value: item for item in Key}`).
+    # Dict comprehension over the class: a value-to-member table.
     by_value: dict[int, enum_class_iteration__Key] = {item.value: item for item in enum_class_iteration__Key}
     assert len(by_value) == 4
     assert by_value[1] == enum_class_iteration__Key.UP

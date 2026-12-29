@@ -35,20 +35,12 @@ class Base:
 # two calls deep inside the super().__init__() argument tree
 # (`children=[Wrapper(Leaf(tag))]`), not as that argument's own top-level
 # value the way `own_kwonly_arg_expr`'s bare-Name special case alone would
-# cover -- mirrors game/engine/controls/panels/button.py's real
-# `children=[..., Panel(..., children=[Image(cursor, ...)])]` shape, where
-# `cursor` sits inside a nested Panel's own nested Image call. Before this
-# fix this compiled to a bare, undeclared `tag` identifier at member-
-# initializer-list time (no shadow local exists there yet -- that only
-# happens once the constructor body's own unpack prologue runs). Some
-# toolchains silently let a single occurrence of this slide (matching
-# Clang's own behavior of only reporting a repeated identical undeclared
-# identifier once), which is exactly what let button.py's own broken
-# shape ship unnoticed until a *second*, textually-separate use of the same
-# rendered argument text (its `Button::__vbase_arg_children` deep-virtual-
-# base-forwarding helper, a real, reproducible "use of undeclared identifier
-# 'cursor'" there) exposed it as a genuine, not merely leniently-tolerated,
-# compiler bug.
+# cover. A bare `tag` identifier is undeclared at member-initializer-list
+# time (no shadow local exists there yet -- that only happens once the
+# constructor body's own unpack prologue runs). Clang reports a repeated
+# identical undeclared identifier only once, so a *second*, textually-separate
+# use of the same rendered argument text (a deep-virtual-base-forwarding
+# `__vbase_arg_*` helper) must resolve it too.
 class Derived(Base):
     def __init__(self, *, tag: str | None = None) -> None:
         super().__init__(children=[Wrapper(Leaf(tag))])

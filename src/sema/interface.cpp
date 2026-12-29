@@ -465,10 +465,10 @@ const ResolvedFunction* override_find_base_method(const ClassInterface& ci, cons
 // `collections.abc.Iterable.__subclasshook__` treats any class providing
 // `__iter__` as a virtual subclass, with no explicit base needed. NatPy's
 // own `_Iterable[T]` is nominally-dispatched like every other interface
-// (classes-inheritance.md), so a class shaped like a real game's `IGroup`/
-// `IObservableGroup` (a bare `__iter__`, deliberately no `Iterable[T]` base)
-// would otherwise never satisfy an `Iterable[T]`-typed slot at all, even
-// though a plain `for x in obj` over it always worked fine (control-flow.md's
+// (classes-inheritance.md), so a class with a bare `__iter__` and
+// deliberately no `Iterable[T]` base would otherwise never satisfy an
+// `Iterable[T]`-typed slot at all, even though a plain `for x in obj`
+// over it always worked fine (control-flow.md's
 // `for`-loop desugaring calls `__iter__`/`__next__` directly on the object's
 // own concrete type, never through this interface).
 //

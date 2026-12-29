@@ -21,8 +21,7 @@ covered `std::function` (Overload H, for a plain `Callable[...]` value) but had 
 `std::optional<T>` -- the lowering of a value-category Optional (`Optional[Callable[...]]`, as
 opposed to `Optional[SomeRefClass]`'s `NullableRef<T>`) -- so merely declaring
 `dict[K, Optional[Callable[...]]]` anywhere, even with `==` never called on it, was a hard compile
-error (this broke a real game's real
-`PresentationHostNode._callbacks: dict[FrameworkElement, TModalResultCallback | None]`). Fixed by
+error. Fixed by
 adding a generic `std::optional<T>` overload to PythonEquator that recurses through `(*this)` for
 present values, mirroring the existing `NullableRef<T>` overload. The test below holds such a field
 and never compares it -- it only guards against the class failing to compile at all.

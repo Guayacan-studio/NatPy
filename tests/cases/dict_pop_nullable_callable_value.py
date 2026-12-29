@@ -20,8 +20,7 @@
 #   existing is_optional_storage() helper, missing Callable/tuple's identical carve-out) stored an
 #   ENGAGED std::optional wrapping an empty std::function instead of a disengaged std::nullopt for
 #   `d[key] = None` against a nullable-Callable-valued dict -- fixed alongside it, in the same
-#   codegen file, using the same root-cause category check. Matches a real game's
-#   PresentationHostNode._callbacks: dict[FrameworkElement, TModalResultCallback | None].
+#   codegen file, using the same root-cause category check.
 #   The missing-key, omitted-default 1-arg pop() shape (`d.pop("missing")` on an empty dict) is
 #   deliberately not covered here, mirroring dict_pop_reftype_default.py's identical omission: NatPy
 #   has no *args-arity overload to tell "pop(key)" apart from "pop(key, None)", so a missing key with

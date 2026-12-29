@@ -12,8 +12,7 @@
 #   member-function default arguments) -- both need Vec emitted first, which alphabetical
 #   std::map order doesn't guarantee. Fixed by adding a same_module_value_type_deps edge
 #   (composition + default-argument completeness, not just bases) to the value-type pass of
-#   topo_order_classes_into. Matches a real game's kinematic_model.py::replace(), which had to
-#   drop all `= None` defaults and require every caller to pass all 7 parameters positionally.
+#   topo_order_classes_into.
 from __future__ import annotations
 from natpy import value_type
 from dataclasses import dataclass

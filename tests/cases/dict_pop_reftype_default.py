@@ -10,7 +10,7 @@
 #   always std::optional<V>; checker.cpp additionally narrows the checked return type away from
 #   nullable for exactly this dict.get/.pop shape when the call's own default argument is
 #   provably non-None, and emit_source.cpp unwraps the still-nullable-shaped raw call result to
-#   match. Matches a real game's grid_group.py `self._items.pop(sprite, None)`.
+#   match.
 from __future__ import annotations
 from test_registry import ITestRegistry
 

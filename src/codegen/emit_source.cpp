@@ -3105,10 +3105,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     // running only the taken side for effect, skipping a
                     // bare `None`/pure-literal side entirely (mirroring the
                     // literal-expression-statement elision just above this
-                    // case for the non-ternary path). Found via
-                    // NATPY_MIGRATION.md's (a real game) zip()/genexpr audit:
+                    // case for the non-ternary path):
                     // `self.__children.extend(children) if children else
-                    // None` as a bare statement failed to compile.
+                    // None` is a valid bare statement.
                     if (emit_ternary_statement(out, node.children[0], indent)) break;
                     if (emit_extend_display(out, node.children[0], indent)) break;
                     if (emit_chain_statement(out, node.children[0], indent)) break;
@@ -11771,7 +11770,7 @@ private:
                 }
                 // A walrus (`:=`) embedded in one of this call's own
                 // arguments, whose target another of this same call's
-                // arguments reads back (a real game's button.py:
+                // arguments reads back (e.g.
                 // `super().__init__(padding=padding, children=[outline :=
                 // Panel(...)])`, read again by a later positional argument),
                 // is not safe left inline: unlike Python's own left-to-right

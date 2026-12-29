@@ -5,7 +5,7 @@
 #   compute_narrowing_if_false previously had NO attribute-chain support at all (only a bare
 #   Name), so a guard clause on `self.__attr`/`self._attr` never propagated any narrowing past
 #   itself, unlike the already-working `if self.__attr is not None: ...` then-branch case
-#   (attribute_narrowing.py). Reproduces a real game's game_node2d.py::_resolve_texture regression.
+#   (attribute_narrowing.py).
 # exercises: nullability.md
 from __future__ import annotations
 from test_registry import ITestRegistry
@@ -30,7 +30,7 @@ class MangledGuard:
         self.__image = image
         self.__other = other
 
-    # The exact game_node2d.py shape: a private (name-mangled) nullable attribute, a guard-clause
+    # The shape: a private (name-mangled) nullable attribute, a guard-clause
     # early return narrowing it, then -- a few statements later, inside a NESTED `if` whose own
     # condition tests a DIFFERENT, unrelated attribute -- a read of the narrowed attribute as a
     # CALL ARGUMENT, immediately followed by a second read of it as an intermediate local's

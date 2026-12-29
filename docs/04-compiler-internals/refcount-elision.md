@@ -566,7 +566,7 @@ loop that never runs reaches no point (true). Up to 8 guards per region, 3 varia
 Phase 3d constants in the region's single test (`region_box_guards`); the copy where they hold reads the guarded
 indexes unchecked, the other copy is the checked loop. A failed guard therefore never raises: the checked copy
 raises CPython's `IndexError` at the same element, after the same stores. `n - 1 - i` (`mirror`), `at + w`,
-`base + w` (`KindTracker.differs` in a real game) and `y * pitch + x * 4 + 3` are all covered; a bound that a region
+`base + w` and `y * pitch + x * 4 + 3` are all covered; a bound that a region
 variable changes (`range(i + 1, n)`) stays with Phase 3c.
 
 **Soundness.** As Phase 3c: nothing in the region can change a sequence's storage or length (no method call on one,
