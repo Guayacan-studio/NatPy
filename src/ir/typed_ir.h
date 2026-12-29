@@ -507,7 +507,7 @@ struct TypedAnnotations {
     bool augmented_has_inplace_dunder = false;
 
     // `range(...)`'s CPython-shaped 1/2/3-arg constructor overload set
-    // (scope-triage.md's `range` row, checker.cpp's type_of_call): set on a
+    // (builtins.md §3a, checker.cpp's type_of_call): set on a
     // `Call` node when it was recognized as an unshadowed call to the
     // compiler-provided `range` class specifically (not some user class of
     // the same name shadowing it -- checker.cpp checks

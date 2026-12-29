@@ -144,7 +144,7 @@ public:
     TTo get() override { return NatPy::rt::natpy_variance_convert<TTo>(inner->get()); }
 };
 
-// Soundness guard (#17, generic-variance.md §7): `variance_convertible<TTo,
+// Soundness guard (generic-variance.md §6.3): `variance_convertible<TTo,
 // TFrom>` must accept exactly the direction `natpy_variance_convert` can realize
 // -- a Cat -> Animal upcast is sound, the reverse is not, and neither
 // static_assert below should ever need updating as new natpy_variance_convert

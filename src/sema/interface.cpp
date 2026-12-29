@@ -331,8 +331,7 @@ void infer_module_type_param_variance(const std::string& module_dotted_name,
 // substantially larger "two methods under two names, with a static
 // devirtualizing short-circuit at every call site that can prove the
 // narrower static type" design real covariant-return support would
-// otherwise require (mirroring the docs' own precedent for deferring
-// automatic view *synthesis*, generic-variance.md §7).
+// otherwise require.
 //
 // Must run in S4 (interface.cpp), not S5 (checker.cpp): S6a's header
 // emission reads S4's ResolvedInterface directly and never waits on S5's

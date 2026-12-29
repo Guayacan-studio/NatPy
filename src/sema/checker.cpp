@@ -12662,7 +12662,7 @@ private:
         return std::nullopt;
     }
 
-    // CPython builtins NatPy excludes by design (docs/05-stdlib/scope-triage.md, category (d)), when
+    // CPython builtins NatPy excludes by design (docs/05-stdlib/scope-triage.md), when
     // nothing in scope rebinds the name.
     std::optional<std::string> unsupported_builtin_reason(const std::string& id) {
         static const std::map<std::string, std::string> kUnsupported = {
@@ -18009,7 +18009,7 @@ private:
             // inspects the runtime instance's actual type, which NatPy
             // cannot replicate for a type-erased handle without probing
             // every known dataclass; `false` is the conservative,
-            // documented answer for that case (05-stdlib/scope-triage.md).
+            // documented answer for that case (dataclasses.md).
             TypedNode arg = type_expr(*pos_ast[0]);
             bool result = false;
             if (arg.type.has_value()) {
@@ -19354,7 +19354,7 @@ private:
             }
             if (!builtin_shadowed && fname == "print") {
                 // print(*args) -> None (builtins.md-adjacent compiler
-                // intrinsic, see 05-stdlib/scope-triage.md Tier B): any
+                // intrinsic, see 05-stdlib/builtins.md §4): any
                 // number of positional args of any type, each stringified
                 // via the runtime library's natpy_str dispatch (repr.h) --
                 // codegen emits a call to natpy_print(...), a variadic
@@ -20895,9 +20895,7 @@ private:
                 return std::nullopt;
             }
 
-            // dict.keys()/.values()/.items() (collections.md §6,
-            // scope-triage.md's "dict.keys()/.values()/.items() (view
-            // objects)" row): NOT hardcoded here anymore -- `dict[K, V]` is
+            // dict.keys()/.values()/.items() (collections.md §6): NOT hardcoded here anymore -- `dict[K, V]` is
             // a real stdlib class now (natpy_stdlib/builtins.py), declaring
             // ordinary Python `keys`/`values`/`items` methods (each
             // returning a fresh `list[...]` snapshot, matching this

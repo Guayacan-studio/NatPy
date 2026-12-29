@@ -175,7 +175,7 @@ so an iterator that changes the list it walks is seen as in CPython. One item co
 ## 5. Indexing, slicing, iteration
 
 These three primitives are a prerequisite for
-[the stdlib string methods](../05-stdlib/scope-triage.md) (`upper`, `split`,
+the stdlib string methods (`upper`, `split`,
 `strip`, `join`, and the rest) — every one of those is written as ordinary
 NatPy-stdlib Python looping over `str` via these operations, not as a new C++
 method per stdlib function.
@@ -487,7 +487,7 @@ the runtime path, which raises CPython's own exception at the same point.
 
 **Deliberate deviation — a non-literal template cannot access attributes or
 indexes.** The runtime interpreter's arguments are erased to `object`, and
-NatPy has no dynamic `getattr`/`__getitem__` (scope-triage.md), so `{0.x}` /
+NatPy has no dynamic `getattr`/`__getitem__` ([scope-triage.md](../05-stdlib/scope-triage.md)), so `{0.x}` /
 `{0[1]}` in a template that is not a string literal raises
 `NotImplementedError`. Everything else (specs, conversions, nested specs,
 numbering, escapes) behaves identically on both paths.
@@ -600,8 +600,6 @@ Two fixes have been evaluated; neither is implemented, because neither is both c
   equality generation for dataclasses, which reuses the `str` `operator==`.
 - [collections.md](collections.md) — strings as `dict` keys (hashed by
   content); the `Slice`/`natpy_normalize_slice` machinery §5 reuses.
-- [../05-stdlib/scope-triage.md](../05-stdlib/scope-triage.md) — the stdlib
-  `str` methods built on top of §5's primitives.
 - [../05-stdlib/module-resolution.md](../05-stdlib/module-resolution.md) —
   the stdlib-as-library-bundle mechanism and the class-body
   `__emit_cpp__` primitive that lets stdlib Python bridge into hand-written

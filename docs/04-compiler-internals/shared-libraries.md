@@ -383,22 +383,7 @@ link never gets them, while the console's libraries and `/NODEFAULTLIB`s, which 
 (`export-ldflags`), reach the DLL's own link too: a shared library's link applies the export flags it hands its
 consumers, since that link is where its code is linked. They are built, not run: running needs a devkit.
 
-## 4. Implementation status
-
-| Piece | State |
-|---|---|
-| Cross-image ABI probe (§2) | done; runs in the harness on every CI leg |
-| SGCL process-wide state (I1 for the collector) | done; SGCL's only mode |
-| Runtime single owner, explicit lifecycle (I1, I6) | done (§3) |
-| Codegen export model (I2, I3) | done (§3a) |
-| `--linkage shared`, shared bundle slots, `-shared` flavors | done (§3b) |
-| Consumer link, rpath and runtime-file deployment | done (§3c); the build tree ships the stdlib's `-shared` twin |
-| C and C++ hosts | done (§3b, §3d) |
-| Project mode (`linkage`, `deploy`, `runtime-files`, `binary-ldflags`, `bundle-id`, `emit = "shared"`) and stdlib wheels | done for every target but PlayStation, Switch and Android (§5) |
-| `--emit-vcxproj` | done ([visual-studio.md §7](visual-studio.md)) |
-| iOS-family frameworks, Xbox DLLs | done (§3e); the iOS ones checked in the simulator, the Xbox ones build-only |
-
-## 5. Open design questions
+## 4. Open design questions
 
 - **Console shared objects.** PlayStation PRX and Switch NRO modules are out of scope: they cannot be designed or
   validated without their SDKs. A `ps4`, `ps5` or `switch` target with shared linkage is an explicit error.

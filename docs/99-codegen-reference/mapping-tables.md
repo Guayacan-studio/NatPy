@@ -27,9 +27,9 @@ This is a lookup index, not a normative spec — the documents under
 | `list[T]` | `Ref<ListCollection<T>>` (`List<T>`) | reference | `std::vector<T>` backend. |
 | `dict[K, V]` | `Ref<DictCollection<K, V>>` | reference | `std::unordered_map<K, V, PythonHasher, PythonEquator>`. |
 | `tuple[T0, ..., Tn]` | `std::tuple<T0, ..., Tn>` | value | One instantiation per distinct shape, codegen-synthesized like `@value_type`. Core (backing, equality, hashing, sequence primitives) is a runtime-library primitive: see [02-runtime-library/tuple.md](../02-runtime-library/tuple.md); methods (`count`/`index`) are stdlib-layer: see [05-stdlib/tuple.md](../05-stdlib/tuple.md). |
-| `OrderedDict[K, V]` | stdlib Python: `dict[K,V]` + `list[K]` | reference | Insertion-order preserved via a key-tracking list, not a bespoke C++ layout. See [05-stdlib/scope-triage.md](../05-stdlib/scope-triage.md). |
-| `set[T]` | `std::unordered_set<T, PythonHasher, PythonEquator>` | reference | Core ops (`add`/`discard`/`remove`/`in`/`len`/iteration/`clear`/`copy`): see [02-runtime-library/collections.md §7](../02-runtime-library/collections.md). Set-algebra methods (`union`/`intersection`/`difference`/`symmetric_difference`/`isdisjoint`/`issubset`/`issuperset`, `\| & - ^`) are not yet implemented: see [05-stdlib/scope-triage.md](../05-stdlib/scope-triage.md). |
-| `frozenset[T]` | `std::unordered_set<T, PythonHasher, PythonEquator>` (read-only) | reference | Same real backing as `set[T]`, for consistency; hashable via combined element hashes. See [02-runtime-library/collections.md §7](../02-runtime-library/collections.md) and [05-stdlib/scope-triage.md](../05-stdlib/scope-triage.md). |
+| `OrderedDict[K, V]` | stdlib Python: `dict[K,V]` + `list[K]` | reference | Insertion-order preserved via a key-tracking list, not a bespoke C++ layout. |
+| `set[T]` | `std::unordered_set<T, PythonHasher, PythonEquator>` | reference | Core ops (`add`/`discard`/`remove`/`in`/`len`/iteration/`clear`/`copy`): see [02-runtime-library/collections.md §7](../02-runtime-library/collections.md). Set-algebra methods (`union`/`intersection`/`difference`/`symmetric_difference`/`isdisjoint`/`issubset`/`issuperset`, `\| & - ^`) are stdlib Python. |
+| `frozenset[T]` | `std::unordered_set<T, PythonHasher, PythonEquator>` (read-only) | reference | Same real backing as `set[T]`, for consistency; hashable via combined element hashes. See [02-runtime-library/collections.md §7](../02-runtime-library/collections.md). |
 | `type X = <value>` (PEP 695) | *(no C++ type — erased)* | n/a | Pure compile-time substitution: every annotation naming `X` resolves through to `<value>`'s own mapping. See [03-semantics/type-aliases.md](../03-semantics/type-aliases.md). |
 | `class Box[T]:` (PEP 695) | `template <typename T> class Box : ...` | same as non-generic `Box` | Real C++ class template, one body written once (`@value_type` -> `template <typename T> struct Box`). `Box[int]` -> `Box<int64_t>`; `Ref<Box<T>>`/`natpy_make_ref<Box<T>>(...)` compose with no new smart-pointer mechanism. See [01-type-system/generics.md](../01-type-system/generics.md). |
 | `def f[T](...): ...` (PEP 695) | `template <typename T> Ret f(...) { ... }` | n/a | Real C++ function template, header-only (like every generic definition — C++ templates can't split across `.h`/`.cpp`). See [01-type-system/generics.md](../01-type-system/generics.md). |
@@ -43,8 +43,7 @@ See: [memory-model.md](../01-type-system/memory-model.md),
 [value-vs-reference.md](../01-type-system/value-vs-reference.md),
 [strings.md](../02-runtime-library/strings.md),
 [collections.md](../02-runtime-library/collections.md),
-[02-runtime-library/tuple.md](../02-runtime-library/tuple.md),
-[05-stdlib/scope-triage.md](../05-stdlib/scope-triage.md).
+[02-runtime-library/tuple.md](../02-runtime-library/tuple.md).
 
 ### C++ primitive escape-hatch types (`cython.*`)
 
@@ -221,7 +220,7 @@ All eight are real `Exception` subclasses (02-runtime-library/exceptions.md)
 -- no bare std:: exception type stands in for any of them. Every other
 standard exception (`ArithmeticError`, `ZeroDivisionError`, `AttributeError`,
 `RuntimeError`, ...) is self-hosted `natpy_stdlib/builtins.py` Python
-inheriting one of these; see 05-stdlib/scope-triage.md.
+inheriting one of these; see 05-stdlib/builtins.md §2.
 
 `raise E(...)` → `NatPy::rt::natpy_raise(...)` (a builtin exception takes the out-of-line
 `natpy_raise_new` / `natpy_raise_built` / `natpy_raise_from` forms, see the table below), which throws the `NatpyThrown` carrier and chains the handled

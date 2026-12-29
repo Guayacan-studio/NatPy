@@ -1,7 +1,7 @@
 # natpy-test: kind=error expect=error
 # summary: only a method of a non-generic reference class can be memoized -- the receiver joins the cache
 #   key as a plain handle -- so a method of a generic class is a clear diagnostic.
-# exercises: 05-stdlib/scope-triage.md (`functools` row)
+# exercises: 05-stdlib/scope-triage.md
 # expect-error: only a method of a non-generic reference class
 from __future__ import annotations
 

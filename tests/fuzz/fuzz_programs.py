@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compares random programs compiled by natpy with CPython (docs/04-compiler-internals/testing.md §6a).
+"""Compares random programs compiled by natpy with CPython (docs/04-compiler-internals/testing.md §7).
 
     python3 tests/fuzz/fuzz_programs.py --natpy build/scons/<cache_key>/bin/natpy -n 200
     python3 tests/fuzz/fuzz_programs.py --natpy <natpy> --seed 17 -n 1 --reduce

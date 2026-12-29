@@ -175,8 +175,7 @@ A method cannot declare a type parameter named like one of its class (`def get[T
 its own `T`): C++ has no such shadowing, and it is a compile error. A method's own, differently named parameter never
 contributes to the class's inference (§3.1). `_Sequence[T]`'s own `index`/`count` are the stdlib's instance: both declare their own method-level `[U]` (`index[U](self, value: U,
 ...)`, `count[U](self, value: U)`), so their `value: U` parameter never
-contributes to `_Sequence`'s own class-level `T` at all -- see §7 for why
-this is what makes `_Sequence` infer covariant.
+contributes to `_Sequence`'s own class-level `T` at all: that `T` is only ever produced, so `_Sequence` infers covariant.
 
 ### 3.1 Only a genuinely virtual member's own occurrences count
 
@@ -689,7 +688,7 @@ boxing thunk for a covariant generic interface (`IEnumerable<out T>`).
 Every reference `object` carries a `virtual object* __natpy_view_target__()`
 hook (`runtime/include/natpy_rt/object_{refcount,gc}.h`), defaulting to
 `return this`; a `G__variance_view` overrides it to forward to `__inner->
-__natpy_view_target__()` (chaining correctly through a view-of-a-view, §7).
+__natpy_view_target__()` (chaining correctly through a view of a view).
 This single hook is what makes a view observably indistinguishable from the
 object it wraps, matching real Python (`q: Producer[Animal] = p` never
 allocates a wrapper at all -- `q`/`p` are simply two static types for the
@@ -725,144 +724,34 @@ than specially collapsed: each hop costs O(1), and the transparency chain
 above (every hook forwards to `__inner`'s own target) makes the number of
 hops unobservable from Python.
 
-## 7. Scope: what's covered, what's deferred
+## 7. What converts without a view
 
-**Covered:**
+- **A value already of the target's exact instantiation** needs no runtime work (`plan_conversion`'s early match): the
+  original reference flows through, so `is` and `isinstance` against that instantiation hold.
+- **A container literal or a comprehension** is typed as the target's own type (`retarget_container_literal`,
+  `retarget_comprehension_elt_bare_constructor_call`, run right before `maybe_mark_variance_conversion`) instead of being
+  wrapped: nothing else can refer to a new container, so even a target with an invariant slot (`list[Base]`) is sound. The
+  rule for whether an element fits is `display_mismatch`, shared with `@overload` selection (collections.md §10), for
+  lists, sets and dicts alike, keys and values each on their own.
+- **The same goes for a branch of a conditional.** A literal, a comprehension or an argument-less
+  `list()`/`set()`/`dict()` that is a branch of `a if c else b`, or an operand of an `x or y` chain, takes the type
+  of the place where it is used (`retarget_conditional_branches`, through nested conditionals and elements), and the
+  conditional's own type is then derived from its branches: `xs: list[Base] = [Left()] if flag else []` needs no
+  `cast`. Every other branch is a conversion of its own, so `[Left()] if flag else other_list_of_left` is rejected as
+  invariant. Without a target the branches join. A parameter default, a dataclass field's default and the body of a
+  `default_factory` lambda are typed against their slot in the same way (`check_default_value`,
+  functions-and-calls.md §2).
+- **A class with a bare `__iter__(self) -> Iterator[T]`** and no `Iterable[T]` base is an `Iterable[T]`, as
+  `collections.abc.Iterable` recognizes it in CPython: `synthesize_structural_iterable_bases` (`interface.cpp`, in S4,
+  before variance inference) gives it a real `_Iterable[T]` base, so every nominal check holds with nothing special. It
+  does this for that one shape only: an `__iter__` with any other return type, and a class that has the methods of an
+  `Iterator[T]`, are not adapted, and are rejected at check time
+  (`structural_iterable_conformance_violation`).
 
-- Every generic class's own type-parameter variance is inferred purely from
-  usage (§3) -- `_Iterable[T]`/`_Iterator[T]`/`_Sequence[T]` infer covariant;
-  `_Mapping[K, V]` infers `K` invariant (a plain parameter in `__getitem__`,
-  and produced by `keys`/`items`; `get`'s own `key: K`/`default_value: V`
-  occurrences don't participate at all -- `get` is `@final`, §3.1) and `V`
-  covariant (it only ever appears in a genuinely-virtual return position:
-  `__getitem__`'s own return, `items`'s `tuple[K, V]`, `values`'s `V`);
-  `list`/`dict`/`set`/`frozenset`/every other pre-existing, genuinely
-  mutable generic class infers exactly its historical (invariant) behavior.
-  `_Sequence[T]` infers covariant because its own `index`/`count` take their
-  search value through a method-level type parameter `U`, not the class's
-  own `T` (§3.1) -- `T` is therefore output-only across
-  `_Sequence`'s entire surface.
-- **The view is synthesized automatically for every eligible class** (§6),
-  with no hand-written adapter and no naming convention -- `_Mapping`,
-  `_Collection`, `_Reversible`, and any user-defined generic class get a
-  view for free the moment inference lands on a non-invariant parameter and
-  `view_ineligibility_reason` finds nothing disqualifying (no instance
-  field anywhere in the base chain, no opaque `@__cpp_include__` base, not
-  `@final`, actually generic). `tests/cases/generic_variance_auto_views.py`
-  exercises a user-defined `Producer[T]` with no view class written
-  anywhere, a two-slot `Pair[K, V]`, nested `Iterable[Iterable[Cat]]`, a
-  genuinely contravariant `Sink[T]`, value-type erasure through a
-  synthesized (not hand-written) view, and a view of a view -- and proves
-  the stdlib's own `Iterable`/`Iterator` still coerce with no hand-written
-  adapter behind them at all.
-- **Any number of differing, variance-licensed type-argument slots per
-  coercion, at any nesting depth** (`plan_conversion`, §4) -- a two-slot
-  `Pair[K, V]` differing only in its covariant `V`, or a `list[list[Cat]] ->
-  Iterable[Iterable[Animal]]` nested shape, are both sound and both realized
-  through the same recursive `natpy_variance_convert` machinery (§6.3). This
-  includes numeric promotion, fixed-tuple and `Callable` element
-  conversion, and a nullable lift, each nested inside a differing slot.
-- **A genuinely contravariant slot converts in the correct, opposite
-  direction** from a covariant one (§6.2) -- a `Sink[Animal]` value is
-  assignable to a `Sink[Cat]`-declared slot, and the synthesized view's
-  forwarding method converts its own parameter `Cat -> Animal` (not
-  `Animal -> Cat`, the covariant-shaped direction) before the inner call.
-- **A nullable source into a non-nullable target is rejected**, and a
-  nullable source into a nullable target lifts correctly (§4) -- `Iterable
-  [Cat | None]` is not assignable to `Iterable[Animal]`, even though `Cat`
-  derives `Animal` and `Iterable`'s own `T` is covariant, since the target
-  promises every element is non-null and nothing re-checks that per
-  element.
-- **A mismatch at a genuinely invariant slot -- including one nested inside
-  an otherwise-sound outer shape -- is rejected at check time**, both for a
-  class's own top-level type argument (§4.2) and for a nested one
-  (`Iterable[Box[Cat]]` is not assignable to `Iterable[Box[Animal]]` when
-  `Box[T]` itself infers invariant, even though `Iterable` is covariant).
-- **Full transparency** (§6.4) -- `is`, `isinstance` with real narrowing,
-  `cast`, `==`, `hash`, `repr`, `str`, `type()`/`__class__`, and dict-key
-  lookup through a view all behave identically to the same operations on the
-  unwrapped object.
-- **`yield` values and a lambda's implicit-return body** are routed through
-  the same `maybe_mark_box`/`maybe_mark_variance_conversion` funnel a `def`'s
-  `return` statement already uses (`checker.cpp:3665` for `yield`,
-  `pending_lambda_return_type_`/`type_of_lambda` for a lambda) -- a
-  generator declared to yield a wider type than its body actually produces,
-  or a lambda flowing into a `Callable[[...], R]`-typed slot where `R` is a
-  sound covariant widening of the lambda's own body type, both compile and
-  convert correctly with no special-casing beyond reusing the existing
-  funnel. See `tests/cases/generic_variance_yield_lambda.py`.
-- **Container-literal and comprehension elements** are retargeted to the
-  target's own element type directly (`retarget_container_literal`/
-  `retarget_comprehension_elt_bare_constructor_call`, run right before
-  `maybe_mark_variance_conversion` at every one of its call sites) rather
-  than wrapped in a view -- strictly better than a wrapper for a brand-new
-  literal/comprehension with no other aliases a callee could corrupt
-  (§4): no indirection at all, and no risk of the
-  two mechanisms disagreeing. The element-fit rule is the single `display_mismatch` predicate
-  shared with `@overload` selection (collections.md §10), for lists, sets and dicts alike
-  (keys and values independently).
-- **The same retargeting flows through conditionals.** A literal, comprehension or
-  argument-less `list()`/`set()`/`dict()` written as one branch of `a if c else b`, or one
-  operand of an `x or y` chain, is retargeted to the use-site type
-  (`retarget_conditional_branches`, recursive through nested and parenthesized ternaries and
-  through literal/comprehension elements), and the conditional's own type is then re-derived
-  from its branches. `xs: list[Base] = [Left()] if flag else []` and
-  `d: dict[str, object] = {"a": 1} if a else ({"k": 2} if b else {})` therefore need no
-  `cast`. Every remaining (non-fresh) branch is still its own conversion into the target,
-  so `[Left()] if flag else other_list_of_left` is rejected as invariant. Without a target
-  the branches still join as before. Parameter defaults, dataclass-field defaults and
-  `default_factory` lambda bodies are typed against their own slot like a `return` value
-  (`check_default_value`), so they retarget the same way (functions-and-calls.md §2).
-  `tests/cases/ternary_literal_target_typing.py`, `tests/cases/default_value_target_typing.py`,
-  `tests/errors/err_ternary_literal_branch_other_branch_invariant.py`.
-- **Value-type erasure to `object` at a covariant slot** (§4) -- a value
-  type (a native scalar or a `@value_type` class) implementing `G[int]`
-  (say) is assignable to a `G[object]`-declared slot for any covariant `G`,
-  boxed on demand at the one point the view actually produces the value,
-  never as an eager, whole-collection copy. A generic class's property
-  returning `list[TD]` (`TD` bound to a plain `int` at some call sites)
-  where `Iterable[object]` is declared therefore needs no manual per-element
-  copy loop.
-- **Identity-preserving pass-through for a no-op coercion.** When the
-  value's own concrete instantiation already exactly matches the target's,
-  `plan_conversion`'s early match returns `needs_runtime_work = false` and
-  no view is constructed at all -- the original reference flows through
-  unchanged, so `is`/`isinstance` against that exact instantiation stay
-  intact.
-- **Covariant *method-override* return types** (§8), including numeric
-  promotion, nesting and value-type erasure inside the one differing slot
-  the override pass still licenses (see §8's own note on its remaining
-  single-slot restriction).
-- **Structural `Iterable[T]` conformance is genuinely accepted, not merely
-  rejected with a diagnostic.** Real CPython/mypy accept a class defining a
-  bare `__iter__` (no nominal `Iterable[T]` base at all) wherever
-  `Iterable[T]` is declared -- `Iterable` is one of the ABCs CPython itself
-  recognizes structurally (`collections.abc.Iterable.__subclasshook__`).
-  `interface.cpp`'s `synthesize_structural_iterable_bases`
-  (`interface.cpp:574`, run at S4 before variance inference) turns a
-  class's own structural `__iter__() -> Iterator[T]` into a real, nominal
-  `_Iterable[T]` base -- ordinary C++ interface inheritance, not a
-  wrapper/view, so every existing nominal-relationship check
-  (`find_base_instantiation`, §8's override-return widening, `isinstance`)
-  "just works" against it with no further special-casing anywhere else in
-  the compiler. Deliberately narrower than a fully general structural-
-  adapter mechanism: it only recognizes the one well-known,
-  single-abstract-method shape (`_Iterable[T]`'s entire surface is
-  `__iter__`), not an arbitrary user-defined Protocol -- `_Iterator[T]`
-  (whose extra `__next__`/`__value__` split has no direct CPython-structural
-  equivalent) and any `__iter__` that doesn't resolve to exactly the
-  `Iterator[T]` shape are unaffected and still get a check-time diagnostic
-  (`maybe_mark_variance_conversion`'s own
-  `structural_iterable_conformance_violation` fallback) instead of falling
-  through to codegen's raw, uninformative `static_cast` failure. See
-  `tests/cases/iterable_structural_conformance.py` and
-  `tests/errors/err_iterable_structural_conformance_wrong_shape.py`.
+A `yield`ed value and the body of a lambda pass through the same check as a `return`, so a generator declared to yield a
+wider type than its body produces converts each value, and so does a lambda in a `Callable[[...], R]` slot.
 
-**Deliberately deferred, not implemented:**
-
-- **Use-site variance** (a call-site `Iterable[+T]`-shaped spelling, as
-  opposed to this feature's whole-class declaration-site inference). Not
-  part of PEP 695 and not needed by any known consumer.
+Variance declared at the use site (`Iterable[+T]`) is not provided; PEP 695 has none.
 
 ## 8. Covariant method-override return types
 
@@ -1044,7 +933,7 @@ independent type parameters -- T read-only, U write-only) for the same
 shape reached through a `@property` instead of an ordinary method.
 
 **Why `Mapping[K, V]` stays invariant in K even though `V` is covariant.**
-`_Mapping[K, V]` (§7) is *not* `Lookup[K, V]`'s shape: on top of
+`_Mapping[K, V]` is *not* `Lookup[K, V]`'s shape: on top of
 `__getitem__`/`get`/`__contains__`, it also declares `keys(self) ->
 Iterator[K]` and `items(self) -> Iterator[tuple[K, V]]` -- both *produce* K,
 not just consume it. An occurrence in an output position contributes

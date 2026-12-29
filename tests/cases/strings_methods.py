@@ -1,5 +1,5 @@
 # natpy-test: kind=case expect=run
-# summary: the ~30 stdlib-Python str methods (scope-triage.md's "str methods" row) --
+# summary: the ~30 stdlib-Python str methods --
 #   case conversion, classification, search/replace, split/join/partition, padding/stripping
 # exercises: 05-stdlib/scope-triage.md, 02-runtime-library/strings.md §5
 
@@ -7,9 +7,6 @@ from __future__ import annotations
 from test_registry import ITestRegistry
 
 
-# `list[T]` has no `__eq__` (scope-triage.md's list row; unlike `str`/`tuple`,
-# structural list equality isn't implemented), so `list == list` compares by
-# identity and is never useful here -- compare contents explicitly instead.
 def list_eq(a: list[str], b: list[str]) -> bool:
     if len(a) != len(b):
         return False

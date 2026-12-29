@@ -394,9 +394,7 @@ standard-library behaviour surface. The produced executable is
 `clang++` unless `--windows-toolchain msvc` is given (below). At `-O1` and above its
 objects get `-ffunction-sections -fdata-sections` and its link `--gc-sections --icf=all`
 (lld's GNU spelling; [cli.md §2](cli.md#2-options), `-O`); the MSVC backend's `/Gy /Gw` and `/OPT:REF /OPT:ICF` are the
-equivalent. Verified on
-Windows x64: the fixture harness, the C++ unit tests and every end-to-end
-script pass with this toolchain — see `builder/BUILDER.md`.
+equivalent.
 
 ### Windows — native MSVC (cl.exe/link.exe/lib.exe), opt-in
 
@@ -410,11 +408,8 @@ silently-vendorable zip of `cl.exe` the way `builder/mingw_support.py`
 fetches LLVM-mingw). `builder/scons_main.py` constructs the environment as
 `Environment(tools=["msvc", "mslink", "mslib"], MSVC_VERSION="14.5")`,
 relying on SCons's own MSVC auto-detection to find `cl.exe`/`link.exe`/
-`lib.exe` rather than hardcoding a compiler path. On Windows x64 this
-auto-detection finds the installed toolset and the fixture harness, the C++
-unit tests and every end-to-end script pass with it; see
-`builder/BUILDER.md`'s "MSVC support" section for the
-verified configuration.
+`lib.exe` rather than hardcoding a compiler path; see
+[`builder/BUILDER.md`](../../builder/BUILDER.md), "MSVC".
 
 For the *backend* stage (S7, compiling/linking NatPy-emitted C++, as opposed
 to the compiler's own C++ sources this SCons build compiles above), pass
@@ -572,10 +567,7 @@ headers, serialized interfaces and archives — and there is no
 prefix by probing candidate directories for `include/natpy_rt/object.h`
 (including a `Contents/Resources` fallback for the macOS bundle layout
 above), then locates the stdlib bundles at the fixed
-`<prefix>/lib/natpy/stdlib/`. Verified for real: a packaged, mounted
-`.dmg`'s `NatPy.app` compiled and ran a real one-file program purely off its
-own bundle contents, from a `cwd` outside the repo — see
-`builder/BUILDER.md`'s "Packaging" → "Verification results" section.
+`<prefix>/lib/natpy/stdlib/`.
 
 **Build tree**, the executable at `build/scons/<cache_key>/bin/natpy`
 (`<cache_key>` = `"<mode>-<target_platform>-<toolchain>"`, e.g.

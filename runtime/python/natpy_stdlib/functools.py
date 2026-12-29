@@ -1,7 +1,6 @@
 """functools -- higher-order functions and callable adapters.
 
-NatPy's `functools` module (scope-triage.md's "itertools / functools /
-collections" table). Only the leaf pieces that map cleanly onto NatPy's
+NatPy's `functools` module (scope-triage.md). Only the leaf pieces that map cleanly onto NatPy's
 static, monomorphized-template call model are implemented here:
 
 - `reduce` -- a single left-fold loop over `Iterable[T]`, generic in `T`

@@ -101,8 +101,8 @@ mylib-1.2.0+o0.natpylib/
     ├── windows-x86_64-msvc/gc/mylib_2.lib  # the second part of a split archive (§5.1)
     ├── linux-x86_64/gc/libmylib.a
     ├── android-arm64-v8a/gc/libmylib.a
-    ├── gdk-x64/...          (§7 Phase B: a variant, produced where the SDK exists)
-    └── switch-arm64/...     (§7 Phase B: a variant, produced where the SDK exists)
+    ├── gdk-x64/...          (§7: a variant, produced where the SDK exists)
+    └── switch-arm64/...     (§7: a variant, produced where the SDK exists)
 ```
 
 - **`interfaces/*.ntpi`** — one file per module, serialized
@@ -123,7 +123,7 @@ mylib-1.2.0+o0.natpylib/
   plus `--link-input` extras). `<platform-triple>` is an open-ended
   string (`macos-universal`, `ios-arm64`, `windows-x86_64-gnu`,
   `windows-x86_64-msvc`, `windows-x86_64-clangcl`, `linux-x86_64`, `linux-arm64`, `android-arm64-v8a`, `web-wasm32`, …) — adding a
-  new triple later, including the two §7 Phase-B console targets, needs no
+  new triple later, including the console targets of §7, needs no
   format change, only a new subdirectory a producer build populates (LLVM-mingw
   and native MSVC are not ABI-compatible with each other — different
   name-mangling, exception personality, CRT — so they get distinct triple
@@ -720,51 +720,17 @@ wheel carries, which keeps a library and its consumer on one compiler, and the
 library, and a library that needs them for correctness should say so in its
 documentation rather than rely on silent degradation.
 
-## 7. Platform coverage and phasing
+## 7. Targets
 
-The bundle *format* (§3) is platform-agnostic by construction — an
-open-ended `lib/<platform-triple>/…` naming scheme — so adding a new
-target never changes the format. NatPy has no per-platform code paths either:
-producing content for a triple is a **variant** — the compiler, archiver, flags,
-defines and SDK environment that build for it, written once in the project's
-`pyproject.toml` ([project-config.md](project-config.md)) and run as
-`natpy --variant <name>`. The SCons build's toolchain selection
-(`builder/model.py`'s `ToolchainKind`/`TargetPlatform`, resolved via the
-`toolchain=`/`target_platform=` SCons `ARGUMENTS` in `builder/scons_main.py`)
-is therefore not how a target is added: it only decides which compiler builds
-`natpy` itself (Apple Clang on macOS, LLVM-mingw or MSVC on Windows, Linux
-clang from `PATH`) and the host's stdlib; every other target, the stdlib
-included, is built by invoking `natpy` through a variant.
+Adding a target changes neither the format nor natpy, which has no code path per platform: a target's content is
+produced by a **variant**, the compiler, archiver, flags, defines and SDK environment written once in the project's
+`pyproject.toml` ([project-config.md](project-config.md)) and run as `natpy --variant <name>`. The SCons build's
+`toolchain=`/`target_platform=` are not how a target is added: they only decide which compiler builds `natpy` itself and
+the host's stdlib.
 
-- **Phase A — this design, public-toolchain targets.** macOS (universal),
-  Linux, Windows are already buildable hosts; iOS and Android need only a
-  variant (public SDKs — Xcode's iOS SDK, the Android NDK — no access gate)
-  and no format work. This document specifies the full
-  format and pipeline changes for all five; the accompanying implementation
-  slice (§10) proves the mechanism end-to-end on the host platform only
-  (typically macOS) — the other four Phase-A platforms are variants and CI
-  follow-up work, not format work.
-- **Phase B — Xbox GDK, Nintendo Switch, PlayStation.** All require NDA'd
-  console SDKs this repository cannot obtain or vendor. Their `lib/gdk-x64/…`
-  and `lib/switch-arm64/…` slots are reserved in the naming scheme (§3) so that
-  when toolchain access exists, adding them is exactly "write a variant that
-  names the SDK's compiler, archiver and environment (`cxx`, `ar`,
-  `env-script`, `${SDK}` variables) and run it on a machine that has the SDK" —
-  no change to `interface_io.{h,cpp}`, the manifest schema, the driver's
-  library-root/link logic or the SCons build. The repository carries these
-  variants only as `${SDK}`-driven templates with `publish = false`, and the
-  resulting payloads are published to a private registry
-  ([wheel-distribution.md](wheel-distribution.md)).
-- **Phase C — everything not gated on either of the above.** Distribution
-  through `pyproject.toml` and wheels: a library's `[project].dependencies`
-  name the NatPy libraries it imports, `uv` installs their bundles per target
-  (`uv sync --extra <target>`) and `natpy` finds them in the virtual
-  environment with `--venv`/`--lib-search`, replacing a hand-listed `--lib`
-  for every transitive bundle ([wheel-distribution.md](wheel-distribution.md)).
-  `--lib` stays the explicit surface for a bundle that is not a wheel. The
-  planned `-shared` flavors (§3/§9) belong here too.
-  (The per-flavor matrix is not part of this phase: it is implemented as
-  derived flavor ids, §4a — one bundle per flavor.)
+A console (Xbox GDK, Nintendo Switch, PlayStation) works the same way on a machine that has its SDK. The repository
+carries such variants only as `${SDK}`-driven templates with `publish = false`; the payloads go to a private registry
+([wheel-distribution.md](wheel-distribution.md)).
 
 ## 8. Deliberate non-goals
 
@@ -793,56 +759,6 @@ included, is built by invoking `natpy` through a variant.
   what an LTO bundle's bitcode needs (§5.7); finer-grained gating (minor
   versions, Apple-clang versus upstream-LLVM version numbering) is not
   modelled.
-
-## 10. Implementation status
-
-- **Implemented:** `.ntpi` serialize/deserialize
-  (`src/sema/interface_io.{h,cpp}`) for every `ResolvedInterface` field;
-  `--emit library` producing a single-target `.natpylib` directory for the
-  host platform, named and tagged by the flavor derived from the producer's
-  flags (§4a); `--lib` registering a bundle as a library root, consumed
-  end-to-end (type-check + link) without the producer's `.py` source
-  present; manifest v2 with `compat`/`traits` and the consumer-side
-  compatibility checks (§4a.3); `-fsanitize=` as a flavor axis;
-  `--native-archive`; `natpy --bundle-merge` (§5.4a); `--embed-source`
-  (§5.5) and the consumer's source-fallback compile path (§5.6); a
-  library that itself imports another bundle via `--lib` and is built with
-  `--emit library`; a final consumer registering two bundles at once, one
-  of which is only reachable through the other's re-exported types; and the
-  stdlib itself as the implicit bundle (§1, §4a.4).
-- **Implemented with project mode and wheels:** project mode
-  ([project-config.md](project-config.md)) and wheel distribution
-  ([wheel-distribution.md](wheel-distribution.md)); `--lib-search`, `--venv`
-  and `--lib-flavor` with the library order and stdlib precedence of §5.2;
-  the manifest's `distribution`, `dependencies`, `targets[].ldflags`,
-  `targets[].ccflags`/`defines`/`include_dirs` (schema 3) and
-  PEP 440 `natpy_compiler_version` (§4), the last compared with a warning for
-  an ordinary bundle and an error for a searched stdlib (§5.2); extra native
-  sources (C, C++, Objective-C, Objective-C++), `--link-input` and export flags
-  (§5.1, §5.2); loading a library build's dependencies interface-only, with the
-  slot target taken from `--target` in every build kind (§4a.3); the
-  last-`+` split of bundle directory names (§4a.1); and the split of a
-  `lib.exe` archive that would pass 4 GiB into several (§5.1).
-- **Not implemented (follow-up work):** every platform triple beyond the
-  host as a shipped bundle (the format reserves them, §3/§7; each is a
-  variant) and all of Phase B, which needs the SDKs. The merge is only
-  exercised across backends of the host target until a second target is
-  produced.
-- **Tested:** `.ntpi` round-trip
-  (`tests/unit/interface_io_roundtrip_test.cpp`, CTest-registered), the
-  full produce/consume mechanism without producer source present
-  (`tests/harness/test_library_bundle_e2e.py`), generic bodies re-instantiating
-  on the consumer side per §2
-  (`tests/harness/test_library_bundle_generics_kwonly_e2e.py`), flavor naming,
-  manifest content and compatibility errors
-  (`tests/harness/test_library_bundle_flavors_e2e.py`), defaulted-parameter
-  calls through a bundle (`tests/harness/test_library_bundle_defaults_e2e.py`),
-  and the stdlib as a bundle (`tests/harness/test_stdlib_bundle_e2e.py`); the
-  search, manifest, packaging and project-model units by
-  `tests/unit/{bundle_search,driver_bundles,package,pyproject,project_run,cli_args,backend_process}_test.cpp`,
-  and project mode, wheels and venv consumption end to end by
-  `tests/harness/test_project_mode_e2e.py` — see
-  [testing.md §8](testing.md#8-library-bundle-round-trip) for all scripts.
 
 ## See also
 

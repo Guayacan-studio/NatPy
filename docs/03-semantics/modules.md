@@ -1068,7 +1068,6 @@ Collection-backend layout decisions (`OrderedDict`, `set`, `frozenset`,
 (core `set`/`frozenset` backing in §7) and
 [tuple.md](../02-runtime-library/tuple.md) (core `tuple` backing) for their
 runtime-library primitives, and in
-[05-stdlib/scope-triage.md](../05-stdlib/scope-triage.md) /
 [05-stdlib/tuple.md](../05-stdlib/tuple.md) for their stdlib-layer methods —
 these remain the canonical homes for those unrelated open questions.
 

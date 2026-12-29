@@ -105,8 +105,8 @@ identically to both — only the storage member's C++ type differs.
 |---|---|---|
 | `list[T]` | `std::vector<T>` | Contiguous array. Flat for value types; array of pointers for reference types. |
 | `dict[K, V]` | `std::unordered_map<K, V, PythonHasher, PythonEquator>` | Standard hash map. A flat open-addressed map (`boost::unordered_flat_map`, `tsl::hopscotch_map`) is a future optimization. |
-| `OrderedDict[K, V]` | *not a C++ primitive* — self-hosted stdlib Python (`builtins.py`) over `dict[K,V]` + `list[K]`, **implemented** | Preserves insertion order like Python's modern `dict`, via a parallel key-tracking list. See [05-stdlib/scope-triage.md](../05-stdlib/scope-triage.md) — this row is resolved, not a bespoke C++ layout. |
-| `set[T]` | `std::unordered_set<T, PythonHasher, PythonEquator>` | Reuses `PythonHasher`/`PythonEquator` from §6. Core ops (`add`, `discard`/`remove`, `in`, `len`, iteration, `clear`, `copy`) are specified in §7 below; the richer set-algebra methods (`union`, `intersection`, ...) stay stdlib-layer. See [05-stdlib/scope-triage.md](../05-stdlib/scope-triage.md). |
+| `OrderedDict[K, V]` | *not a C++ primitive* — self-hosted stdlib Python (`builtins.py`) over `dict[K,V]` + `list[K]` | Preserves insertion order like Python's modern `dict`, via a parallel key-tracking list, so `del`, `popitem` and `move_to_end` take time linear in its length, where CPython's are constant. |
+| `set[T]` | `std::unordered_set<T, PythonHasher, PythonEquator>` | Reuses `PythonHasher`/`PythonEquator` from §6. Core ops (`add`, `discard`/`remove`, `in`, `len`, iteration, `clear`, `copy`) are specified in §7 below; the richer set-algebra methods (`union`, `intersection`, ...) stay stdlib-layer. |
 | `frozenset[T]` | stdlib sibling of `set[T]` over the shared `_BaseSet[T]` | Distinct nominal type, immutable by type-check-time convention. Reuses `set[T]`'s storage and core ops — see §7. |
 | `tuple[T0, ..., Tn]` | `std::tuple<T0, ..., Tn>` (compiler-native, not stdlib Python) | As fundamental to the language as `list`/`dict`/`int`/`float`/`str` — its core lives in the runtime-library layer like theirs. See [tuple.md](tuple.md) for the full core spec (backend mapping, value-type treatment, sequence primitives); methods (`count`/`index`) are stdlib-layer, see [05-stdlib/tuple.md](../05-stdlib/tuple.md). Unaffected by the memory-model backend: a raw `std::tuple` value type, not a `Ref<T>`-managed collection. |
 | `bytearray` | stdlib class (`natpy_stdlib/builtins.py`), a `_ByteSeq(Sequence[int])` sibling of `bytes`, over a plain `std::vector<uint8_t>` | Packed byte buffer, mutable and unhashable. Item/slice assignment, `del`, `append`/`extend`/`insert`/`pop`/`remove`/`reverse`/`clear`/`copy` and `+=`/`*=` specified in §8 below; richer methods (`decode`, ...) stay stdlib-layer. Unaffected by the memory-model backend (see below): packed bytes never hold tracked pointers. |
@@ -699,8 +699,7 @@ in-place operators) exist only on `set[T]`.
 - **Core**: the raw storage primitives `_BaseSet[T]` bridges to (`insert_item`,
   `erase_item`, `len`, iteration, and `natpy_contains`, the membership template that
   accepts an operand of any static type -- see §6a).
-- **Stdlib-layer** (see
-  [05-stdlib/scope-triage.md](../05-stdlib/scope-triage.md)): everything else, written
+- **Stdlib-layer**: everything else, written
   as ordinary NatPy Python over those primitives -- the set-algebra methods (`union`,
   `intersection`, `difference`, `symmetric_difference`, their `*_update` counterparts,
   `isdisjoint`, `issubset`, `issuperset`) and the operators (`|`, `&`, `-`, `^` and the
@@ -779,8 +778,7 @@ to provide a unified iteration interface across both memory-model backends.
 
 Unlike plain `set`, `frozenset` is hashable (frozensets may nest inside other sets or
 serve as dict keys): its hash combines element hashes via the `hash()` builtin
-intrinsic, order-independently, so two equal frozensets always hash alike
-(see [05-stdlib/scope-triage.md](../05-stdlib/scope-triage.md)).
+intrinsic, order-independently, so two equal frozensets always hash alike.
 
 ## 8. `bytes` / `bytearray` — sibling `Sequence[int]` classes over shared storage
 
@@ -886,7 +884,7 @@ expose the buffer protocol, which NatPy does not implement). The address is that
 (`__emit_cpp__`) code can read it, or write through it for a `bytearray`, with no copy; it is valid only while the
 object is alive and neither resized nor reallocated (any mutator that grows the buffer invalidates it), and it is `0`
 for an empty buffer. Fixture: `tests/cases/bytes_buffer_info_native_only.py`. `int` is 64-bit, so `int.from_bytes`
-of a value beyond `int64` raises `OverflowError` (scope-triage.md); `UnicodeDecodeError`/`UnicodeEncodeError` carry only CPython's
+of a value beyond `int64` raises `OverflowError`; `UnicodeDecodeError`/`UnicodeEncodeError` carry only CPython's
 message text; `bytes % dict` (the `%(key)` form) is unsupported; `str(b, encoding)`, `memoryview`
 and the buffer protocol are not implemented (`buffer_info()` above is the only address accessor). See
 [05-stdlib/scope-triage.md](../05-stdlib/scope-triage.md).
@@ -1037,9 +1035,5 @@ be named statically).
   `__getitem__` / `__setitem__` glue operators for custom reference types.
 - [control-flow.md](../03-semantics/control-flow.md) — iteration via range-based
   `for`.
-- [../05-stdlib/scope-triage.md](../05-stdlib/scope-triage.md) —
-  `OrderedDict`, built as self-hosted stdlib Python on top of `list`/`dict`;
-  and `set`/`frozenset`'s stdlib-layer set-algebra methods built on §7's
-  core primitives.
 - [../05-stdlib/tuple.md](../05-stdlib/tuple.md) — `tuple`'s stdlib-layer
   methods (`count`/`index`) built on [tuple.md](tuple.md)'s core.

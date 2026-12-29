@@ -14,11 +14,7 @@
 Once the sequence surface specified in
 [../02-runtime-library/tuple.md §4](../02-runtime-library/tuple.md) exists,
 `tuple.count(value)` and `tuple.index(value[, start[, stop]])` are ordinary
-NatPy-stdlib Python functions written against it, dispatched via the
-ordinary stdlib Python — no further compiler-native work
-needed. These are (c)-classified in [scope-triage.md](scope-triage.md),
-built on top of the (b)-classified core the runtime-library document
-specifies.
+NatPy-stdlib Python functions written against it, with no further work in the compiler.
 
 On a fixed `tuple[T0, ..., Tn]` — a `std::tuple`, with no stdlib class to host
 methods — the two are lowered by the compiler instead
@@ -34,8 +30,7 @@ This mirrors the `str` precedent exactly: `str`'s core
 while `.upper()`/`.split()`/`.join()` and the rest of its ~30 methods are
 ordinary stdlib Python (see
 [`../04-compiler-internals/cpp-glue.md`](../04-compiler-internals/cpp-glue.md)
-for the `__emit_cpp__` mechanism that bridges into C++ storage) and
-[scope-triage.md](scope-triage.md)).
+for the `__emit_cpp__` mechanism that bridges into C++ storage).
 
 ## See also
 
@@ -43,7 +38,5 @@ for the `__emit_cpp__` mechanism that bridges into C++ storage) and
   `tuple`'s core backing (backend mapping, value-type treatment, sequence
   primitives) that this document's methods are built on.
 - [overview.md](overview.md) — the rubric `tuple`'s core clears (§2).
-- [scope-triage.md](scope-triage.md) — where `tuple`'s methods and its
-  `frozenset` dependent are classified.
 - [module-resolution.md](module-resolution.md) — the stdlib module
   resolution mechanism these methods live under.

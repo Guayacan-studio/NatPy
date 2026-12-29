@@ -1,6 +1,6 @@
 #pragma once
 
-// hash()/id()/abs()/round()/pow() (05-stdlib/scope-triage.md Tier B: a small,
+// hash()/id()/abs()/round()/pow() (05-stdlib/builtins.md §4: a small,
 // bounded set of compiler-recognized intrinsics, in the same spirit as
 // today's len/isinstance/print/str/repr). checker.cpp/emit_source.cpp
 // recognize these by literal name; this header is the actual leaf C++.

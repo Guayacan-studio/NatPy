@@ -834,7 +834,7 @@ bool is_recognized_external_module(const std::string& module) {
     // (sema/types.cpp's resolve_name), not real compiled content --
     // `types.py` has no NatPy-native runtime object to back a
     // `ModuleType`/`FunctionType`/etc. import against (05-stdlib/
-    // scope-triage.md's "no VM/no introspection" rubric, same reasoning as
+    // scope-triage.md: there is no introspection, same reasoning as
     // `sys`/`os`). `copy` joins for the same reason `dataclasses` does:
     // `deepcopy` is a leaf compiler intrinsic recognized purely by its bare
     // call-site name (sema/checker.cpp's type_of_call, runtime/python/

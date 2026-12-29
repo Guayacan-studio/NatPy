@@ -6,7 +6,7 @@
 #   `int|float * td`, unary `-`/`+`/abs(), comparisons, and date/datetime
 #   `+`/`-` with a timedelta on either side. Includes the round-half-even
 #   ties of `td / int` and `td * float`.
-# exercises: 05-stdlib/scope-triage.md (datetime row),
+# exercises: 05-stdlib/scope-triage.md,
 #   03-semantics/functions-and-calls.md §11
 
 from __future__ import annotations

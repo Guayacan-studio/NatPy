@@ -811,7 +811,7 @@ def run_fuzz(natpy: str, count: int, cpus: int) -> tuple[str, str, str]:
 
 def run_fuzz_programs(args, cpus: int) -> tuple[str, str, str]:
     """Runs tests/fuzz/fuzz_programs.py over the same few programs every time: a change is judged by what it did, not by
-    the luck of a draw. A longer run with other seeds is a command of its own (testing.md §6a)."""
+    the luck of a draw. A longer run with other seeds is a command of its own (testing.md §7)."""
     env = _script_env(cpus)
     if "LLVM_PROFILE_FILE" in env:
         env["LLVM_PROFILE_FILE"] = os.devnull

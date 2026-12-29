@@ -269,7 +269,7 @@ inline std::string apple_supported_platform(std::string_view target) {
 }
 
 /// Why shared linkage is not offered for `target`, nullopt when it is: console modules (PRX, NRO) and Android
-/// cannot be designed or verified without their SDKs and devices (shared-libraries.md §5).
+/// cannot be designed or verified without their SDKs and devices (shared-libraries.md §4).
 inline std::optional<std::string> shared_linkage_unsupported(std::string_view target) {
     for (std::string_view prefix : {"ps4", "ps5", "switch", "android"}) {
         if (target.substr(0, prefix.size()) == prefix) {

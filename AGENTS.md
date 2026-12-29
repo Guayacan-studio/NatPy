@@ -296,9 +296,8 @@ The document map:
   library root, where it is found (search directories, a virtual
   environment, the fixed directory), derived flavor selection and the
   version check, interface-only runs, `--no-stdlib`.
-- [`docs/05-stdlib/scope-triage.md`](docs/05-stdlib/scope-triage.md) — the
-  per-type/per-module decision record against CPython's `stdtypes.html` and
-  `Lib/`, and the modules NatPy does not provide. A module's own docstring says what it covers and where it differs.
+- [`docs/05-stdlib/scope-triage.md`](docs/05-stdlib/scope-triage.md) — what
+  of CPython's builtins and `Lib/` NatPy provides, what it leaves out and why, and what to use instead. A module's own docstring says what it covers and where it differs.
 - [`docs/05-stdlib/tuple.md`](docs/05-stdlib/tuple.md) — `tuple`'s
   stdlib-layer methods (`count`/`index`), written as ordinary stdlib Python
   over the core specified in
@@ -653,7 +652,7 @@ See [`docs/02-runtime-library/`](docs/02-runtime-library/) for full specificatio
 
 **Architecture:** `runtime/include/natpy_rt/` is thin generic storage. `runtime/python/natpy_stdlib/` provides the Python-visible surface (genuinely-compiled Python) bridging into RT storage via [`docs/04-compiler-internals/cpp-glue.md`](docs/04-compiler-internals/cpp-glue.md) primitives.
 
-**Not yet done:** Many stdlib methods remain unimplemented — see [`docs/05-stdlib/scope-triage.md`](docs/05-stdlib/scope-triage.md) for the full matrix.
+**Not provided:** see [`docs/05-stdlib/scope-triage.md`](docs/05-stdlib/scope-triage.md).
 
 ## Editing rules for this repo
 
@@ -764,6 +763,8 @@ files; this list exists so agents can spot them quickly:
 - **`isinstance(x, P)` of a `@runtime_checkable` Protocol finds the classes that derive from it** -- a class with
   exactly its methods, in the protocol's module or one that imports it, is made to; a test that any other class with its
   members would fail is a compile error (runtime-type-info.md §5b)
+- **A slot typed as a Protocol without `@runtime_checkable` takes only classes that derive from it** -- a class that merely
+  has its methods is a compile error there; as a type parameter's bound, having them is enough (generics.md §3)
 - **A union type (`A | B`) is legal only in a parameter annotation** — pure
   compile-time overload sugar (cartesian expansion into one C++ overload per
   arm combination), never a runtime tag/`std::variant`/shared representation;

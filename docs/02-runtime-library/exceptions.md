@@ -106,7 +106,7 @@ this is an instance of. Every *other* standard exception (`ArithmeticError`,
 an ordinary self-hosted `natpy_stdlib/builtins.py` class inheriting one of
 these, implicitly imported into every module the same as any other
 `builtins` symbol — see
-[05-stdlib/scope-triage.md](../05-stdlib/scope-triage.md).
+[05-stdlib/builtins.md §2](../05-stdlib/builtins.md).
 
 Because the eight have no compiled class interface, the checker knows them by
 their fixed place in this hierarchy: a value typed as one of them has only
