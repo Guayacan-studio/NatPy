@@ -436,7 +436,7 @@ def bundles(args) -> None:
     named = [a for a in static if a not in ("-o", "c.a")]
     commands = scene.run(*named, "--lib-name", "named", "--rebuild-pch", sources=consumer_source)
     check(with_arg(commands, "libnamed.a"), "--lib-name names the archive")
-    scene.run(*static, "--clean", sources=consumer_source, code=1, expect="archiver failed with exit code", FAKE_TOOL_FAIL="c.a")
+    scene.run(*static, "--clean", sources=consumer_source, code=3, expect="archiver failed with exit code", FAKE_TOOL_FAIL="c.a")
     scene.run(*consumer, sources=consumer_source, code=1, expect="is static but this build links shared")
     for part in ("src/plain/__init__.cpp", "include/plain/__init__.h"):
         held = (bundle / part).read_text(encoding="utf-8")
