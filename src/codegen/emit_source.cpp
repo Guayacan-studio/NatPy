@@ -12891,12 +12891,13 @@ private:
     }
 
     // Whether a comprehension's loop calls `__iter__` on the value of `source`, where a class's own may have effects: not
-    // for an iterator, nor for what the loop reads by itself or a generator `__iter__`, which starts at the first item.
+    // for an iterator, nor for what the loop reads by itself, the view of a dict included, or a generator `__iter__`, which starts
+    // at the first item.
     bool iterates_by_protocol(const TypedNode& source) const {
         return !source.annotations.is_range_ctor_call && !source.annotations.iter_dunder_is_generator &&
                !is_generator(source.type) && !is_core_type(source.type, "tuple") &&
                !is_builtin(source.type, {"list", "dict", "set", "frozenset", "str", "type"}) &&
-               !is_builtin_iterator_type(source.type, ctx_);
+               !is_builtin_iterator_type(source.type, ctx_) && dict_view(source).empty();
     }
 
     // An argument that arguments_before_items evaluated into a local, which its one reader takes; any other as it is.
