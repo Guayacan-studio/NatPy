@@ -15,6 +15,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import linker
+
 PRELUDE = '''from __future__ import annotations
 
 from collections.abc import Callable, Sequence
@@ -191,7 +193,8 @@ def main() -> int:
     src, _ = program(built)
     path = work / "accepted.py"
     path.write_text(src, encoding="utf-8")
-    cmd = [args.natpy, str(path), "--no-gc", "-O0", "--out-dir", str(work / "out"), "-o", str(work / "accepted")]
+    cmd = [args.natpy, str(path), "--no-gc", "-O0", "--out-dir", str(work / "out"), "-o", str(work / "accepted"),
+           *linker.NATPY_FLAGS]
     if args.cxx:
         cmd += ["--cxx", args.cxx]
     if args.windows_toolchain:

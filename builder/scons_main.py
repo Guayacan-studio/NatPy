@@ -1291,7 +1291,11 @@ def main() -> None:
     env.Clean(test_shared_cmd, str(directories.build_root / "test-work-shared"))
 
     # --- 3b: the hand-written C++ unit tests --------------------------------
+    # The tests' linker (tests/harness/linker.py).
+    test_link_flags = (["-fuse-ld=lld"] if request.host_platform == HostPlatform.LINUX
+                       and request.toolchain == ToolchainKind.CLANG and shutil.which("ld.lld") else [])
     unit_test_env = natpy_env.Clone()
+    unit_test_env.Append(LINKFLAGS=test_link_flags)
     unit_test_obj_dir = directories.obj_dir / "unit_tests"
 
     # A source shared by several tests is compiled once: every test links the same object node.
@@ -1376,6 +1380,7 @@ def main() -> None:
             target=str(directories.output_dir / name),
             source=objects + natpy_objects[1:] + windows_resources + cpython_ast_lib,
             LIBS=link_libs,
+            LINKFLAGS=link_env["LINKFLAGS"] + test_link_flags,
         )
 
     driver_bundles_test = _link_against_natpy("driver_bundles_test")
@@ -1422,6 +1427,7 @@ def main() -> None:
     # The runtime compiles here with the RTTI setting emitted code gets (compile_rtti, runtime-type-info.md §8):
     # off except where libc++ compares exception typeinfo by address (the macOS host).
     for rt_env in (runtime_test_env_gc, runtime_test_env_no_gc):
+        rt_env.Append(LINKFLAGS=test_link_flags)
         if request.toolchain == ToolchainKind.MSVC:
             rt_env["CXXFLAGS"] = [f for f in rt_env["CXXFLAGS"] if f != "/GR"] + ["/GR-"]
         elif request.target_platform != request.target_platform.MACOS_DESKTOP:

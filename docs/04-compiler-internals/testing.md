@@ -352,8 +352,9 @@ one that reads what an earlier one wrote (a file, a module variable) builds
 it itself. A test that is slow on its own is split in ranges, one test each
 (`tests/cases/str_unicode.py`'s every-code-point checksums), so the shards
 share its work.
-On Linux the aggregate is linked with `lld` where `ld.lld` is on `PATH`: GNU ld takes over 15 GB of memory for the
-instrumented program, more than a CI machine has.
+On Linux every test program, the C++ unit tests included, is linked with `lld` where `ld.lld` is on `PATH`
+(`tests/harness/linker.py`): GNU ld takes over 15 GB of memory for the instrumented aggregate, more than a CI machine
+has.
 
 ### Dual memory-model backend runs
 

@@ -23,6 +23,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import linker
 from bundle_e2e_common import REPO_ROOT, add_common_args, reset_workdir, run_cmd, short_work_directory, toolchain_flag
 from native_shared import RUN_TIMEOUT_SECONDS, default_cxx
 
@@ -63,7 +64,7 @@ def compile_host(args, source: Path, exe: Path, compile_flags: list[str], link: 
     else:
         language = ["-x", "c"] if c_language else ["-std=c++20"]
         system = ["-ldl"] if sys.platform.startswith("linux") else []
-        command = [cxx, *language, *compile_flags, str(source), "-x", "none", *link, "-pthread", *system, "-o",
+        command = [cxx, *language, *compile_flags, str(source), "-x", "none", *linker.CXX_FLAGS, *link, "-pthread", *system, "-o",
                    str(exe)]
     print(f"[{TAG}] running: " + " ".join(command))
     proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=exe.parent)

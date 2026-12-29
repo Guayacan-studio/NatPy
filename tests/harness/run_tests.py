@@ -28,6 +28,7 @@ import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import linker  # noqa: E402
 from child_process import run_captured  # noqa: E402
 from directives import STAGES, Fixture, has_directive_header, parse_case_file, parse_project_file  # noqa: E402
 from scheduler import Job, Scheduler, default_memory_budget_mb, machine_cpus  # noqa: E402
@@ -523,15 +524,14 @@ def _extra_flags(args, linkage: str = "static", cpus: int = 1) -> list[str]:
 
 
 def _build_flags(args, fx: Fixture) -> list[str]:
-    """The flags of a fixture build only: the compile cache the run shares (pipeline.md §7b), and unity translation
-    units for the aggregate, whose hundreds of modules otherwise each pay for the stdlib headers they include."""
-    flags: list[str] = []
+    """The flags of a fixture build only: the linker, the compile cache the run shares (pipeline.md §7b), and unity
+    translation units for the aggregate, whose hundreds of modules otherwise each pay for the stdlib headers they
+    include."""
+    flags = list(linker.NATPY_FLAGS)
     if getattr(args, "compile_cache", None):
         flags += ["--compile-cache", str(args.compile_cache)]
     if fx.name == CASES_AGGREGATE_NAME:
         flags += ["--unity-build", str(AGGREGATE_UNITY_SIZE)]
-        if sys.platform.startswith("linux") and shutil.which("ld.lld"):
-            flags += ["--ldflag", "-fuse-ld=lld"]  # GNU ld takes over 15 GB to link the instrumented program
     return flags
 
 
@@ -819,7 +819,7 @@ def run_fuzz_programs(args, cpus: int) -> tuple[str, str, str]:
     proc = _run_capture(
         [sys.executable, str(FUZZ_PROGRAMS_SCRIPT), "--natpy", args.natpy, "--cxx", args.cxx, *toolchain_args,
          "--seed", "1", "-n", str(args.fuzz_programs), "-j", str(max(1, cpus)),
-         "--out", str(Path(args.workdir) / "fuzz-findings")],
+         "--out", str(Path(args.workdir) / "fuzz-findings"), *(f"--natpy-flag={flag}" for flag in linker.NATPY_FLAGS)],
         timeout=None, env=env, cwd=REPO_ROOT,
     )
     return _script_result(proc)

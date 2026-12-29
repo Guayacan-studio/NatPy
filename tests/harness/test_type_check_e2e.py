@@ -25,6 +25,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import linker
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 SRC = '''from __future__ import annotations
@@ -280,7 +282,7 @@ def check_directory(args: argparse.Namespace) -> list[str]:
     for path in paths:
         (src / path.name).write_text(accepted_part(path), encoding="utf-8")
     cmd = [args.natpy, str(src), "--main", paths[0].stem, "--no-gc", "-O0", "--out-dir", str(src / "out"),
-           "-o", str(src / "program")]
+           "-o", str(src / "program"), *linker.NATPY_FLAGS]
     if args.cxx:
         cmd += ["--cxx", args.cxx]
     if args.windows_toolchain:
