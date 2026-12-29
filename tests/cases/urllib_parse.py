@@ -2,7 +2,7 @@
 # summary: urllib.parse against the CPython oracle: quote/quote_plus/unquote/unquote_plus/unquote_to_bytes,
 #          urlencode/parse_qs/parse_qsl, urlsplit/urlparse/urlunsplit/urlunparse (components, userinfo/host/port,
 #          scheme lowercasing, control-character stripping), urljoin (the RFC 3986 reference cases) and urldefrag
-# exercises: 05-stdlib/modules.md's `urllib.parse` row
+# exercises: runtime/python/natpy_stdlib/urllib/parse.py
 #
 # The literals are what a live CPython computes; the harness oracle re-runs the file under CPython as well.
 

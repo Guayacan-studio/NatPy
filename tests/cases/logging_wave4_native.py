@@ -5,7 +5,7 @@
 #   sys.exc_info()) and the Formatter appends `str(exc)` with no traceback;
 #   the module-level helpers configuring the root logger exactly once; and
 #   the rotating handlers, which CPython keeps in `logging.handlers`.
-# exercises: 05-stdlib/modules.md's `logging` row (Wave 4) -- deviations 4 and 8
+# exercises: runtime/python/natpy_stdlib/logging.py -- deviations 4 and 8
 
 from __future__ import annotations
 import io

@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: array.array-style packed numeric buffers -- one uniform array[T]
 #   class over the full b/B/h/H/i/I/l/L/q/Q/f/d typecode table
-# exercises: 05-stdlib/modules.md's `array` row (redo of the earlier
+# exercises: runtime/python/natpy_stdlib/array.py (redo of the earlier
 #   array_f/array_i two-class design), the compiler's literal-typecode
 #   dispatch (sema/checker.cpp's `array(...)` handling)
 

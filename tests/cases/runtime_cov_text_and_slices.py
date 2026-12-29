@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: every bound of a slice in both directions, the final sigma rule after each ignorable character, casing at the
 #   edges of the ASCII letters, identifiers, zlib's limits
-# exercises: 02-runtime-library/collections.md, 02-runtime-library/strings.md, 05-stdlib/modules.md
+# exercises: 02-runtime-library/collections.md, 02-runtime-library/strings.md, 05-stdlib/scope-triage.md
 
 from __future__ import annotations
 import zlib

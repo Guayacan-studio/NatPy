@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: math, statistics, random and time at their edges -- NaN and infinity in every function that lets them through,
 #   overflow, integer products near 64 bits, too little data, refused arguments, and the module-level generators
-# exercises: 05-stdlib/modules.md's `math`, `statistics`, `random` and `time` rows
+# exercises: runtime/python/natpy_stdlib/math.py, runtime/python/natpy_stdlib/statistics.py, runtime/python/natpy_stdlib/random.py, runtime/python/natpy_stdlib/time.py
 
 from __future__ import annotations
 import math

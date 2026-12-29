@@ -1,6 +1,6 @@
 #pragma once
 
-// Platform glue for `os.py` (docs/05-stdlib/modules.md): environment, the
+// Platform glue for `os.py`: environment, the
 // fd layer, the filesystem namespace, metadata/traversal, and process
 // control.
 //

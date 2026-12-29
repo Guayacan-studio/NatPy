@@ -8,7 +8,7 @@
 #          byte match against real-CPython `os`/`os.path` behavior
 #          (differential).
 # exercises: 03-semantics/dunder-methods.md's `__fspath__`,
-#            05-stdlib/modules.md's `os` row (os.path / os.fspath / os.PathLike)
+#            runtime/python/natpy_stdlib/os.py (os.path / os.fspath / os.PathLike)
 
 from __future__ import annotations
 import os

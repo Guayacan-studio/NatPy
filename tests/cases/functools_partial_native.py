@@ -8,7 +8,7 @@
 #   fixture that names it directly can't import cleanly under the CPython
 #   oracle the way a `kind=case` fixture must (see functools.py's own
 #   module docstring for why `partial` is scoped to exactly this shape).
-# exercises: 05-stdlib/modules.md functools row, 05-stdlib/scope-triage.md
+# exercises: runtime/python/natpy_stdlib/functools.py, 05-stdlib/scope-triage.md
 #   itertools/functools/collections table, functions-and-calls.md §7
 #   (__call__ lowering to operator())
 

@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: the timeouts, misuse errors and broken states of locks, conditions, semaphores and barriers, threads that
 #   are daemons, have no target or name themselves, and atexit.unregister of what was never registered
-# exercises: 03-semantics/concurrency.md, 05-stdlib/modules.md
+# exercises: 03-semantics/concurrency.md, 05-stdlib/scope-triage.md
 
 from __future__ import annotations
 import atexit

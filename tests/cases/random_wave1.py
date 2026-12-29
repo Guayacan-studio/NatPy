@@ -4,7 +4,7 @@
 #   `_random`/Mersenne-Twister core (see runtime/include/natpy_rt/random.h
 #   and runtime/python/natpy_stdlib/random.py for the full feasibility
 #   record and per-method accounting).
-# exercises: 05-stdlib/modules.md `random` row
+# exercises: runtime/python/natpy_stdlib/random.py
 
 from __future__ import annotations
 import math

@@ -23,8 +23,7 @@ unrelated to this model.
 | `threading.Event` | `std::mutex` + `std::condition_variable` + `bool` |
 
 The primitives live in `runtime/include/natpy_rt/threading.h`; the Python
-surface is `runtime/python/natpy_stdlib/threading.py`
-([05-stdlib/modules.md §8](../05-stdlib/modules.md)).
+surface is `runtime/python/natpy_stdlib/threading.py`.
 
 ## 2. Why native threads are sound on both memory backends
 
@@ -192,5 +191,5 @@ shared NatPy objects is real:
   generator/coroutine lowering that is *not* a concurrency runtime (§3).
 - [dunder-methods.md §9](dunder-methods.md) — `with` / `__enter__` /
   `__exit__` desugaring, used by `with lock:`.
-- [05-stdlib/modules.md §8](../05-stdlib/modules.md) — the `threading`
+- `runtime/python/natpy_stdlib/threading.py` — the `threading`
   module's implemented surface and scope.

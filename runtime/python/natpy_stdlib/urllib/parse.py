@@ -1,6 +1,6 @@
 # Portions derived from CPython 3.14 (Lib/urllib/parse.py), Copyright (c) 2001 Python Software Foundation;
 # All Rights Reserved. Used under the PSF License Agreement Version 2: see NOTICE.
-"""urllib.parse -- URL parsing and quoting (docs/05-stdlib/modules.md's `urllib.parse` row).
+"""urllib.parse -- URL parsing and quoting.
 
 CPython 3.14's `Lib/urllib/parse.py` for `str` URLs, ported to ordinary NatPy
 Python: percent-encoding (``quote``, ``quote_plus``, ``quote_from_bytes``,

@@ -1,6 +1,6 @@
 #pragma once
 
-// Platform glue for `atexit.py` (docs/05-stdlib/modules.md Wave 4).
+// Platform glue for `atexit.py`.
 //
 // Callbacks are held in a C++ `std::vector<std::function<void()>>`, not a
 // NatPy `list[Callable[[], None]]`: `list[T]` requires `T` to be

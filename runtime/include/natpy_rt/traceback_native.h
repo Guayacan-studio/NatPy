@@ -1,6 +1,6 @@
 #pragma once
 
-// Text rendering of an in-flight or held exception for `traceback.py` (docs/05-stdlib/modules.md's `traceback` row).
+// Text rendering of an in-flight or held exception for `traceback.py` (runtime/python/natpy_stdlib/traceback.py).
 // NatPy keeps no frames, so a rendered exception is the "Type: message" line CPython prints last, preceded by the
 // `cause` / `context` chain with CPython's connecting sentences. `natpy_rt_current_exception_text` reads the exception
 // being handled (natpy_handled_exception), which a handler body -- and every function it calls -- sees.

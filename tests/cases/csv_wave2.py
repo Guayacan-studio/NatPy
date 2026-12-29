@@ -2,7 +2,7 @@
 # summary: csv.reader/writer/DictReader/DictWriter against the CPython oracle -- basic/quoted/escaped/empty
 #          fields, quoted fields spanning physical lines (list of lines and text streams), CRLF, dialects and
 #          dialect knobs, errors, line_num/next(), writer quoting modes, dict rows
-# exercises: 05-stdlib/modules.md's `csv` row
+# exercises: runtime/python/natpy_stdlib/csv.py
 
 from __future__ import annotations
 import csv

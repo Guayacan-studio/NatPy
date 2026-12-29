@@ -1964,7 +1964,7 @@ private:
         return std::nullopt;
     }
 
-    // `copy.deepcopy(x) -> T` (05-stdlib/modules.md's `copy` row,
+    // `copy.deepcopy(x) -> T` (runtime/python/natpy_stdlib/copy.py,
     // 01-type-system/dataclasses.md's field-order primitive): decides,
     // purely from `type`'s *static* shape, whether deepcopy's codegen
     // (emit_source.cpp's emit_deepcopy_value, kept in lockstep with this
@@ -18120,7 +18120,7 @@ private:
             return type_of_constructor_call_for_tid(array_tid, "array", expr, node, pos_ast, kw_args);
         }
         if (fname == "deepcopy") {
-            // copy.deepcopy(x) -> T (05-stdlib/modules.md's `copy` row):
+            // copy.deepcopy(x) -> T (runtime/python/natpy_stdlib/copy.py):
             // a leaf compiler intrinsic recognized by bare call-site
             // name, exactly like `asdict`/`astuple`/`replace` above --
             // NatPy has no runtime-polymorphic dispatch over an
@@ -18291,7 +18291,7 @@ private:
         return expr.kind() == "Name" || (expr.kind() == "Attribute" && is_name_path(expr.node("value")));
     }
 
-    // `f.cache_info()` and `f.cache_clear()` (05-stdlib/modules.md); nullopt for any other call.
+    // `f.cache_info()` and `f.cache_clear()`; nullopt for any other call.
     std::optional<std::optional<ResolvedType>> type_of_lru_cache_call(const AstNode& func, const AstNode& call,
                                                                       TypedNode& node) {
         const std::string attr = func.kind() == "Attribute" ? func.string_field("attr").value_or("") : "";

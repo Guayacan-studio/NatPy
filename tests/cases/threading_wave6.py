@@ -6,7 +6,7 @@
 #          threads incrementing a Lock-guarded shared counter to an exact
 #          total (CPython reaches the same total via the GIL; NatPy via a
 #          real std::mutex).
-# exercises: 05-stdlib/modules.md's `threading` row; docs/03-semantics/concurrency.md
+# exercises: runtime/python/natpy_stdlib/threading.py; docs/03-semantics/concurrency.md
 
 from __future__ import annotations
 

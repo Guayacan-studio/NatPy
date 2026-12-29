@@ -1,5 +1,4 @@
-"""zlib -- checksums and one-shot DEFLATE compression/decompression
-(05-stdlib/modules.md's `zlib` row).
+"""zlib -- checksums and one-shot DEFLATE compression/decompression.
 
 A leaf compiler-native binding: CPython's `zlib` is C-only with no
 pure-Python fallback, so this binds against vendored **miniz**

@@ -2,7 +2,7 @@
 # summary: every way to reach the nested module `os.path` -- `import os` + `os.path.f()`, `import os.path`,
 #          `from os import path`, `import os as o` + `o.path.f()`, `import os.path as osp`, and a
 #          module-qualified constant (`os.path.sep`) -- all bind the same module
-# exercises: 03-semantics/modules.md (§2a), 05-stdlib/modules.md's `os.path` row
+# exercises: 03-semantics/modules.md (§2a), runtime/python/natpy_stdlib/os/path.py
 from __future__ import annotations
 
 import os

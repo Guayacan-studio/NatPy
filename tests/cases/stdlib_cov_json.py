@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: json -- constants that are not finite, words cut short, keys of every type sorted and skipped, hooks on empty
 #   objects, and containers written with a default hook, without the circular check and nested past any limit
-# exercises: 05-stdlib/modules.md's `json` row
+# exercises: runtime/python/natpy_stdlib/json.py
 
 from __future__ import annotations
 import json

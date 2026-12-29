@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: re has no matching engine -- compile/match/search/fullmatch/findall/finditer/sub/split and the Pattern
 #   methods raise NotImplementedError with one message that says so
-# exercises: 05-stdlib/modules.md's `re` row
+# exercises: runtime/python/natpy_stdlib/re.py
 
 from __future__ import annotations
 import re

@@ -4,7 +4,7 @@
 #          readline/readlines/iteration/read(size), tell/seek, context managers, error classes, large non-ASCII
 #          files (line iteration must be linear), csv over a real file with multi-line cells, and Path.open/
 #          read_text/write_text/touch
-# exercises: 05-stdlib/modules.md's `io` row, 05-stdlib/modules.md's `pathlib` row
+# exercises: runtime/python/natpy_stdlib/io.py, runtime/python/natpy_stdlib/pathlib.py
 
 from __future__ import annotations
 import csv

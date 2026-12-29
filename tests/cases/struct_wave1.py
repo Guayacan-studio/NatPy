@@ -1,6 +1,6 @@
 # natpy-test: kind=case expect=run
 # summary: struct.pack/unpack/unpack_from/calcsize over the format-char subset
-# exercises: 05-stdlib/modules.md's `struct` row, 04-compiler-internals/cpp-glue.md
+# exercises: runtime/python/natpy_stdlib/struct.py, 04-compiler-internals/cpp-glue.md
 
 from __future__ import annotations
 import struct

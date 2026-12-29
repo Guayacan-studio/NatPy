@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: str/bytes hashing (cached, word-at-a-time), str.isascii, BufferedReader read-ahead with tell/seek,
 #   FileIO.read, bytes/bytearray concatenation, and glob patterns with many stars that fail to match
-# exercises: 05-stdlib/modules.md
+# exercises: 05-stdlib/scope-triage.md
 from __future__ import annotations
 import io
 import os

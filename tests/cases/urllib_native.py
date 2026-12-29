@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: urllib.parse.urlencode_pairs -- the list-of-pairs form of CPython's urlencode, a separate function here
 #   because one static signature cannot take both a mapping and a list of pairs
-# exercises: 05-stdlib/modules.md's `urllib.parse` row
+# exercises: runtime/python/natpy_stdlib/urllib/parse.py
 
 from __future__ import annotations
 import urllib.parse as up

@@ -1,7 +1,6 @@
 """threading -- native OS threads and their synchronization primitives.
 
-NatPy's threading model is **native OS threads** (05-stdlib/modules.md's
-`threading` row; full design record in
+NatPy's threading model is **native OS threads** (full design record in
 [docs/03-semantics/concurrency.md](../../../docs/03-semantics/concurrency.md)):
 
 - `threading.Thread`  lowers to a real `std::thread`.

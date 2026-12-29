@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: os and shutil at their edges -- the process environment, descriptors and pipes that fail, os.popen's stream,
 #   renames that prune, walk over links and missing directories, which, and copies, moves and deletions that are refused
-# exercises: 05-stdlib/modules.md's `os` and `shutil` rows
+# exercises: runtime/python/natpy_stdlib/os.py, runtime/python/natpy_stdlib/shutil.py
 
 from __future__ import annotations
 import io

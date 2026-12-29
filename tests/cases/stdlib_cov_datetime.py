@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: datetime -- the clock, timestamps before 1970 and those that round to the next second, the last days of long
 #   cycles, ordering, ordinals and ISO text that is refused, and timedelta division both ways
-# exercises: 05-stdlib/modules.md's `datetime` row
+# exercises: runtime/python/natpy_stdlib/datetime.py
 
 from __future__ import annotations
 import time

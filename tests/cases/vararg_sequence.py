@@ -43,7 +43,7 @@ def test_vararg_concrete_empty_one_several() -> None:
 
 # ---------------------------------------------------------------------------
 # Concrete element type (`object`): heterogeneous-via-erasure, matching
-# struct.pack's real need (docs/05-stdlib/modules.md's struct row).
+# struct.pack's real need (runtime/python/natpy_stdlib/struct.py).
 # ---------------------------------------------------------------------------
 
 def describe_all(*values: object) -> str:

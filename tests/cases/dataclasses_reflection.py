@@ -4,7 +4,7 @@
 #   dataclasses, including an inherited @value_type base field; replace()
 #   evaluates its instance once and its overrides in source order, converts
 #   each override to its field's type, and works on `self` and on generics
-# exercises: 01-type-system/dataclasses.md, 05-stdlib/modules.md wave 0
+# exercises: 01-type-system/dataclasses.md, 05-stdlib/scope-triage.md
 
 from __future__ import annotations
 from test_registry import ITestRegistry

@@ -1,6 +1,6 @@
 """copy -- deep-copy utilities (stub).
 
-NatPy's ``copy`` module (05-stdlib/modules.md's `copy` row). ``deepcopy`` is a
+NatPy's ``copy`` module. ``deepcopy`` is a
 leaf compiler intrinsic (like ``dataclasses``' ``is_dataclass``/``astuple``/
 ``asdict``/``replace``, see 01-type-system/dataclasses.md), recognized purely
 by its bare call-site name (``sema/checker.cpp``'s ``type_of_call``) -- a real

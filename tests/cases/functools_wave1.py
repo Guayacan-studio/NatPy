@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: functools.reduce (left fold, initial-value handling, empty-iterable
 #   TypeError)
-# exercises: 05-stdlib/modules.md functools row, 05-stdlib/scope-triage.md
+# exercises: runtime/python/natpy_stdlib/functools.py, 05-stdlib/scope-triage.md
 #   itertools/functools/collections table
 #
 # functools.partial/Partial are covered separately, in

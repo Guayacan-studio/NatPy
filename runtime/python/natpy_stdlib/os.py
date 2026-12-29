@@ -1,4 +1,4 @@
-"""os -- a scoped subset (docs/05-stdlib/modules.md).
+"""os -- a scoped subset.
 
 A deliberately bounded slice of CPython's `os`. Included: `os.path` (a
 real nested module), `os.fspath` / `os.PathLike`, `listdir`, the path

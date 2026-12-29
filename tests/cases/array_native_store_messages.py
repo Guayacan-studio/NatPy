@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: the exact OverflowError text of an `a[i] = v` store for the wider typecodes, which NatPy words
 #   from the C type's width (CPython's text differs: "Python int too large to convert to C long", ...)
-# exercises: 05-stdlib/modules.md's `array` row, array.array's native `setitem`
+# exercises: runtime/python/natpy_stdlib/array.py, array.array's native `setitem`
 
 from __future__ import annotations
 

@@ -3,7 +3,7 @@
 #   -- an unsupported one (including 'u'/'w', intentionally not implemented)
 #   is a compile-time error, not a runtime ValueError, because NatPy resolves
 #   the element width/signedness from the literal at compile time
-# exercises: 05-stdlib/modules.md's `array` row, sema/checker.cpp's
+# exercises: runtime/python/natpy_stdlib/array.py, sema/checker.cpp's
 #   `array(...)` literal-typecode dispatch
 # expect-error: array() unsupported typecode
 from __future__ import annotations

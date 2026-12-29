@@ -1,6 +1,6 @@
 # natpy-test: kind=case expect=run
 # summary: uuid module -- UUID value type and uuid4() random-UUID generation
-# exercises: 05-stdlib/modules.md §3 (uuid row)
+# exercises: 05-stdlib/scope-triage.md
 
 from __future__ import annotations
 

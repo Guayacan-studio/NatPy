@@ -7,7 +7,7 @@
 #   written to a real file on disk and read back through this module --
 #   genuinely differential, since real CPython's zipfile can open the exact
 #   same bytes.
-# exercises: 05-stdlib/modules.md's `zipfile` row (new module)
+# exercises: runtime/python/natpy_stdlib/zipfile.py (new module)
 
 from __future__ import annotations
 import os

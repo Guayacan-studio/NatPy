@@ -2,7 +2,7 @@
 # summary: copy.deepcopy -- the recursive-copy compiler intrinsic over
 #   primitives, list/dict/tuple containers, and @dataclass instances
 #   (including nested dataclasses and mutable dataclass fields)
-# exercises: 05-stdlib/modules.md `copy` row, 01-type-system/dataclasses.md's
+# exercises: runtime/python/natpy_stdlib/copy.py, 01-type-system/dataclasses.md's
 #   field-order primitive
 
 from __future__ import annotations

@@ -2,7 +2,7 @@
 # summary: platform.system() -- returns 'Windows' / 'Darwin' / 'Linux',
 #          bit-identical to CPython on those three. Oracle-differential:
 #          both runs execute on the same OS, so both return the same string.
-# exercises: 05-stdlib/modules.md's `platform` row
+# exercises: runtime/python/natpy_stdlib/platform.py
 
 from __future__ import annotations
 import platform

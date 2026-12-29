@@ -1,6 +1,6 @@
 #pragma once
 
-// Platform glue for `sys.py` (docs/05-stdlib/modules.md Wave 4).
+// Platform glue for `sys.py`.
 //
 // Holds the process argument vector. natpy_rt_process_init records the argv it is given; a host that starts the
 // runtime without one (a shared library's init entry called with none) gets the platform's own snapshot instead.

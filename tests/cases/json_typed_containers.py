@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: json.dumps of containers of any element type, held in an object or not: typed lists, dicts, tuples,
 #   OrderedDict, non-str keys, hooks, indent, separators and sort_keys
-# exercises: 05-stdlib/modules.md
+# exercises: 05-stdlib/scope-triage.md
 
 from __future__ import annotations
 

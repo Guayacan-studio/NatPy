@@ -1,8 +1,5 @@
 """time -- clocks and broken-down time, over ``<chrono>`` / ``<ctime>``.
 
-Landed early (ahead of its Wave 7 slot) because Wave 4's ``logging`` and
-Wave 5's ``threading`` need timestamps and ``sleep``.
-
 Implemented surface:
 
 * ``time() -> float`` / ``time_ns() -> int`` -- wall clock, seconds /

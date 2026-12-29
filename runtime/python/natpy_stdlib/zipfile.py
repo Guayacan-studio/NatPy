@@ -1,13 +1,12 @@
-"""zipfile -- read-only ZIP archive access, scoped to a real game's real use.
+"""zipfile -- read-only ZIP archive access, scoped to its common use.
 
-docs/05-stdlib/modules.md's `zipfile` row. Unlike most stdlib modules here,
-CPython's `zipfile` has no single C primitive to bind against -- it is
+Unlike most stdlib modules here, CPython's `zipfile` has no single C primitive to bind against -- it is
 built from scratch in ordinary NatPy Python, the same way as `struct.py`,
 over the two building blocks that already exist: `struct` (binary header
 packing/unpacking) and `zlib` (`crc32`/one-shot raw-DEFLATE `decompress`,
 `natpy_stdlib/zlib.py`, whose own docstring already anticipated this:
 "the format ZIP archive members actually store, so
-`zlib.decompress(member_bytes, -15)` is the shape `engine/zipfile.py`
+`zlib.decompress(member_bytes, -15)` is the shape a reader
 needs").
 
 Scope, deliberately narrow -- derived from a real game's actual (and only)

@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: stdlib parts only NatPy has or answers in its own way -- markers held as values, the re and
 #   unittest placeholders, names tempfile tries again, and arguments a static signature refuses
-# exercises: 05-stdlib/modules.md, 05-stdlib/scope-triage.md
+# exercises: 05-stdlib/scope-triage.md
 
 from __future__ import annotations
 import abc

@@ -5,7 +5,7 @@
 #   real interfaces a user class implements (one @abstractmethod each) --
 #   not erased-to-object markers anymore. `LiteralString` is gone entirely
 #   (NatPy can't track literal-string-ness). `IO` is a real class in io.py.
-# exercises: 05-stdlib/modules.md wave 0 (typing gaps),
+# exercises: 05-stdlib/scope-triage.md,
 #   01-type-system/classes-inheritance.md
 
 from __future__ import annotations

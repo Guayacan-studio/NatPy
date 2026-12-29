@@ -1,6 +1,6 @@
 # natpy-test: kind=case expect=run
 # summary: zipfile -- the stream open() returns (seeks, lines, what it refuses), and archives damaged one field at a time
-# exercises: 05-stdlib/modules.md's `zipfile` row
+# exercises: runtime/python/natpy_stdlib/zipfile.py
 
 from __future__ import annotations
 import io

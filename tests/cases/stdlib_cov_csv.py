@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: csv -- dialect options that are refused, escapes and line ends in every reader state, fields a writer must
 #   quote or cannot write, and DictReader / DictWriter rows that do not match their columns
-# exercises: 05-stdlib/modules.md's `csv` row
+# exercises: runtime/python/natpy_stdlib/csv.py
 
 from __future__ import annotations
 import csv

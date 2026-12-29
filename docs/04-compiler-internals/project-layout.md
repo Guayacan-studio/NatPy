@@ -315,7 +315,7 @@ NatPy/
 │                                 #   standalone/vendored build) into the small
 │                                 #   `natpy_miniz` static library, packaged alongside
 │                                 #   the stdlib bundle's slot (see
-│                                 #   05-stdlib/modules.md's `zlib` row and
+│                                 #   `runtime/python/natpy_stdlib/zlib.py` and
 │                                 #   third_party/miniz/README.md). A second object of
 │                                 #   miniz.c is linked into `natpy` itself: the wheel
 │                                 #   writer's ZIP backend (src/package/zip_writer.cpp).

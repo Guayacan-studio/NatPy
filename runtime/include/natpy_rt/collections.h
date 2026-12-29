@@ -1566,7 +1566,7 @@ public:
     std::atomic<Store*> store{nullptr};
 };
 
-// `functools.lru_cache`'s store (docs/05-stdlib/modules.md): the argument tuple keys the cached result, and once
+// `functools.lru_cache`'s store: the argument tuple keys the cached result, and once
 // `maxsize` entries are held the least recently used one goes first (`maxsize < 0`: unbounded, 0: nothing is kept).
 // Each cached function owns one for the life of the program; a lookup and an insertion each take the lock, the
 // function body itself runs outside it (it may call the cached function again).

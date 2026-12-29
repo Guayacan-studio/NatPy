@@ -7,7 +7,7 @@
 #          an executor whose last reference dies inside its own task, shutdown(wait=False)
 #          returning before a blocked task, and a parallel sum over disjoint ranges of an array('f').
 #          Oracle-differential: every check is order-independent or ordered by map itself.
-# exercises: 05-stdlib/modules.md's `concurrent.futures` row; docs/03-semantics/concurrency.md
+# exercises: runtime/python/natpy_stdlib/concurrent/futures.py; docs/03-semantics/concurrency.md
 
 from __future__ import annotations
 

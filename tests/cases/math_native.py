@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: math's 64-bit integer boundary -- factorial, comb, perm, lcm and prod raise OverflowError where CPython's
 #   arbitrary-precision int would return a big result -- plus the largest results that still fit
-# exercises: 05-stdlib/modules.md's `math` row
+# exercises: runtime/python/natpy_stdlib/math.py
 
 from __future__ import annotations
 import math

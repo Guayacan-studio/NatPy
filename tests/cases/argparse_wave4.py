@@ -8,7 +8,7 @@
 #   SystemExit with code 2. The value-level result API (`Namespace.get_*`)
 #   has no CPython counterpart, so it lives in argparse_wave4_native.py
 #   (kind=native-only) instead.
-# exercises: 05-stdlib/modules.md's `argparse` row (Wave 4)
+# exercises: runtime/python/natpy_stdlib/argparse.py
 
 from __future__ import annotations
 import argparse

@@ -1,14 +1,10 @@
 """logging -- event logging, a statically-typed subset of CPython's package.
 
-`modules.md` originally recommended a *flat, non-extensible* subset (module
--level ``debug``/``info``/... over one global level and one stream). This
-implementation is deliberately broader -- it ports the real
-logger/handler/formatter/filter object model -- but every piece that
+It ports the real logger/handler/formatter/filter object model, but every piece that
 CPython builds with a dynamic feature NatPy lacks (``setattr``/``getattr``,
 ``%``/``str.format``, ``sys.exc_info()``, ``**kwargs``, traceback objects,
 value-captured closures only) is reworked into the static subset. The
-deviations that follows from that are listed here in full and mirrored in
-`modules.md`'s ``logging`` row.
+deviations that follow from that are listed here in full.
 
 ## Implemented surface
 

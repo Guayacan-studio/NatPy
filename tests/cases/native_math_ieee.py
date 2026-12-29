@@ -7,7 +7,7 @@
 #   a user `@overload` with a body of its own (a free function and a method), and overloads whose parameters are
 #   the same C++ type (`cython.double` and `float`, explicit and union-expanded) emitted under distinct C++ names.
 #   Self-checked: `cython` is not importable under CPython, so this cannot be a differential fixture.
-# exercises: 03-semantics/functions-and-calls.md, 01-type-system/primitives.md, 05-stdlib/modules.md
+# exercises: 03-semantics/functions-and-calls.md, 01-type-system/primitives.md, 05-stdlib/scope-triage.md
 
 from __future__ import annotations
 

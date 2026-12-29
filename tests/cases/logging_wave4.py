@@ -9,7 +9,7 @@
 #   oracle-differential. (RotatingFileHandler + the exc= signature are in
 #   logging_wave4_native.py -- they diverge from CPython's module layout /
 #   signature.)
-# exercises: 05-stdlib/modules.md's `logging` row (Wave 4)
+# exercises: runtime/python/natpy_stdlib/logging.py
 
 from __future__ import annotations
 import io

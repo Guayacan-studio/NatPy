@@ -1,6 +1,6 @@
 # natpy-test: kind=case expect=run
 # summary: functools.partial(f, a, b, kw=c) with any number of bound positional and keyword arguments, over functions, classes, bound methods and Callable values -- the result is a Callable of the remaining positional parameters, bound values are evaluated once when partial is called, so a partial built in a loop or comprehension keeps that iteration's values
-# exercises: 03-semantics/functions-and-calls.md §12, 03-semantics/control-flow.md §2, 05-stdlib/modules.md functools row
+# exercises: 03-semantics/functions-and-calls.md §12, 03-semantics/control-flow.md §2, runtime/python/natpy_stdlib/functools.py
 
 from __future__ import annotations
 import functools

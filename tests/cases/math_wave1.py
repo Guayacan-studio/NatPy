@@ -3,7 +3,7 @@
 #   the float32-overloaded functions used as plain values (bound to a name, a sorted() key, map())
 #   and called with an IntEnum argument; `math.log` with a base raises CPython's exception per edge (base 1 divides
 #   by log(1) == 0: ZeroDivisionError; a base or value <= 0: ValueError)
-# exercises: 05-stdlib/modules.md §3 (Wave 1: math)
+# exercises: 05-stdlib/scope-triage.md
 
 from __future__ import annotations
 import math

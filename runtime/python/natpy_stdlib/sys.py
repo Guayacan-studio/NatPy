@@ -1,12 +1,10 @@
 """sys -- system-specific parameters and functions.
 
-`scope-triage.md` originally excluded ``sys`` wholesale: interpreter
-introspection (frames, ``getrecursionlimit``, ``settrace``, ``modules``,
-``path``, ...) is meaningless for an AOT-compiled native binary with no
-embedded interpreter. Wave 4 carves out the subset that *is* meaningful
+Interpreter introspection (frames, ``getrecursionlimit``, ``settrace``, ``modules``,
+``path``, ...) is not provided: it is meaningless for an AOT-compiled native binary with no
+embedded interpreter. What is here is the subset that *is* meaningful
 for a compiled program -- the process's argv, exit status, standard
-streams, and a handful of static platform facts -- because `logging` and
-`argparse` need it. Everything interpreter-shaped stays excluded.
+streams, and a handful of static platform facts.
 
 Implemented surface:
 

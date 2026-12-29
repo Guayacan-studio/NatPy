@@ -2,7 +2,7 @@
 # summary: StringIO, json and html.escape handle a long text in one pass; StringIO.write copied the whole buffer for
 #   every write, StringIO.readline and json's string scanner appended one character at a time to a growing str, and
 #   html.escape joined its pieces by repeated concatenation, so a 200 KB string cost tens of GB of copying
-# exercises: 05-stdlib/modules.md
+# exercises: 05-stdlib/scope-triage.md
 from __future__ import annotations
 import html
 import io

@@ -1,6 +1,6 @@
 # natpy-test: kind=case expect=run
 # summary: an explicitly subscripted constructor of a generic class whose __init__ is union-expanded -- array[float]('d', [1, 2]), array[int](...) and a user generic with an overloaded __init__
-# exercises: 01-type-system/generics.md, 01-type-system/unions.md, 05-stdlib/modules.md
+# exercises: 01-type-system/generics.md, 01-type-system/unions.md, 05-stdlib/scope-triage.md
 
 from __future__ import annotations
 

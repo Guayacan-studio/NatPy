@@ -1,7 +1,7 @@
 #pragma once
 
 // Shared RNG primitive backing `random.py`'s module-level convenience
-// functions (05-stdlib/modules.md `random` row) and `uuid.py`'s `uuid4()`,
+// functions (runtime/python/natpy_stdlib/random.py) and `uuid.py`'s `uuid4()`,
 // plus the per-instance engine backing `random.py`'s `Random` class.
 //
 // ---------------------------------------------------------------------
@@ -54,7 +54,7 @@
 // `random.py` (`_randbelow`, `randrange`, `randint`, `choice`, `shuffle`,
 // `sample`, `choices`, `gauss`) that calls down to these primitives in
 // CPython's exact call order produces CPython's exact stream for any
-// `int` seed -- see `docs/05-stdlib/modules.md`'s `random` row and
+// `int` seed -- see runtime/python/natpy_stdlib/random.py and
 // `random.py`'s own module docstring for the full per-method accounting.
 //
 // NatPy has no threading model, so bare engines with no locking are

@@ -1,12 +1,26 @@
 """math -- basic math functions and constants.
 
-NatPy's ``math`` module (scope-triage.md). The intrinsics are leaf numeric
-functions, not new types or collection machinery -- small, deliberately bounded
-set of transcendental/bit-level bindings (leaf calls to the equivalent of
-<cmath>, exactly analogous to today's compiler-recognized len/print/cast).
+Leaf calls to <cmath> with CPython 3.14's errors around them: a NaN from
+arguments that are not NaN is a ValueError with that function's own message
+(`sqrt(-2.0)`: "expected a nonnegative input, got -2.0") or "math domain
+error" where CPython has none, and an infinity from finite arguments is
+OverflowError("math range error"), or the domain error at a pole. The
+transcendental functions are the platform's, so they agree with CPython to the
+last bit only where its libm does; `hypot`, `dist` (math_native.h) and `fsum`
+are bit-identical to CPython's.
 
-The surrounding module surface (argument validation raising ValueError on
-domain errors, named constants) wraps those intrinsics in ordinary NatPy Python.
+What differs from CPython:
+
+* `log`, `log2` and `log10` of an int <= 0 name the value ("got 0.0"), since the
+  int becomes a float at the call. An int overload would tell the two apart, but
+  the function could then no longer be used as a value (`map(math.log2, xs)`).
+* ints are 64-bit: `factorial` (above 20), `comb`, `perm`, `lcm` and `prod` raise
+  OverflowError where CPython's result is larger.
+* `prod`'s `start` may also be given by position.
+* `gamma`, `lgamma` and `sumprod` are not provided; `round` is NatPy's own.
+
+The thin wrappers are `@__inline__` with their checks behind `unlikely()`, so
+`math.sqrt` in a loop is the bare instruction and one well-predicted compare.
 
 A function's `cython.float` and `cython.double` overloads are the native
 scalars' own: they compute as <cmath> does (IEEE-754), so `sqrt(-1.0)` is NaN,

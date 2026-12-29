@@ -1,4 +1,4 @@
-"""tempfile -- temporary files and directories (docs/05-stdlib/modules.md's `tempfile` row).
+"""tempfile -- temporary files and directories.
 
 The directory half of CPython's `tempfile`, in ordinary NatPy Python over
 `os`: ``gettempdir`` / ``gettempprefix``, ``mkdtemp`` / ``mkstemp``,

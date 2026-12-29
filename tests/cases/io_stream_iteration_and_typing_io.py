@@ -2,7 +2,7 @@
 # summary: every io stream iterates its lines (text streams as str, binary streams as bytes) and is a
 #   `typing.IO[...]` -- so a stream is accepted where an `IO[str]` / `Iterable[str]` is expected -- and
 #   `csv.reader` takes a stream directly, with the default `dialect="excel"` spelled out.
-# exercises: docs/05-stdlib/modules.md (`io`, `typing` and `csv` rows)
+# exercises: runtime/python/natpy_stdlib/io.py, runtime/python/natpy_stdlib/typing.py, runtime/python/natpy_stdlib/csv.py
 
 from __future__ import annotations
 

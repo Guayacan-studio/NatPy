@@ -1,6 +1,6 @@
 # natpy-test: kind=case expect=run
 # summary: pickle -- the bytes of every integer width and of floats, and reading the memo, single-item and long opcodes
-# exercises: 05-stdlib/modules.md's `pickle` row
+# exercises: runtime/python/natpy_stdlib/pickle.py
 
 from __future__ import annotations
 import io

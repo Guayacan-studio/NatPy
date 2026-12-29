@@ -1,4 +1,4 @@
-"""statistics -- mathematical statistics of numeric data (docs/05-stdlib/modules.md's `statistics` row).
+"""statistics -- mathematical statistics of numeric data.
 
 The common functions of CPython's `statistics`, in ordinary NatPy Python over
 `math`: averages (``mean``, ``fmean``, ``geometric_mean``, ``harmonic_mean``,

@@ -4,7 +4,7 @@
 #   natpy_rt/numeric.h's natpy_parse_int/natpy_parse_float); bool(s) is
 #   plain CPython-style truthiness (any non-empty str is true, even "False")
 #   via str's own __bool__, not a parse.
-# exercises: 05-stdlib/modules.md's `json` row (float("inf") is now usable
+# exercises: runtime/python/natpy_stdlib/json.py (float("inf") is now usable
 #   for a non-finite literal, no more `1e300 * 1e300` runtime-overflow
 #   workaround needed) and known-gaps.md's "float literal token evaluating
 #   to infinity crashes the AST bridge" entry, whose only reason to exist

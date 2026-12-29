@@ -8,7 +8,7 @@
 #   in-process contract (register/unregister of a module-level def do not
 #   raise; unregister of a never-registered def is a harmless no-op) and
 #   leaves one live callback so the trampoline actually fires at exit.
-# exercises: 05-stdlib/modules.md's `atexit` row (Wave 4)
+# exercises: runtime/python/natpy_stdlib/atexit.py
 
 from __future__ import annotations
 import atexit

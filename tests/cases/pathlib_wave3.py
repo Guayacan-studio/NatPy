@@ -7,7 +7,7 @@
 #          assertion a byte-for-byte match against real-CPython `pathlib`
 #          behavior (differential) except where the module docstring
 #          documents a deliberate deviation.
-# exercises: 05-stdlib/modules.md's `pathlib` row
+# exercises: runtime/python/natpy_stdlib/pathlib.py
 
 from __future__ import annotations
 import os

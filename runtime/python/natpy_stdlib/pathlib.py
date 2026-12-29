@@ -1,7 +1,6 @@
 # Portions derived from CPython 3.14 (Lib/pathlib/_local.py), Copyright (c) 2001 Python Software Foundation;
 # All Rights Reserved. Used under the PSF License Agreement Version 2: see NOTICE.
-"""pathlib -- object-oriented filesystem paths (docs/05-stdlib/modules.md's
-Wave 3 `pathlib` row).
+"""pathlib -- object-oriented filesystem paths.
 
 
 ``Path`` is a thin object-oriented wrapper over ``os.path``

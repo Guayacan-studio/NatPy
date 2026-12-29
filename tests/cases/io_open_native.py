@@ -2,7 +2,7 @@
 # summary: the NatPy-only side of io.open: the binary entry point io.open_binary (CPython's open(path, "rb")),
 #   the binary-mode rejection of io.open, UTF-8 as the default encoding, the `with` target's readline/
 #   readlines, Path.open_binary and Path.home/expanduser
-# exercises: 05-stdlib/modules.md's `io` row, 05-stdlib/modules.md's `pathlib` row
+# exercises: runtime/python/natpy_stdlib/io.py, runtime/python/natpy_stdlib/pathlib.py
 
 from __future__ import annotations
 import io

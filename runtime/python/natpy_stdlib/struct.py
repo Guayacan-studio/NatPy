@@ -1,6 +1,6 @@
 """struct -- interpret bytes as packed binary data.
 
-NatPy's ``struct`` module (docs/05-stdlib/modules.md's `struct` row).
+NatPy's ``struct`` module.
 Classification **(c)**: pure format-string parsing plus byte-level packing
 over the existing `bytes`/`bytearray` core
 (docs/02-runtime-library/collections.md §8) -- no new runtime storage

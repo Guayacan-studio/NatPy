@@ -1,6 +1,6 @@
 # natpy-test: kind=native-only expect=run
 # summary: itertools finite tier (chain/islice/groupby) + infinite tier (count/cycle/repeat)
-# exercises: docs/05-stdlib/modules.md itertools row
+# exercises: runtime/python/natpy_stdlib/itertools.py
 #
 # `native-only`, not a differential `kind=case` fixture, because two of
 # `itertools.py`'s own signature deviations (see that module's docstring)

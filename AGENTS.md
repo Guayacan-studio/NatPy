@@ -298,7 +298,7 @@ The document map:
   version check, interface-only runs, `--no-stdlib`.
 - [`docs/05-stdlib/scope-triage.md`](docs/05-stdlib/scope-triage.md) — the
   per-type/per-module decision record against CPython's `stdtypes.html` and
-  `Lib/`.
+  `Lib/`, and the modules NatPy does not provide. A module's own docstring says what it covers and where it differs.
 - [`docs/05-stdlib/tuple.md`](docs/05-stdlib/tuple.md) — `tuple`'s
   stdlib-layer methods (`count`/`index`), written as ordinary stdlib Python
   over the core specified in
@@ -308,9 +308,6 @@ The document map:
   exception subclass hierarchy built on the eight runtime-library
   primitives, and the eleven `Sequence[T]`-based sequence-consuming
   functions.
-- [`docs/05-stdlib/modules.md`](docs/05-stdlib/modules.md) — working
-  document (not normative): the stdlib gap analysis that orders module work,
-  per-module status rows, and the modules NatPy does not provide (§12).
 
 ### Codegen reference
 - [`docs/99-codegen-reference/mapping-tables.md`](docs/99-codegen-reference/mapping-tables.md) —
@@ -819,7 +816,7 @@ files; this list exists so agents can spot them quickly:
 - **`array[T]` does not encode its typecode in the type** (`array[int]` covers every
   integer typecode, as in typeshed), so mixing typecodes in `+`/`extend`/slice stores is a
   runtime `TypeError`; `'l'`/`'L'` are `sizeof(long)` (8 on LP64, 4 on Windows) as in
-  CPython, and `'Q'` cannot hold values above `2**63 - 1` (05-stdlib/modules.md `array` row)
+  CPython, and `'Q'` cannot hold values above `2**63 - 1` (`runtime/python/natpy_stdlib/array.py`)
 - **`bytes`/`bytearray` have `buffer_info() -> tuple[int, int]`** (`array.array`'s signature: `(address, length)`),
   which CPython's bytes types lack, so native code can reach their packed storage without copying; the address
   is valid only while the object is alive and not resized (collections.md §8)

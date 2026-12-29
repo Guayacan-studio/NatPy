@@ -1,5 +1,4 @@
-"""traceback -- formatting and printing exceptions (docs/05-stdlib/modules.md's
-`traceback` row).
+"""traceback -- formatting and printing exceptions.
 
 NatPy keeps no frames or traceback objects, so this module renders what an
 exception *is*: the ``Type: message`` line CPython prints last, preceded by

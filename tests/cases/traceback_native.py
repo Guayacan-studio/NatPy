@@ -3,7 +3,7 @@
 #   "Type: message" line of the exception in flight (or held), the cause/context chain with CPython's connecting
 #   sentences, and CPython's "NoneType: None" outside a handler; native-only because CPython's output carries the
 #   frames NatPy does not keep ("Traceback (most recent call last):" and File/line entries)
-# exercises: 05-stdlib/modules.md's `traceback` row
+# exercises: runtime/python/natpy_stdlib/traceback.py
 
 from __future__ import annotations
 import io

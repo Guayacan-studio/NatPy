@@ -2,7 +2,7 @@
 # summary: next() of a generator expression that stops at its first item, islice with None and what it leaves in its
 #   source, generators shared with a closure, numbers narrowed out of an object, int-or-float operands, None in one of
 #   several tuples, self narrowed to a subclass, dataclasses over a field-less base
-# exercises: 03-semantics/control-flow.md, 05-stdlib/modules.md, 01-type-system/nullability.md, 01-type-system/dataclasses.md
+# exercises: 03-semantics/control-flow.md, 05-stdlib/scope-triage.md, 01-type-system/nullability.md, 01-type-system/dataclasses.md
 from __future__ import annotations
 
 from abc import ABC, abstractmethod

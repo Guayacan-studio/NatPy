@@ -1,6 +1,6 @@
 # natpy-test: kind=native-only expect=run
 # summary: json's encoder and decoder classes, which NatPy takes as `encoder_cls` and `decoder_cls`
-# exercises: 05-stdlib/modules.md's `json` row
+# exercises: runtime/python/natpy_stdlib/json.py
 
 from __future__ import annotations
 import json

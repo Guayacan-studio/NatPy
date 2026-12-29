@@ -6,7 +6,7 @@
 #          generation, abort/reset and BrokenBarrierError), and
 #          Thread.join(timeout) on a still-running thread. Oracle-differential: every check
 #          is order-independent.
-# exercises: 05-stdlib/modules.md's `threading` row; docs/03-semantics/concurrency.md
+# exercises: runtime/python/natpy_stdlib/threading.py; docs/03-semantics/concurrency.md
 
 from __future__ import annotations
 

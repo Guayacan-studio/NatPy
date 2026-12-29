@@ -187,7 +187,7 @@ w: Widget = Widget()
   `asdict`, `astuple`, `replace`, `is_dataclass`), which never enter a module's
   import list, are re-exported the same way: `from facade import deepcopy` and
   `facade.deepcopy(...)` resolve to `copy.deepcopy` by identity
-  ([05-stdlib/modules.md](../05-stdlib/modules.md)'s `copy` row), and an importer emits no
+  (`runtime/python/natpy_stdlib/copy.py`), and an importer emits no
   alias for them because the call is lowered inline.
 - The implicit `from builtins import ...` every module gets (S2.5) is **not**
   a re-export — those names are already in scope everywhere.

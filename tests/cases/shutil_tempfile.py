@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: shutil (copyfile/copy/copy2/copytree/rmtree/move/which/copyfileobj) and tempfile (gettempdir/mkdtemp/
 #          mkstemp/mktemp/TemporaryDirectory) against the CPython oracle, inside a working directory of the test's own
-# exercises: 05-stdlib/modules.md's `shutil` and `tempfile` rows
+# exercises: runtime/python/natpy_stdlib/shutil.py, runtime/python/natpy_stdlib/tempfile.py
 
 from __future__ import annotations
 import io

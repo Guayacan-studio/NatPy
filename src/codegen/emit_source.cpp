@@ -10188,8 +10188,8 @@ private:
         return ci == nullptr || !ci->dataclass.present;
     }
 
-    // copy.deepcopy(x) -> T codegen (docs/05-stdlib/modules.md's `copy`
-    // row): recursively rebuilds an expression that deep-copies
+    // copy.deepcopy(x) -> T codegen (runtime/python/natpy_stdlib/copy.py):
+    // recursively rebuilds an expression that deep-copies
     // `expr_text` (an already-emitted C++ expression of static type
     // `type`), re-deriving the same recursive shape checker.cpp's
     // deepcopy_supported already validated, structurally, at emission time
@@ -10701,7 +10701,7 @@ private:
         }
 
         // deepcopy
-        // copy.deepcopy(x) -> T (05-stdlib/modules.md's `copy` row):
+        // copy.deepcopy(x) -> T (runtime/python/natpy_stdlib/copy.py):
         // dispatch into emit_deepcopy_value, which re-derives the
         // recursive-copy shape structurally from `x`'s own static
         // type, exactly the same "codegen re-derives the field

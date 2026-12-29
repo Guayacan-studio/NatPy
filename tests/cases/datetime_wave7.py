@@ -4,7 +4,7 @@
 #   proleptic-Gregorian constants (ordinals, weekdays), plus ymd round-trip,
 #   full timedelta arithmetic, date/datetime arithmetic, isoformat /
 #   fromisoformat, replace, min/max, and ValueError on bad fields.
-# exercises: docs/05-stdlib/modules.md §9 (datetime row)
+# exercises: 05-stdlib/scope-triage.md
 #
 # Construction is now via CPython's real calendar-component constructors --
 # `date(y, m, d)`, `datetime(y, m, d, hh, mm, ss, us)`,

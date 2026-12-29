@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: csv.Dialect as NatPy has it: a value built from keywords and passed to a reader; a reader of the
 #   quoting modes that would convert fields is refused; an empty file has no field names
-# exercises: 05-stdlib/modules.md's `csv` row
+# exercises: runtime/python/natpy_stdlib/csv.py
 
 from __future__ import annotations
 import csv

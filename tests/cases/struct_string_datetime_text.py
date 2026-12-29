@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: struct.pack checks every value, the string module's constants, and the text, parsing, formatting and
 #   overflow errors of date, datetime and timedelta
-# exercises: 05-stdlib/modules.md
+# exercises: 05-stdlib/scope-triage.md
 
 from __future__ import annotations
 

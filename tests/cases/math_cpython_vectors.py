@@ -4,7 +4,7 @@
 #          (OverflowError where CPython's result would not fit 64 bits), modf/frexp/ldexp/copysign/fmod/remainder/
 #          trunc/floor/ceil/ulp/nextafter/fma, and the hyperbolic/exponential/error functions with CPython's domain
 #          and range errors
-# exercises: 05-stdlib/modules.md's `math` row, runtime/include/natpy_rt/math_native.h
+# exercises: runtime/python/natpy_stdlib/math.py, runtime/include/natpy_rt/math_native.h
 #
 # The literals are what a live CPython computes. Functions built from the C library's transcendental routines are
 # compared to 1e-12 relative (libm vendors differ in the last ulp); the algorithmic ones are compared exactly.

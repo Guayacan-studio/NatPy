@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: the NatPy spellings of itertools functions whose CPython form needs a dynamic type -- chain_from_iterable
 #   (CPython: chain.from_iterable), accumulate (explicit function), zip_longest (explicit fillvalue), starmap (pairs)
-# exercises: 05-stdlib/modules.md's `itertools` row
+# exercises: runtime/python/natpy_stdlib/itertools.py
 
 from __future__ import annotations
 import itertools

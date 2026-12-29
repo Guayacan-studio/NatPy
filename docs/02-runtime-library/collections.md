@@ -60,7 +60,7 @@ spelling (only local variables are exercised anywhere today); this is a
 documented, narrow gap, not an oversight. `bytes` and `bytearray` are siblings under one private
 base (`_ByteSeq(Sequence[int])`) that owns the storage and every read-only method (§8).
 
-`array[T]` (05-stdlib/modules.md's `array` row) is a separate generic class
+`array[T]` (`runtime/python/natpy_stdlib/array.py`) is a separate generic class
 (a `MutableSequence[T]`) that also backs its raw storage with a plain
 `std::vector<uint8_t>` (the same type, declared the same class-body
 `__emit_cpp__` way) rather than composing an actual `bytearray` instance --
@@ -470,7 +470,7 @@ virtual classes: `Sequence[T]`/`MutableSequence[T]`, `Mapping[K, V]`/
 `defaultdict`, `UserList` and `UserDict` follow the same rule
 ([scope-triage.md](../05-stdlib/scope-triage.md)).
 
-`array.array` ([stdlib modules.md](../05-stdlib/modules.md)) is final for the same reason: its element
+`array.array` (`runtime/python/natpy_stdlib/array.py`) is final for the same reason: its element
 store `a[i] = v` is the native non-virtual `setitem`, so subclassing it is the same compile-time error.
 
 A container's operations that CPython implements without calling another

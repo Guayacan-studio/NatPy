@@ -1188,7 +1188,7 @@ void assign_overload_cpp_names(ResolvedFunction& rf, bool is_method, const natpy
 }
 
 // `@functools.lru_cache` / `@cache` supports what a memoizing wrapper can key on: a plain function or an instance method
-// with positional-or-keyword parameters and a result (docs/05-stdlib/modules.md's `functools` row). Anything else is
+// with positional-or-keyword parameters and a result (runtime/python/natpy_stdlib/functools.py). Anything else is
 // named here rather than miscompiled.
 void validate_lru_cached_function(const FunctionSig& fn, const ResolvedFunction& rf, DiagnosticSink& diagnostics) {
     auto reject = [&](const std::string& why) {

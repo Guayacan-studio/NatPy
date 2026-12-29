@@ -6,7 +6,7 @@
 #   buffer_info, arithmetic and ordering dunders, repr, bool, per-typecode
 #   itemsize including 'l', runtime typecode mismatches, and use through
 #   Sequence/MutableSequence/Iterable parameters
-# exercises: 05-stdlib/modules.md's `array` row, sema/checker.cpp's
+# exercises: runtime/python/natpy_stdlib/array.py, sema/checker.cpp's
 #   stdlib-intrinsic identity resolution (type_of_stdlib_intrinsic)
 
 from __future__ import annotations
