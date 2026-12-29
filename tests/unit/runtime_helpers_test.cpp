@@ -409,6 +409,20 @@ void test_json_plain_bytes() {
     NATPY_CHECK_EQ(int{table[0xC3]}, 1);
 }
 
+// `builtins._NoneType` as these helpers see it: None as a type argument's value.
+struct NoneValue {
+    using natpy_none_value = void;
+};
+
+void test_none_values() {
+    NATPY_CHECK(rt::natpy_is_none(std::optional<NoneValue>(NoneValue{})));
+    NATPY_CHECK(rt::natpy_is_none(std::optional<NoneValue>()));
+    NATPY_CHECK(!rt::natpy_is_none(std::optional<int64_t>(3)));
+    NATPY_CHECK(rt::natpy_to_nullable_object(NoneValue{}).is_none());
+    NATPY_CHECK(rt::natpy_same_object(NoneValue{}, NoneValue{}));
+    NATPY_CHECK(rt::PythonHasher{}(nullptr) == 0);
+}
+
 }  // namespace runtime_helpers_test
 
 int main() {
@@ -425,5 +439,6 @@ int main() {
     test_static_strings();
     test_generator_iterator();
     test_json_plain_bytes();
+    test_none_values();
     return natpy::test::finish("runtime_helpers_test");
 }

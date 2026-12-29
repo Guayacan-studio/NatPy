@@ -575,10 +575,8 @@ std::string cpp_storage_type(const ResolvedType& type, const std::string& curren
 }
 
 std::string none_in_slot(const ResolvedType& slot, const std::string& current_module, const AnnotationContext* ctx) {
-    if (slot.is_type_param) {
-        // A receiver's bare parameter does not say its storage.
-        return slot.nullable ? cpp_storage_type(slot, current_module, ctx) + "{}" : "NatPy::rt::natpy_none";
-    }
+    // The storage of a `T | None` is its instantiation's.
+    if (slot.is_type_param) return cpp_storage_type(slot, current_module, ctx) + "{}";
     // `builtins._NoneType`, a value type, takes the `nullptr` itself.
     return slot.nullable && cpp_storage_type(slot, current_module, ctx).starts_with("std::optional<") ? "std::nullopt"
                                                                                                         : "nullptr";
@@ -895,9 +893,8 @@ std::string render_double_literal(double value) {
     return s;
 }
 
-std::string native_scalar_cpp_type(const std::optional<ResolvedType>& type) {
-    if (!type.has_value()) return "";
-    const sema::NativeTypeInfo* nti = sema::find_native_scalar(type->id);
+std::string native_scalar_cpp_type(const ResolvedType& type) {
+    const sema::NativeTypeInfo* nti = sema::find_native_scalar(type.id);
     return nti != nullptr ? nti->cpp_type : "";
 }
 

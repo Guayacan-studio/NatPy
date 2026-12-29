@@ -292,8 +292,11 @@ def use[T: P](p: T) -> str:
 ```
 
 `use(C())` is a C++ error where the body keeps the result: the `int` is not boxed, nor is a `Dog` made an `Animal | None`.
+So is a `for` over, or a `sum` of, the generator that `C.f` is where the Protocol declares `-> Iterator[int]` with a body of
+`...`: the generator is not made an iterator.
 
-**Workaround**: declare in `C.f` the type the Protocol says.
+**Workaround**: declare in `C.f` the type the Protocol says; have a generator returned by a method that is none itself
+(`return iter(self._items())`), or read it with `next()`.
 
 ## See also
 

@@ -2697,7 +2697,7 @@ private:
         const std::vector<ResolvedParam> params = type_args == nullptr
                                                       ? params_at_call(call, method, ci, cid.args)
                                                       : generic_params_at_call(call, method, ci, cid.args, *type_args);
-        return render_bound_args(call, by_ast, &params, kwonly_call_struct_type(&method, &ci, "", &cid));
+        return render_bound_args(call, by_ast, params, kwonly_call_struct_type(&method, &ci, "", &cid));
     }
 
     // The function `value` names, as an argument of a `Callable` parameter that needs an adapter; nullopt for any other
@@ -2754,7 +2754,7 @@ public:
             params = substitute_params(params, base_ci->type_params, base.args, ctx_);
         }
         const std::string type = base_type_name(base);
-        return type + "(" + render_bound_args(call, by_ast, &params, {}, &type) + ")";
+        return type + "(" + render_bound_args(call, by_ast, params, {}, &type) + ")";
     }
 
     // A `@value_type`'s `__init__`: the struct's own C++ constructor (value-vs-reference.md §2a).
@@ -6754,7 +6754,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const TypedAnnotations& a = n.annotations;
         if (a.pin_read || a.gives_up() || a.iterates_genexpr || !stored_in_place(n)) return false;
         const std::vector<Conversion>& steps = a.narrowing.steps();
-        return !a.narrowed_from.has_value() || steps.empty() ||
+        return !a.narrowed_from.has_value() ||
                (steps.size() == 1 && steps[0].kind == ConversionKind::Unwrap && is_optional_storage(*a.narrowed_from));
     }
     bool is_place(const TypedNode& n) const {
@@ -7031,7 +7031,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (v->is_null()) return "nullptr";
         if (v->is_bool()) return v->as_bool() ? "true" : "false";
         if ((v->is_int() || v->is_double()) && node.annotations.literal_native_type.has_value()) {
-            return render_native_numeric_literal(*v, native_scalar_cpp_type(node.annotations.literal_native_type));
+            return render_native_numeric_literal(*v, native_scalar_cpp_type(*node.annotations.literal_native_type));
         }
         if (v->is_int()) return render_int_literal(v->as_int());
         if (v->is_double()) return render_double_literal(v->as_double());
@@ -7346,7 +7346,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                    ">::s__class__())";
         }
         if (t.is_native_cpp) {
-            const std::string scalar = native_scalar_cpp_type(n.type);
+            const std::string scalar = native_scalar_cpp_type(t);
             const char* const of = scalar.empty() ? "__type" : is_native_float(scalar) ? "natpy_float_class" : "natpy_int_class";
             return "((void)(" + base + "), NatPy::rt::" + of + "())";
         }
@@ -8006,7 +8006,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     std::string emit_binop(const TypedNode& node, const TypedNode* lhs_override = nullptr) {
         const TypedNode& lhs_node = lhs_override != nullptr ? *lhs_override : node.children[0];
         const TypedNode& rhs_node = node.children[1];
-        if (node.annotations.arithmetic == Arithmetic::Format) {
+        if (node.annotations.percent_format) {
             return emit_percent_format(lhs_node, rhs_node, node.annotations.percent_bytes);
         }
         if (lhs_override == nullptr && repeats_list_literal(node)) {
@@ -8044,7 +8044,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             {"Div", "truediv"}, {"FloorDiv", "floordiv"}, {"Mod", "mod"}, {"Pow", "pow"}, {"DivMod", "divmod"}};
         const auto name = [&] { return required_value(kNames, op, "arithmetic function of", op); };
         const bool additive = op == "Add" || op == "Sub" || op == "Mult";
-        Arithmetic arithmetic = node.annotations.arithmetic;
+        Arithmetic arithmetic = required(node.annotations.arithmetic, "arithmetic of", op);
         // The type NativeFloat computes in; both halves of a `divmod` are of one.
         std::string native;
         if (arithmetic == Arithmetic::NativeFloat) {
@@ -8061,10 +8061,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
         }
         switch (arithmetic) {
-            case Arithmetic::Undecided:
-                broken_invariant("arithmetic of", op);
-            case Arithmetic::Format:
-                return emit_percent_format(l, r, node.annotations.percent_bytes);
             case Arithmetic::FixedTuple: {
                 if (op == "Add") return "std::tuple_cat(" + lhs + ", " + rhs + ")";
                 const bool tuple_first = is_fixed_tuple(l.type);
@@ -8452,7 +8448,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // so a signed minimum such as `-128` never passes through an out-of-range magnitude.
         if (node.annotations.literal_native_type.has_value()) {
             const AstValue& v = *node.children[0].ast->get("value");
-            const std::string cpp = native_scalar_cpp_type(node.annotations.literal_native_type);
+            const std::string cpp = native_scalar_cpp_type(*node.annotations.literal_native_type);
             const bool floating = is_native_float(cpp);
             const bool neg = node.ast->node("op").kind() == "USub";
             // 2**63 fits negated only.
@@ -8468,7 +8464,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // all negate to `true`.
             return "(!" + truthy_expr(operand, node.children[0].type) + ")";
         }
-        const Arithmetic arithmetic = node.annotations.arithmetic;
+        const std::optional<Arithmetic> arithmetic = node.annotations.arithmetic;
         if (arithmetic == Arithmetic::NativeInt || arithmetic == Arithmetic::Generic) {
             return "NatPy::rt::natpy_arith_neg(" + operand + ")";
         }
@@ -9436,7 +9432,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // A synthesized dataclass constructor's omitted fields take this very instantiation's
         // `__natpy_default_<field>()` helpers (`qname` carries its generic arguments).
         std::string args =
-            render_bound_args(node, by_ast, &params, kw_struct_type, &qname);
+            render_bound_args(node, by_ast, params, kw_struct_type, &qname);
         if (args.empty() && node.annotations.call_binding.has_value() == false && !node.children.empty()) {
             // No binding plan at all (ci found but no __init__/dataclass
             // recognized -- see checker.cpp's type_of_constructor_call
@@ -9482,10 +9478,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (call.children.size() != 1 || (*call.ast->nodes("args").begin()).kind() == "Starred") return std::nullopt;
         const TypedNode& arg = call.children[0];
         if (!is_builtin_value(arg.type, {"list"}) || arg.type->id.args != call.type->id.args) return std::nullopt;
-        // The upcast to `__init__`'s nullable parameter is that slot's to spell, and there is none here.
-        for (const Conversion& step : arg.annotations.conversions.steps()) {
-            if (step.kind != ConversionKind::Upcast) return std::nullopt;
-        }
+        // A list of the tuple's own items only upcasts to `__init__`'s nullable parameter: that slot's to spell, and there
+        // is none here.
         own_class_.insert(&arg);
         std::string items = emit_expr(arg);
         // A comprehension's value is a local that only this expression reads.
@@ -9549,11 +9543,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return oss.str();
     }
 
-    // The callee's parameter `i`, or nullptr where the callee is not known or takes fewer.
-    static const ResolvedParam* param_at(const std::vector<ResolvedParam>* params, size_t i) {
-        return i < params->size() ? &(*params)[i] : nullptr;
-    }
-
     static const TypedNode& typed_argument(const std::map<const AstNode*, const TypedNode*>& by_ast,
                                            const AstNode* ast) {
         return *required_value(by_ast, ast, "typed argument of a call");
@@ -9562,23 +9551,23 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // Renders the `*args` collection argument at parameter index `i` of a
     // bound call, resolving each collected argument's typed node through
     // `by_ast` and handing the result to render_vararg_pack.
-    std::string render_vararg_collection(const CallBindingPlan& plan, const std::vector<ResolvedParam>* params,
+    std::string render_vararg_collection(const CallBindingPlan& plan, const std::vector<ResolvedParam>& params,
                                           size_t i, const std::map<const AstNode*, const TypedNode*>& by_ast) {
         std::vector<std::pair<const TypedNode*, bool>> collected;
         collected.reserve(plan.vararg_args.size());
         for (size_t idx = 0; idx < plan.vararg_args.size(); ++idx) {
             collected.emplace_back(&typed_argument(by_ast, plan.vararg_args[idx]), plan.vararg_is_spread.at(idx));
         }
-        return render_vararg_pack(params->at(i), required(plan.vararg_concrete_element_type, "item type of *args"),
+        return render_vararg_pack(params.at(i), required(plan.vararg_concrete_element_type, "item type of *args"),
                                   collected);
     }
 
     // Renders the `**kwargs` collection argument at index `i`:
-    std::string render_kwarg_collection(const CallBindingPlan& plan, const std::vector<ResolvedParam>* params,
+    std::string render_kwarg_collection(const CallBindingPlan& plan, const std::vector<ResolvedParam>& params,
                                          size_t i, const std::map<const AstNode*, const TypedNode*>& by_ast) {
         const std::string val_type = storage_of(plan.kwarg_concrete_value_type);
         const std::string inner =
-            render_class_name(params->at(i).type.id) + "<NatPy::rt::Ref<NatPy::builtins::str>, " + val_type + ">";
+            render_class_name(params.at(i).type.id) + "<NatPy::rt::Ref<NatPy::builtins::str>, " + val_type + ">";
         std::vector<std::string> elems;
         for (const auto& [kw_name, a] : plan.kwarg_args) {
             const TypedNode& value = typed_argument(by_ast, a);
@@ -9971,19 +9960,18 @@ private:
     // `kwonly_struct_type`: non-empty when the callee bundles its keyword-only parameters (kwonly_call_struct_type, above),
     // which then leave their own positions for one trailing bundle.
     std::string render_bound_args(const TypedNode& node, const std::map<const AstNode*, const TypedNode*>& by_ast,
-                                   const std::vector<ResolvedParam>* params = nullptr,
-                                   const KwBundle& kwonly_struct_type = {},
+                                   const std::vector<ResolvedParam>& params, const KwBundle& kwonly_struct_type = {},
                                    const std::string* dataclass_default_qualifier = nullptr) {
         std::string args;
         if (!node.annotations.call_binding.has_value()) return args;
         const CallBindingPlan& plan = *node.annotations.call_binding;
         // The keyword-only bundle struct follows every positional parameter: a keyword-only argument given by the call
         // comes after them all, so `plan.emitted_count` leaves none of them out.
-        const bool gives_bundle = !kwonly_struct_type.empty() && needs_kwonly_bundle(plan, *params);
+        const bool gives_bundle = !kwonly_struct_type.empty() && needs_kwonly_bundle(plan, params);
         bool first = true;
         for (size_t i = 0; i < plan.emitted_count; ++i) {
-            const ResolvedParam* const param = param_at(params, i);
-            if (!kwonly_struct_type.empty() && param->kind == natpy::frontend::ParamKind::KeywordOnly) {
+            const ResolvedParam& param = params.at(i);
+            if (!kwonly_struct_type.empty() && param.kind == natpy::frontend::ParamKind::KeywordOnly) {
                 continue;  // bundled into the trailing struct argument, below
             }
             if (!first) args += ", ";
@@ -10000,13 +9988,13 @@ private:
 
             const AstNode* a = plan.args_in_param_order[i];
             if (a == nullptr) {
-                args += omitted_argument(node, *param, dataclass_default_qualifier);
+                args += omitted_argument(node, param, dataclass_default_qualifier);
                 continue;
             }
             const TypedNode& arg_node = typed_argument(by_ast, a);
             // Its slot is the parameter as this call instantiates it. A borrowed parameter takes a pointer.
-            if (param != nullptr && is_none_literal(*a) && param->ownership != natpy::sema::ParamOwnership::Borrowed) {
-                args += arg_node.annotations.conversions.empty() ? none_of(param->type) : emit_expr(arg_node);
+            if (is_none_literal(*a) && param.ownership != natpy::sema::ParamOwnership::Borrowed) {
+                args += arg_node.annotations.conversions.empty() ? none_of(param.type) : emit_expr(arg_node);
                 continue;
             }
             // Passing bare `self`/`cls` into a NatPy::rt::Ref<T>/NatPy::rt::NullableRef<T>-typed
@@ -10021,8 +10009,8 @@ private:
             // non-owning `T*`, which bare `this` already is -- adopting it
             // into a Ref<T> here would not even convert. That case falls
             // through to the borrowed_slot branch below.
-            if (param != nullptr && is_bare_self_or_cls_name(arg_node) && !is_value(arg_node.type) &&
-                param->ownership != natpy::sema::ParamOwnership::Borrowed) {
+            if (is_bare_self_or_cls_name(arg_node) && !is_value(arg_node.type) &&
+                param.ownership != natpy::sema::ParamOwnership::Borrowed) {
                 args += emit_stored_value_expr(arg_node);
                 continue;
             }
@@ -10033,7 +10021,7 @@ private:
             // already one; None becomes nullptr. No `std::move` here -- a
             // borrowed slot never takes ownership, so the caller's handle
             // stays live.
-            const bool borrowed_slot = param != nullptr && param->ownership == natpy::sema::ParamOwnership::Borrowed;
+            const bool borrowed_slot = param.ownership == natpy::sema::ParamOwnership::Borrowed;
             if (borrowed_slot) {
                 std::string arg_text;
                 if (arg_node.annotations.conversions.has(ConversionKind::Tuple) ||
@@ -10072,79 +10060,77 @@ private:
                 continue;
             }
 
-            const std::optional<std::string> function = param != nullptr ? function_in_slot(arg_node, param->type) : std::nullopt;
+            const std::optional<std::string> function = function_in_slot(arg_node, param.type);
             std::string arg_text = function.has_value() ? *function : emit_expr(arg_node);
-            if (param != nullptr) {
-                // A non-`None` value bound to a generic `std::optional<T>` parameter
-                // (a locally-nullable bracketed type parameter, e.g. `first_or`'s
-                // `fallback: T | None = None`) is wrapped in an explicit
-                // `std::optional<...>` built from the *argument's* own concrete
-                // element type -- never the parameter's type, which still spells
-                // `std::optional<T>` with `T` undefined at this call site. The
-                // explicit `std::optional<int64_t>(INT64_C(5))` lets C++
-                // template argument deduction match `std::optional<T>` against a
-                // concrete argument, whereas a bare `INT64_C(5)` fails ("could
-                // not match 'std::optional<T>' against 'long long'"). The `None`
-                // literal never reaches here -- the `std::nullopt` branch above
-                // already rendered it.
-                //
-                // Scoped to a *nullable type parameter* (`is_type_param &&
-                // nullable`) only: a *non-generic* nullable value parameter
-                // (e.g. `times: tuple[float, float] | None = None` in
-                // `os.utime`) has a concrete type, so C++ builds the
-                // `std::optional<...>` from the bare argument through an ordinary
-                // implicit conversion -- no wrapper needed, and wrapping would
-                // even be harmful (`cpp_storage_type` of a tuple-literal argument
-                // yields the empty `std::tuple<>`, not the concrete element
-                // shape). Only a generic parameter, whose `std::optional<T>`
-                // cannot be matched against a bare argument by template argument
-                // deduction, needs the explicit wrapper.
-                //
-                // Gate the wrap on the argument not being *already*
-                // nullable-stored (a `Name` of type `int | None`): such an
-                // argument passes through unwrapped, since it already has the
-                // shape the slot wants. That is exactly a
-                // *nullable* argument of an optional-storage type
-                // (`is_optional_storage` alone would also flag a plain
-                // non-nullable value like `int`, whose bare rendered form is
-                // `int64_t` and *does* need wrapping, so nullability must be
-                // part of the test).
-                if (arg_node.type.has_value() && param->type.nullable && param->type.is_type_param &&
-                    !arg_node.type->is_none_marker &&
-                    !(arg_node.type->nullable && is_optional_storage(*arg_node.type))) {
-                    // `arg_node.type` is the argument's own PRE-boxing static type (e.g. `int`), but
-                    // when checker.cpp marked the argument ConversionKind::Box (the type param resolved to `object`
-                    // and the argument's own type doesn't already match it, e.g. `dict[str,
-                    // object]().get("k", 0)`), `emit_expr` above already rewrote `arg_text` into a
-                    // `NatPy::rt::natpy_box(...)` call, whose real C++ type is `Ref<object>`, not
-                    // `arg_node.type`'s bare storage type -- wrapping in `std::optional<int64_t>(...)`
-                    // around a `Ref<object>` value fails to compile (no such conversion). Build the
-                    // wrapper's element type from what `arg_text` actually IS after boxing, or after its
-                    // conversion to a `tuple[T, ...]` (tuple.md §6) or to a base class.
-                    const ResolvedType have = natpy::sema::type_after(arg_node.annotations.conversions, *arg_node.type);
-                    const std::string elem = cpp_storage_type(have, own_.dotted_name, &ctx_);
-                    arg_text = "NatPy::rt::Nullable<" + elem + ">(" + arg_text + ")";
-                }
-                // A `const T&` aggregate slot (value-vs-reference.md §4a) binds the caller's own object: one the
-                // call could change while it runs -- a module variable, a field, a container element -- is copied
-                // first, so the callee sees the value it was called with, as with Python's immutable tuples and
-                // value semantics.
-                if (param->passing == ParamPassing::ConstRef && natpy::sema::is_aggregate_param_type(param->type) &&
-                    !const_ref_arg_is_stable(arg_node, node)) {
-                    arg_text = "NatPy::rt::natpy_copy(" + arg_text + ")";
-                }
-                // The parameter's own type makes it an int64_t, where neither overloading nor deduction reads the argument's.
-                if (is_python_int_operand(param->type) && param->type.id.name == "int" &&
-                    !node.annotations.selected_overload.has_value()) {
-                    arg_text = plain_int_literal(arg_text);
-                }
+            // A non-`None` value bound to a generic `std::optional<T>` parameter
+            // (a locally-nullable bracketed type parameter, e.g. `first_or`'s
+            // `fallback: T | None = None`) is wrapped in an explicit
+            // `std::optional<...>` built from the *argument's* own concrete
+            // element type -- never the parameter's type, which still spells
+            // `std::optional<T>` with `T` undefined at this call site. The
+            // explicit `std::optional<int64_t>(INT64_C(5))` lets C++
+            // template argument deduction match `std::optional<T>` against a
+            // concrete argument, whereas a bare `INT64_C(5)` fails ("could
+            // not match 'std::optional<T>' against 'long long'"). The `None`
+            // literal never reaches here -- the `std::nullopt` branch above
+            // already rendered it.
+            //
+            // Scoped to a *nullable type parameter* (`is_type_param &&
+            // nullable`) only: a *non-generic* nullable value parameter
+            // (e.g. `times: tuple[float, float] | None = None` in
+            // `os.utime`) has a concrete type, so C++ builds the
+            // `std::optional<...>` from the bare argument through an ordinary
+            // implicit conversion -- no wrapper needed, and wrapping would
+            // even be harmful (`cpp_storage_type` of a tuple-literal argument
+            // yields the empty `std::tuple<>`, not the concrete element
+            // shape). Only a generic parameter, whose `std::optional<T>`
+            // cannot be matched against a bare argument by template argument
+            // deduction, needs the explicit wrapper.
+            //
+            // Gate the wrap on the argument not being *already*
+            // nullable-stored (a `Name` of type `int | None`): such an
+            // argument passes through unwrapped, since it already has the
+            // shape the slot wants. That is exactly a
+            // *nullable* argument of an optional-storage type
+            // (`is_optional_storage` alone would also flag a plain
+            // non-nullable value like `int`, whose bare rendered form is
+            // `int64_t` and *does* need wrapping, so nullability must be
+            // part of the test).
+            if (arg_node.type.has_value() && param.type.nullable && param.type.is_type_param &&
+                !arg_node.type->is_none_marker &&
+                !(arg_node.type->nullable && is_optional_storage(*arg_node.type))) {
+                // `arg_node.type` is the argument's own PRE-boxing static type (e.g. `int`), but
+                // when checker.cpp marked the argument ConversionKind::Box (the type param resolved to `object`
+                // and the argument's own type doesn't already match it, e.g. `dict[str,
+                // object]().get("k", 0)`), `emit_expr` above already rewrote `arg_text` into a
+                // `NatPy::rt::natpy_box(...)` call, whose real C++ type is `Ref<object>`, not
+                // `arg_node.type`'s bare storage type -- wrapping in `std::optional<int64_t>(...)`
+                // around a `Ref<object>` value fails to compile (no such conversion). Build the
+                // wrapper's element type from what `arg_text` actually IS after boxing, or after its
+                // conversion to a `tuple[T, ...]` (tuple.md §6) or to a base class.
+                const ResolvedType have = natpy::sema::type_after(arg_node.annotations.conversions, *arg_node.type);
+                const std::string elem = cpp_storage_type(have, own_.dotted_name, &ctx_);
+                arg_text = "NatPy::rt::Nullable<" + elem + ">(" + arg_text + ")";
+            }
+            // A `const T&` aggregate slot (value-vs-reference.md §4a) binds the caller's own object: one the
+            // call could change while it runs -- a module variable, a field, a container element -- is copied
+            // first, so the callee sees the value it was called with, as with Python's immutable tuples and
+            // value semantics.
+            if (param.passing == ParamPassing::ConstRef && natpy::sema::is_aggregate_param_type(param.type) &&
+                !const_ref_arg_is_stable(arg_node, node)) {
+                arg_text = "NatPy::rt::natpy_copy(" + arg_text + ")";
+            }
+            // The parameter's own type makes it an int64_t, where neither overloading nor deduction reads the argument's.
+            if (is_python_int_operand(param.type) && param.type.id.name == "int" &&
+                !node.annotations.selected_overload.has_value()) {
+                arg_text = plain_int_literal(arg_text);
             }
             args += arg_text;
         }
         if (gives_bundle) {
             if (!first) args += ", ";
             first = false;
-            args += render_kwonly_struct_literal(plan, *params, by_ast, kwonly_struct_type);
+            args += render_kwonly_struct_literal(plan, params, by_ast, kwonly_struct_type);
         }
         return args;
     }
@@ -10490,7 +10476,7 @@ private:
                     substitute_params(fn.params, fn.type_params, concrete_ids, ctx_);
                 const std::string prefix = module_namespace(module) + "::";
                 return prefix + cpp_safe_identifier(attr) + "<" + render_tmpl_args(&fn.params, fn.type_params) + ">(" +
-                       render_bound_args(node, by_ast, &params, kwonly_call_struct_type(&fn, nullptr, prefix)) + ")";
+                       render_bound_args(node, by_ast, params, kwonly_call_struct_type(&fn, nullptr, prefix)) + ")";
             }
             if (!has_recv) {
                 // `Class.m(...)` of a static or class method with type parameters of its own.
@@ -10552,7 +10538,7 @@ private:
         const std::vector<ResolvedParam> subst_params =
             substitute_params(fn.params, fn.type_params, concrete_ids, ctx_);
         return callee.qualified() + "<" + render_tmpl_args(&fn.params, fn.type_params) + ">(" +
-               render_bound_args(node, by_ast, &subst_params, kwonly_call_struct_type(&fn, nullptr, callee.prefix)) +
+               render_bound_args(node, by_ast, subst_params, kwonly_call_struct_type(&fn, nullptr, callee.prefix)) +
                ")";
     }
 
@@ -11053,11 +11039,12 @@ private:
                     // dot-or-arrow precedent above).
                     return emit_member_prefix(node.children[0]) + "__abs__()";
                 }
-                if (!native_scalar_cpp_type(node.children[0].type).empty() && !native_scalar_cpp_type(node.type).empty()) {
+                const std::string abs_native = native_scalar_cpp_type(type_or_unknown(node.children[0].type));
+                if (!abs_native.empty() && !native_scalar_cpp_type(type_or_unknown(node.type)).empty()) {
                     return std::string("NatPy::rt::natpy_native_abs(") +
                            emit_expr(node.children[0]) + ")";
                 }
-                if (!native_scalar_cpp_type(node.children[0].type).empty()) {
+                if (!abs_native.empty()) {
                     return "static_cast<int64_t>(" + emit_expr(node.children[0]) + ")";
                 }
                 const std::string operand = emit_expr(node.children[0]);
@@ -11146,7 +11133,7 @@ private:
                     std::string nd = node.annotations.round_ndigits ? emit_expr(node.children[1]) : "";
                     return emit_member_prefix(node.children[0]) + "__round__(" + nd + ")";
                 }
-                const std::string round_native = native_scalar_cpp_type(node.children[0].type);
+                const std::string round_native = native_scalar_cpp_type(type_or_unknown(node.children[0].type));
                 if (!round_native.empty()) {
                     const bool native_float = is_native_float(round_native);
                     std::string x = "static_cast<" + std::string(native_float ? "double" : "int64_t") + ">(" +
@@ -11197,9 +11184,9 @@ private:
                 auto is_int_operand = [](const std::optional<ResolvedType>& t) {
                     return is_value(t) && is_core_type(t->id, "int");
                 };
-                const std::string minmax_native = native_scalar_cpp_type(node.type);
+                const std::string minmax_native = native_scalar_cpp_type(type_or_unknown(node.type));
                 const bool minmax_mixed = std::any_of(node.children.begin(), node.children.end(), [&](const TypedNode& c) {
-                    return native_scalar_cpp_type(c.type) != native_scalar_cpp_type(node.type);
+                    return native_scalar_cpp_type(type_or_unknown(c.type)) != minmax_native;
                 });
                 auto render_operand = [&](size_t i) {
                     std::string text = emit_expr(node.children[i]);
@@ -11626,7 +11613,7 @@ private:
                 const bool hidden = found->prefix.empty() && own_function_call_needs_qualification(fname);
                 return (hidden ? module_namespace(own_.dotted_name) + "::" : std::string()) + found->qualified() +
                        callee->cpp_suffix + "(" +
-                       render_bound_args(node, by_ast, &callee->params,
+                       render_bound_args(node, by_ast, callee->params,
                                          kwonly_call_struct_type(callee, nullptr, found->prefix)) +
                        ")";
             }
@@ -11884,7 +11871,7 @@ private:
                     const ResolvedFunction* callee = bound_signature(&function_in(module, called), node);
                     const std::string prefix = module_namespace(module) + "::";
                     return prefix + cpp_safe_identifier(called) + callee->cpp_suffix + "(" +
-                           render_bound_args(node, by_ast, &callee->params,
+                           render_bound_args(node, by_ast, callee->params,
                                              kwonly_call_struct_type(callee, nullptr, prefix)) +
                            ")";
                 }
@@ -11941,7 +11928,7 @@ private:
                     const ResolvedFunction slot = static_slot_signature(*m);
                     const std::vector<ResolvedParam> params = params_at_call(node, slot, *ci, rid.args);
                     return member_of + static_slot_cpp_name(*classes_declaring(*ci, attr).at(0), *m) + "(" +
-                           render_bound_args(node, by_ast, &params, kwonly_call_struct_type(m, ci, "", &rid)) +
+                           render_bound_args(node, by_ast, params, kwonly_call_struct_type(m, ci, "", &rid)) +
                            ")";
                 }
                 // A receiver that is more than a name is still evaluated.
@@ -12006,7 +11993,7 @@ private:
         const ClassInterface* declaring = find_class_interface(TypeId{module, key.substr(colons + 2, dot - colons - 2), {}}, ctx_);
         const ResolvedFunction* m = bound_signature(find_method_recursive(*declaring, key.substr(dot + 1), ctx_), call);
         KwBundle bundle(has_keyword_only_params(m->params) ? kwonly_struct_name(m->name) : "", /*implied=*/true);
-        return render_bound_args(call, by_ast, &m->params, bundle);
+        return render_bound_args(call, by_ast, m->params, bundle);
     }
 
     // No ResolvedParam list exists for these callee shapes (a Callable-typed local's

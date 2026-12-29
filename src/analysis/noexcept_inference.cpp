@@ -450,7 +450,7 @@ private:
     void binop_into(const std::string& op, const std::optional<ResolvedType>& l, const std::optional<ResolvedType>& r,
                     const AstNode* rhs, const TypedNode& at, Effect& e) {
         using natpy::ir::Arithmetic;
-        const Arithmetic arithmetic = at.annotations.arithmetic;
+        const std::optional<Arithmetic> arithmetic = at.annotations.arithmetic;
         if (!l.has_value() || !r.has_value() || l->is_type_param || r->is_type_param) {
             e.raise("generic-op@" + span_text(at));
             return;

@@ -3219,10 +3219,10 @@ private:
             if (display_slot_mismatch(arg, list_want, list_want).has_value()) return false;
             const bool as_sequence = arg.annotations.conversions.has(ConversionKind::Tuple);
             arg.annotations.conversions.erase(ConversionKind::Tuple);
-            std::optional<ResolvedType> parameter = arg.annotations.slot;
+            std::optional<ResolvedType> parameter = arg.annotations.slot;  // set where the display is a sequence
             maybe_mark_box(arg, list_want);
             if (as_sequence) {
-                if (parameter.has_value()) parameter->id.args = want.id.args;
+                parameter.value().id.args = want.id.args;
                 arg.annotations.slot = std::move(parameter);
                 arg.annotations.conversions.set(ConversionKind::Tuple,
                                                 type_from_id(TypeId{"builtins", "_VarTuple", want.id.args}));
@@ -4016,10 +4016,10 @@ private:
     bool names_bare_generic_class(const TypedNode& n) {
         if (n.type.has_value() || n.ast->kind() != "Name") return false;
         const std::string name = get_id(*n.ast);
-        const bool shadowed = own_.variables.count(name) != 0 ||
-                              std::any_of(scopes_.begin(), scopes_.end(), [&](const auto& s) { return s.count(name) != 0; });
+        // A module's variable has a type.
+        const bool shadowed = std::any_of(scopes_.begin(), scopes_.end(), [&](const auto& s) { return s.count(name) != 0; });
         const std::optional<TypeId> cid = shadowed ? std::nullopt : class_type_id_by_name(name);
-        return cid.has_value() && find_class_interface(*cid) != nullptr;
+        return cid.has_value();
     }
 
     // `C.attr(...)` where no lookup found a callable `attr`: `base` typed as `base_type` is a class (a bare generic
@@ -4567,24 +4567,28 @@ private:
     }
 
     std::optional<std::string> signature_mismatch(const ResolvedFunction& slot, const ResolvedFunction& own, const TypeId& proto) {
+        // The parameters a call gives by position, which come first.
         const auto positional = [](const ResolvedFunction& f) {
-            return std::all_of(f.params.begin(), f.params.end(), [](const ResolvedParam& p) {
+            return static_cast<size_t>(std::count_if(f.params.begin(), f.params.end(), [](const ResolvedParam& p) {
                 return p.kind != natpy::frontend::ParamKind::KeywordOnly && !p.variadic_element_type.has_value();
-            });
+            }));
         };
         const auto open = [&](const ResolvedType& t) {
             return mentions_type_param(t.id) || (t.id.module == proto.module && t.id.name == proto.name);
         };
         const auto shown = [this](const ResolvedType& t) { return "'" + shown_type(t) + "'"; };
-        if (positional(slot) && positional(own)) {
-            if (own.params.size() < slot.params.size()) {
-                return "takes " + std::to_string(own.params.size()) + " arguments, where the Protocol declares " +
-                       std::to_string(slot.params.size());
+        const size_t given = positional(slot);
+        if (given == slot.params.size()) {
+            const size_t taken = positional(own);
+            if (taken < given) {
+                // A `*args` is one list in C++, which the bound's call does not build.
+                return "takes " + std::to_string(taken) + " arguments, where the Protocol declares " +
+                       std::to_string(given);
             }
             for (size_t i = 0; i < own.params.size(); ++i) {
                 const ResolvedParam& to = own.params[i];
-                if (i >= slot.params.size()) {
-                    if (to.has_default) continue;
+                if (i >= given) {
+                    if (to.has_default || to.variadic_element_type.has_value()) continue;
                     return "requires '" + to.name + "', which the Protocol does not declare";
                 }
                 const ResolvedType& from = slot.params[i].type;
@@ -4592,7 +4596,8 @@ private:
                 // `def __lt__(self, other: object)` declares the order of a class with itself.
                 if (is_object_id(from.id) && slot.name.starts_with("__")) continue;
                 const bool boxes = is_object_id(to.type.id) && from.category == TypeCategory::Value;
-                const bool lifts = to.type.nullable && !from.nullable && from.category != TypeCategory::Value && from.id != to.type.id;
+                const bool lifts = to.type.nullable && !from.nullable && from.category != TypeCategory::Value &&
+                                   !same_class_identity(from, to.type);
                 if (boxes || lifts || !plan_conversion(from, to.type, variance_lookup(), variance_bound_lookup()).has_value()) {
                     return "takes " + shown(to.type) + " for '" + to.name + "', where the Protocol declares " + shown(from);
                 }
@@ -13707,7 +13712,7 @@ private:
         args.resize(type_params.size());
         std::map<std::string, TypeId> bindings;
         const ResolvedType declared = substitute_resolved_type_with_params(m.params[0].type, type_params, args);
-        bind_type_params_from_arg(declared.id, other, bindings);
+        bind_type_params_from_arg(declared.id, other, bindings);  // never a generator, which has no operators
         convert_to_bounds(m, bindings, /*constructs=*/false);
         std::vector<ResolvedType> own;
         for (const ResolvedTypeParam& tp : m.type_params) {
@@ -14294,6 +14299,7 @@ private:
     // Records how the operator `opkind` of `node` computes its `result` from `left` and the second child.
     void decide_arithmetic(TypedNode& node, const std::string& opkind, const TypedNode& left,
                            const std::optional<ResolvedType>& result) {
+        if (node.annotations.percent_format) return;
         node.annotations.arithmetic =
             binary_arithmetic(opkind, left.type, node.children[1].type, result, node.annotations, operator_scope());
     }
@@ -15779,10 +15785,6 @@ private:
             collect_arg_type_param_bindings(declared, *bound, out, conflicts);
             return;
         }
-        if (arg_type.is_generator && declared.args.size() == 1) {
-            collect_type_param_bindings_joined(declared.args[0], arg_type.id, Variance::Covariant, out, conflicts);
-            return;
-        }
         // A fixed tuple argument (tuple.md §6) flowing into a single-type-param declared
         // container (`items: Iterable[T]`, e.g. `sorted`/`max`/`min`) binds from the slots'
         // own join, the same element type maybe_mark_box's fixed_tuple_conversion_target
@@ -15796,7 +15798,7 @@ private:
                                                Variance::Covariant, out, conflicts);
             return;
         }
-        if (!arg_type.is_generator && is_range_type(arg_type) && declared.args.size() == 1) {
+        if (is_range_type(arg_type) && declared.args.size() == 1) {
             collect_type_param_bindings_joined(declared.args[0], TypeId{"", "int", {}}, Variance::Covariant, out,
                                                conflicts);
             return;
@@ -16114,6 +16116,14 @@ private:
             }
         }
         bool all_bound = !binds_type_descriptor;
+        // Whether the argument of parameter `i` is a function that returns None where a `Callable` returns a `T | None`: it
+        // does not say what `T` is, to C++ either.
+        const auto returns_none = [&](size_t i) {
+            const AstNode* const given = node.annotations.call_binding->args_in_param_order[i];
+            return std::any_of(node.children.begin(), node.children.end(), [&](const TypedNode& c) {
+                return c.ast == given && c.annotations.conversions.has(ConversionKind::NoneResult);
+            });
+        };
         std::vector<ResolvedType> concrete_types;
         std::vector<const ResolvedTypeParam*> unsaid;
         for (const ResolvedTypeParam& tp : fn.type_params) {
@@ -16125,7 +16135,7 @@ private:
             } else {
                 for (size_t i = 0; i < fn.params.size(); ++i) {
                     const TypeId& slot = fn.params[i].type.id;  // a `type[T] | None` with nothing to say holds None
-                    if (filled(i) && slot.name != "type" && type_id_mentions(slot, tp.name)) all_bound = false;
+                    if (filled(i) && slot.name != "type" && type_id_mentions(slot, tp.name) && !returns_none(i)) all_bound = false;
                 }
                 concrete_types.push_back(type_from_id(unsaid_type_argument(tp)));
                 unsaid.push_back(&tp);
@@ -16444,7 +16454,7 @@ private:
             // `compose(f, g)`: what this callable gives back may be what the next one takes.
             if (fn.type_params.empty()) continue;
             if (typed.type.has_value()) {
-                bind_type_params_from_arg(declared.id, *typed.type, bindings);
+                bind_type_params_from_arg(declared.id, display_binding_type(typed), bindings);
             } else if (is_callable_type(declared) && typed.kind == TypedNodeKind::Lambda && typed.children[0].type.has_value() &&
                        !typed.children[0].type->is_none_marker && !typed.children[0].type->is_generator) {
                 collect_type_param_bindings(declared.id.args.back(), typed.children[0].type->id, bindings);
@@ -19266,8 +19276,8 @@ private:
                         merge_ifexp_branch_types(item.type, default_node.type, item, default_node);
                     if (default_node.type.has_value() && !default_node.type->is_none_marker) {
                         flow_into(default_node, *result);
-                    } else if (result.has_value()) {
-                        default_node.annotations.slot = *result;
+                    } else {
+                        default_node.annotations.slot = result;
                     }
                     if (!is_callable_type(elem)) reject_untyped_function(default_node);
                     node.children.push_back(std::move(default_node));

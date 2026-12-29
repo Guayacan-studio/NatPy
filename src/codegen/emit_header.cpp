@@ -3322,7 +3322,7 @@ void emit_glue_pair(std::ostringstream& out, const ClassInterface& ci, const Ann
 std::vector<ResolvedField> fields_taken_by(const ClassInterface& ci, const AnnotationContext& ctx) {
     const natpy::sema::Constructor constructor =
         natpy::sema::constructor_of(ci, [&](const TypeId& id) { return find_class_interface(id, ctx); });
-    if (ci.is_interface || constructor.kind != natpy::sema::Constructor::Kind::Dataclass) return {};
+    if (constructor.kind != natpy::sema::Constructor::Kind::Dataclass) return {};
     return collect_value_type_fields(*constructor.owner, ctx);
 }
 

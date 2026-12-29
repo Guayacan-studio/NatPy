@@ -33,7 +33,7 @@ std::string native_cpp(const Type& t) {
 
 // A Python number, never None, of one of the types `names`.
 bool is_python_number(const Type& t, std::initializer_list<std::string_view> names) {
-    return is_value(t) && !t->nullable && !t->is_type_param && !t->is_native_cpp && is_builtin(t, names);
+    return is_value(t) && !t->nullable && !t->is_native_cpp && is_builtin(t, names);
 }
 
 // The enum the values of `t` are members of.
@@ -146,7 +146,6 @@ std::optional<bool> integer_signedness(const std::optional<ResolvedType>& type) 
 
 Arithmetic binary_arithmetic(const std::string& op, const Type& l, const Type& r, const Type& result,
                              const TypedAnnotations& a, const OperatorScope& scope) {
-    if (a.percent_format) return Arithmetic::Format;
     if (is_core_type(result, "tuple") && op != "DivMod" && !a.resolved_dunder.has_value()) return Arithmetic::FixedTuple;
     if (a.resolved_dunder.has_value()) return Arithmetic::Dunder;
 
@@ -158,8 +157,8 @@ Arithmetic binary_arithmetic(const std::string& op, const Type& l, const Type& r
         return is_core_type(result, "bool") ? Arithmetic::Bool : Arithmetic::Cpp;
     }
     // Both halves of a `divmod` are of one type.
-    const Type computed = op == "DivMod" && result.has_value() && !result->id.args.empty()
-                              ? Type(ResolvedType{result->id.args[0], TypeCategory::Value})
+    const Type computed = op == "DivMod" && result.has_value()
+                              ? Type(ResolvedType{result->id.args.at(0), TypeCategory::Value})
                               : result;
     const std::string native = native_cpp(computed);
     const bool native_float = native == "float" || native == "double";

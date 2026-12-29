@@ -360,8 +360,6 @@ struct IndexBoxGuard {
 // How an arithmetic operator computes (operator-ir.md): what kind of value it works in and who does it. The operator itself
 // is the node's own.
 enum class Arithmetic : uint8_t {
-    Undecided,       // reported, or no arithmetic at all
-    Format,          // `str % args`, `bytes % args`
     FixedTuple,      // `(a, b) + (c,)`, `(0,) * 3`
     Dunder,          // the class's method in `resolved_dunder`
     BoundDunder,     // the same, of the class that bounds the left operand's type parameter
@@ -498,7 +496,7 @@ struct TypedAnnotations {
     std::optional<std::string> method_name_override;
 
     // A BinOp, a UnaryOp but `not`, an AugAssign without an in-place dunder, and a call of `pow` or `divmod`.
-    Arithmetic arithmetic = Arithmetic::Undecided;
+    std::optional<Arithmetic> arithmetic;  // unset: reported, a `%` that formats, or no arithmetic at all
 
     // A numeric literal that adopts its native (`cython.*`) operand partner's type in arithmetic
     // (primitives.md §2.1): codegen renders it in that type (`2.0f`) rather than as `int64_t`/`double`.

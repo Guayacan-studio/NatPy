@@ -363,7 +363,7 @@ std::string render_bytes_literal_expr(const std::string& raw, const std::string&
 std::string render_double_literal(double value);
 
 // The C++ spelling of a non-nullable native numeric scalar type (`cython.float` -> "float"), or "".
-std::string native_scalar_cpp_type(const std::optional<natpy::sema::ResolvedType>& type);
+std::string native_scalar_cpp_type(const natpy::sema::ResolvedType& type);
 
 // Renders a numeric literal in the native C++ scalar `cpp_type` it adopts in arithmetic
 // (primitives.md §2.1): `2.0f` for `float`, `static_cast<int32_t>(INT64_C(1))` for an integer.

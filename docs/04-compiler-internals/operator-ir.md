@@ -11,11 +11,11 @@ it again. The decision is one file, `src/sema/operator_rules.{h,cpp}`.
 
 `TypedAnnotations::arithmetic` is set on a binary operator, on `-`, `+` and `~`,
 on an augmented assignment without an in-place dunder, and on a call of `pow` or
-`divmod`:
+`divmod`. It is unset where the operands were reported, and on a `%` that formats
+([strings.md §8](../02-runtime-library/strings.md)):
 
 | Rule | Operands | Specified in |
 |---|---|---|
-| `Format` | `str % args`, `bytes % args` | [strings.md §8](../02-runtime-library/strings.md) |
 | `FixedTuple` | `+` of two fixed tuples, `*` of one and a constant | [tuple.md](../02-runtime-library/tuple.md) |
 | `Dunder` | a class that declares the operator; `resolved_dunder` names the method | [operators-dunders.md](../03-semantics/operators-dunders.md) |
 | `BoundDunder`, `BoundReflected` | a type parameter whose bound declares it, on the left or on the right | [generics.md §3](../01-type-system/generics.md) |

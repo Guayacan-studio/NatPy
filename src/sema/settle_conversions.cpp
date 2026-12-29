@@ -144,7 +144,7 @@ void settle(TypedNode& node, const TypeOf& type_of, const ClassLookup& lookup) {
         const std::optional<ResolvedType>& placed = node.annotations.tuple_display_target;
         const TypeId& built = placed.has_value() ? placed->id : node.type->id;
         const std::vector<TypeId>& slots = built.args;
-        if (built.name == "_VarTuple" && slots.size() == 1) {  // `(None, *xs)`
+        if (built.name == "_VarTuple") {  // `(None, *xs)`
             for (TypedNode& c : node.children) {
                 if (c.type.has_value() && c.type->is_none_marker) c.annotations.slot = type_of(slots[0]);
             }

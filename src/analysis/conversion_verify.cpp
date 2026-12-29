@@ -203,7 +203,7 @@ private:
                     break;
             }
         }
-        if (have.is_generator && !slot.is_generator) {  // only its iterator goes into a slot
+        if (have.is_generator) {  // only its iterator goes into a slot of any other type
             report(n, have, chain, slot);
             return;
         }

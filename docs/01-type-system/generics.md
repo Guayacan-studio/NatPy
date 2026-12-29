@@ -192,10 +192,11 @@ first group also carries `natpy_eq_runs_code`, by which `in`, `index`, `count`, 
 it live (collections.md §6a).
 
 **A Protocol bound also compares signatures.** The body calls the argument's own method as C++ calls it, so for each method
-the Protocol declares, the class's must take as many arguments (a further one needs a default), each parameter must take
+the Protocol declares, the class's must take as many arguments (a further one needs a default, and a `*args` takes none of
+them), each parameter must take
 the declared type as it is, and the result must be one the declared type holds; anything else is a compile error (`its 'f'
 takes 'str' for 'x', where the Protocol declares 'int'`). Parameters are matched by position. An `int` for a `float` and a
-`Dog` for an `Animal` are taken as they are; boxing is not, so a method that takes `object` does not answer a declaration
+`Dog` for an `Animal` or a `Dog | None` are taken as they are; boxing is not, so a method that takes `object` does not answer a declaration
 that says `int`. `def __lt__(self, other: object)` declares the order of a class with itself, whatever that takes.
 
 Reaching for anything else is a source-level error naming the fix:
