@@ -530,6 +530,8 @@ def _build_flags(args, fx: Fixture) -> list[str]:
         flags += ["--compile-cache", str(args.compile_cache)]
     if fx.name == CASES_AGGREGATE_NAME:
         flags += ["--unity-build", str(AGGREGATE_UNITY_SIZE)]
+        if sys.platform.startswith("linux") and shutil.which("ld.lld"):
+            flags += ["--ldflag", "-fuse-ld=lld"]  # GNU ld takes over 15 GB to link the instrumented program
     return flags
 
 
