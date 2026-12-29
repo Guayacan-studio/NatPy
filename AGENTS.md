@@ -274,7 +274,7 @@ The document map:
   the S5.8 pass: which fields / module variables a call may store, and the field and module-variable
   reads held through an owning copy because their own expression may release them.
 - [`docs/04-compiler-internals/known-gaps.md`](docs/04-compiler-internals/known-gaps.md) —
-  living list of current static-typing/codegen gaps, each with a failing
+  living list of what NatPy gets wrong and has no fix yet, each with a failing
   sample and its workaround (not normative).
 - [`docs/04-compiler-internals/cpp-glue.md`](docs/04-compiler-internals/cpp-glue.md) —
   the `@__cpp_include__`/`__emit_cpp__`/`@__inline__`/`@__noexcept__`/
@@ -731,6 +731,17 @@ files; this list exists so agents can spot them quickly:
   `-ffp-contract=off` in `ccflags` turns it off (operators-dunders.md §5, "Rounding")
 - **`sum` of floats is a plain running sum** -- `sum([0.1] * 10)` is `0.9999999999999999`, where CPython compensates it;
   `math.fsum` is exact (operators-dunders.md §5, "Rounding")
+- **`*args` is a `list`** -- `str(args)` prints `[1, 2]` and `args == (1, 2)` is a compile error; `tuple(args)` makes one, and
+  its items have one static type (functions-and-calls.md §8)
+- **A display of ints and floats in an unannotated variable is a `list[object]`** -- its ints print as ints, and arithmetic on
+  an item is a compile error; annotate it `list[float]` (nullability.md §4.1)
+- **A generator expression handed to a method is evaluated before the method starts** (`s.update(f(x) for x in xs)`)
+  (control-flow.md §4)
+- **A key's `__hash__`/`__eq__` must not change the dict or set it is looked up in** -- undefined behavior, where CPython starts the
+  lookup again (collections.md §6a)
+- **A stepped `range` whose stop is within one step of the 64-bit limits overflows its counter** (control-flow.md §3)
+- **`keys()`, `values()` and `items()` of a variable typed `Mapping` are `Iterable`s** -- only those of a `dict` or an
+  `OrderedDict` are known to be set-like views (collections.md §6)
 - **`range(a, b, 0)` is an empty range instead of raising `ValueError`** -- a `for` over it and a stored
   `range` value alike have `len` 0, no members and zero iterations, and nothing raises, so `range` loops
   keep their callers `noexcept`; validate the step yourself if you need CPython's error (control-flow.md §3)

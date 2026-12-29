@@ -577,7 +577,10 @@ arguments (`TypedAnnotations::calls_value`) and called through its own `__call__
   arguments are statically known to share one type, that concrete `T`; a
   heterogeneous `*args` is typed `list[object]` and boxes non-`object`
   arguments per [value-vs-reference.md §6](../01-type-system/value-vs-reference.md). It
-  is a list where CPython has a tuple ([known-gaps.md #22](../04-compiler-internals/known-gaps.md)).
+  is a list where CPython has a tuple, a deliberate deviation that lets the body index and iterate it as fast as any other
+  `list`: `str(args)` prints `[1, 2]`, `args == (1, 2)` is a compile error and `isinstance(args, tuple)` is `False`;
+  `tuple(args)` is a `tuple[T, ...]`. Its items have one static type: PEP 646's `def f[*Ts](*args: *Ts)` is rejected, since
+  such a body could only forward its items or read them as `object`, which `*args: object` with `isinstance` does.
   The synthesized C++ parameter itself carries a native default of an empty
   collection (`NatPy::rt::natpy_make_ref<list<T>>()`, the same empty-literal
   construction an explicit `list[T]()` call emits) — mirroring the
@@ -662,8 +665,9 @@ arguments (`TypedAnnotations::calls_value`) and called through its own `__call__
     and a keyword-only parameter whose type mentions a *method's own* type
     parameter when that method's class is itself generic (a real C++20
     aggregate-CTAD limitation for a template nested inside a template,
-    confirmed in at least one compiler this project targets); see
-    [`known-gaps.md` #3](../04-compiler-internals/known-gaps.md).
+    confirmed in at least one compiler this project targets). They take
+    every call CPython does; only, adding a keyword-only parameter to one
+    changes its C++ signature's arity instead of one struct's layout.
   - **Overrides share one struct per virtual slot**: the struct is part of
     the method's C++ signature, so a method overriding a base method that
     bundles does not declare a struct of its own -- its class gets

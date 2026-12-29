@@ -38,6 +38,8 @@ class str;
 class bytes;
 template <typename T>
 class list;
+template <typename T>
+class _Generator;
 }
 namespace rt {
 
@@ -583,8 +585,8 @@ inline bool natpy_tuple_objects_eq(object* a, object* b) {
     return true;
 }
 
-// `==` between two sequences of one generic class whose type arguments differ (a `list[Animal]` and a `list[Dog]`): item
-// by item, a fixed tuple by its own items.
+// `==` between two containers whose classes differ in their type arguments (a `list[Animal]` and a `list[Dog]`), two
+// mappings or two sets: item by item, a fixed tuple by its own items.
 struct NatpySequenceItem {
     NullableRef<object> value;
     std::vector<NatpySequenceItem> tuple;
@@ -615,14 +617,47 @@ struct NatpySequenceCollect final : NatpyItemSink {
             return x.is_tuple == y.is_tuple && natpy_objects_eq(x.value.get(), y.value.get()) && same(x.tuple, y.tuple);
         });
     }
+    static size_t hash(const NatpySequenceItem& item) {
+        if (!item.is_tuple) return PythonHasher{}(item.value);
+        return item.tuple.empty() ? 0 : hash(item.tuple[0]);  // a value in `d.items()` may have no hash
+    }
+    // Whether both hold the same entries of `width` items (a key, or a key and its value) in any order.
+    static bool same_entries(const std::vector<NatpySequenceItem>& a, const std::vector<NatpySequenceItem>& b, size_t width) {
+        if (a.size() != b.size()) return false;
+        std::unordered_multimap<size_t, size_t> at;
+        for (size_t i = 0; i < b.size(); i += width) at.emplace(hash(b[i]), i);
+        for (size_t i = 0; i < a.size(); i += width) {
+            const auto [first, last] = at.equal_range(hash(a[i]));
+            const auto entry = [&](const std::vector<NatpySequenceItem>& from, size_t k, size_t n) {
+                return std::vector<NatpySequenceItem>(from.begin() + static_cast<std::ptrdiff_t>(k),
+                                                      from.begin() + static_cast<std::ptrdiff_t>(k + n));
+            };
+            const auto found = std::find_if(first, last, [&](const auto& e) { return same(entry(a, i, 1), entry(b, e.second, 1)); });
+            if (found == last || !same(entry(a, i, width), entry(b, found->second, width))) return false;
+        }
+        return true;
+    }
 };
 // 0 or 1, -1 for objects that are no such pair.
-inline int natpy_sequence_objects_eq(object* a, object* b) {
-    if (a->__natpy_ti__()->origin != b->__natpy_ti__()->origin) return -1;
+inline int natpy_container_objects_eq(object* a, object* b) {
+    const bool one_class = a->__natpy_ti__()->origin == b->__natpy_ti__()->origin;
     NatpySequenceCollect x;
     NatpySequenceCollect y;
-    if (a->natpy_dynamic_items(x) != NatpyItems::Sequence) return -1;
-    b->natpy_dynamic_items(y);
+    const NatpyItems left = a->natpy_dynamic_items(x);
+    if (left == NatpyItems::Sequence && !one_class) return -1;
+    const NatpyItems right = b->natpy_dynamic_items(y);
+    const auto is_mapping = [](NatpyItems k) {
+        return k == NatpyItems::Mapping || k == NatpyItems::OrderedMapping || k == NatpyItems::OtherMapping;
+    };
+    if (is_mapping(left) && is_mapping(right)) {
+        // A mapping of the user's own may have an `__eq__` to ask.
+        if (right == NatpyItems::OtherMapping && left != right) return -1;
+        if (left != NatpyItems::OrderedMapping || right != left) return NatpySequenceCollect::same_entries(x.items, y.items, 2);
+    } else if (left != right) {
+        return -1;
+    } else if (left == NatpyItems::Set) {
+        return NatpySequenceCollect::same_entries(x.items, y.items, 1);
+    }
     return NatpySequenceCollect::same(x.items, y.items);
 }
 
@@ -694,8 +729,10 @@ int natpy_eq_answer(T* self, object* other) {
         if (other == nullptr) return -1;
         if (auto* o = natpy_try_cast<typename natpy_dunder_eq_target<T>::type>(other)) return natpy_call_eq(*self, natpy_self_ref(o));
         if (self->natpy_is_tuple() && other->natpy_is_tuple()) return natpy_tuple_objects_eq(self, other);
-        if constexpr (ti_detail::dyn_entries<T>::has_items) return natpy_sequence_objects_eq(self, other);
+        if constexpr (ti_detail::dyn_entries<T>::has_items) return natpy_container_objects_eq(self, other);
         return -1;
+    } else if constexpr (ti_detail::dyn_entries<T>::has_items) {
+        return other != nullptr ? natpy_container_objects_eq(self, other) : -1;  // a mapping of the user's own
     } else {
         return self->NatPy::rt::object::natpy_default_eq(other) ? 1 : -1;
     }
@@ -1483,7 +1520,7 @@ void natpy_for_each_update_pair(const M& other, F&& put) {
     } else if constexpr (natpy_is_none_value_v<M>) {
         return;
     } else if constexpr (requires { other->keys(); }) {
-        auto keys = other->keys();
+        auto keys = other->keys()->__iter__();
         while (keys->__next__()) {
             auto k = keys->__value__();
             put(natpy_variance_convert<K>(k), natpy_variance_convert<V>(other->__getitem__(k)));

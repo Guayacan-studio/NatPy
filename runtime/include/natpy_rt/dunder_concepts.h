@@ -180,8 +180,8 @@ bool operator==(const Ref<T>& lhs, const Ref<T>& rhs) {
     } else {
         if (lhs.operator->() == rhs.operator->()) return true;
         if (!lhs || !rhs) return false;
-        // The default `__eq__` leaves the answer to the right operand.
-        if constexpr (std::is_same_v<T, object> || below) return natpy_objects_eq(lhs.get(), rhs.get());
+        // The default `__eq__` leaves the answer to the right operand, and so does a container for one of another class.
+        if constexpr (std::is_same_v<T, object> || below || NatpyHasItems<T>) return natpy_objects_eq(lhs.get(), rhs.get());
         else return lhs->natpy_dynamic_eq(rhs.operator->());
     }
 }

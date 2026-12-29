@@ -48,7 +48,7 @@ are two unrelated C++ types, even when `Cat` derives `Animal`. With no
 further mechanism, assigning one where the other was declared always falls
 through to whatever the C++ backend makes of it -- usually a raw,
 uninformative `no known conversion from Ref<...> to Ref<...>` compile error
-(`known-gaps.md` #5), regardless of whether the two classes involved a type
+(§4), regardless of whether the two classes involved a type
 that is actually safe to treat this way.
 
 Real Python's own static checkers (mypy, pyright) don't reject this
@@ -446,7 +446,7 @@ exact structural reason) rather than emitting C++ that cannot compile.
 
 ### 4.2 An invariant slot's mismatch is rejected at check time too
 
-A differing argument at an **invariant** slot (`known-gaps.md` #5 --
+A differing argument at an **invariant** slot (
 `evm__Box[T]` in `tests/errors/err_generic_variance_invariant_mismatch.py`,
 whose `T` appears both as `put`'s parameter and `get`'s return, forcing
 invariance per §3's table) is never sound at all: there is no variance rule
@@ -798,7 +798,7 @@ hops unobservable from Python.
   `maybe_mark_variance_conversion` at every one of its call sites) rather
   than wrapped in a view -- strictly better than a wrapper for a brand-new
   literal/comprehension with no other aliases a callee could corrupt
-  (`known-gaps.md` #5's own note): no indirection at all, and no risk of the
+  (§4): no indirection at all, and no risk of the
   two mechanisms disagreeing. The element-fit rule is the single `display_mismatch` predicate
   shared with `@overload` selection (collections.md §10), for lists, sets and dicts alike
   (keys and values independently).
@@ -1073,7 +1073,7 @@ above: drop the K-producing members (`keys`/`items`) and K goes from
 invariant to contravariant; add them back and it returns to invariant. There
 is no way to keep `keys()`/`items()` on the class and still have K infer
 anything other than invariant, because the underlying soundness question
-(`known-gaps.md` #5) doesn't change: a caller holding a `Mapping[Animal,
+doesn't change: a caller holding a `Mapping[Animal,
 V]`-typed view over a real `dict[Cat, V]` could call `.keys()` and get back
 something the view's own declared element type (`Animal`) permits treating
 as *any* Animal, when the real storage only ever produced Cats -- unsound in
@@ -1278,10 +1278,6 @@ provide one.
 - [`01-type-system/generics.md`](../01-type-system/generics.md) -- the base
   generics mechanism (monomorphization, bounds, constraint sets) this
   feature layers variance-aware assignability on top of.
-- [`04-compiler-internals/known-gaps.md`](../04-compiler-internals/known-gaps.md)
-  #5 -- the invariance limitation this feature narrows (but does not
-  eliminate: `list`/`dict`/`set`/every genuinely mutable container stays
-  invariant, correctly).
 - [`04-compiler-internals/cpp-glue.md`](../04-compiler-internals/cpp-glue.md)
   -- `__emit_cpp__[T]`, the primitive category `NatPy::rt::natpy_variance_convert`
   itself is an ordinary example of (a runtime helper reached from

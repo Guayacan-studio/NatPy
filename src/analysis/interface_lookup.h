@@ -125,6 +125,14 @@ bool value_fields_all(const Interfaces& interfaces, const sema::ClassInterface& 
            });
 }
 
+// Whether `==` of `ci`, which declares none, iterates it: a `Mapping` or `Set` of the user's own (collections.md §6).
+inline bool compares_by_items(const Interfaces& interfaces, const sema::ClassInterface& ci) {
+    const auto chain = class_chain(interfaces, ci).value();
+    return std::any_of(chain.begin(), chain.end(), [](const sema::ClassInterface* c) {
+        return c->id.module == "builtins" && (c->id.name == "_Mapping" || c->id.name == "_Set");
+    });
+}
+
 // `==` on two values of type `id` cannot throw (noexcept-inference.md §6). A reference class's `==` dispatches
 // dynamically to the receiver's own `__eq__` (natpy_dynamic_eq), so only a final class with none in reach qualifies.
 inline bool eq_nothrow(const Interfaces& interfaces, const sema::TypeId& id) {
@@ -142,7 +150,7 @@ inline bool eq_nothrow(const Interfaces& interfaces, const sema::TypeId& id) {
     if (ci == nullptr || is_builtin_container(id) || is_builtin_named(id, "bytearray") || ci->is_interface)
         return false;
     if (ci->enum_kind != sema::EnumKind::None) return true;
-    if (!ci->is_value_type) return ci->is_final && !chain_has_dunder(interfaces, *ci, "__eq__");
+    if (!ci->is_value_type) return ci->is_final && !chain_has_dunder(interfaces, *ci, "__eq__") && !compares_by_items(interfaces, *ci);
     return !chain_declares(interfaces, *ci, "__eq__") &&
            value_fields_all(interfaces, *ci, [&](const sema::TypeId& t) { return eq_nothrow(interfaces, t); });
 }

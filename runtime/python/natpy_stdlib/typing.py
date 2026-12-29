@@ -49,9 +49,12 @@ from collections.abc import (
     Collection,
     Sequence,
     MutableSequence,
+    ItemsView,
+    KeysView,
     Mapping,
     MutableMapping,
     MutableSet,
+    ValuesView,
     Callable,
 )
 

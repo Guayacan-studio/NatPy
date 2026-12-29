@@ -826,7 +826,8 @@ hold every integer: `natpy_int_float_order` compares as doubles first and looks 
 integers only when those are equal, and an operand known to be small or a float literal
 below 2**53 needs only the plain C++ operator. Equal numbers hash equal
 (`hash(2) == hash(2.0)`). Two interfaces with no common ancestor compare for equality as
-objects, since one class may implement both. An `object` operand against a `str` (or any class with no
+objects, since one class may implement both. Fixed tuples order by the first pair that is not `==`, as CPython's do; a tuple of numbers and strings only uses
+std::tuple's own operator, which finds the same pair. An `object` operand against a `str` (or any class with no
 identity-comparable common class) compares with Python's dynamic `==` over
 the runtime objects (`NatPy::rt::natpy_py_eq`, reflected `__eq__` included);
 an `object` against a flat value type still needs an explicit narrowing.

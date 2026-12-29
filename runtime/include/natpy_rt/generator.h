@@ -313,6 +313,29 @@ Ref<As<T>> natpy_generator_as(GeneratorImpl<T> gen) {
     return natpy_make_ref<Owner<T>>(std::move(gen));
 }
 
+// What a method found by its Protocol bound gives, as the type the bound declares: a class may declare one that converts
+// to it, or be a generator where the bound says `Iterator[T]`.
+template <typename Declared>
+struct natpy_generic_of {};
+template <template <typename...> class G, typename... To>
+struct natpy_generic_of<Ref<G<To...>>> {
+    template <typename... From>
+    static Ref<G<From...>> base(G<From...>* p) { return natpy_self_ref(p); }
+};
+template <typename Declared, typename T>
+decltype(auto) natpy_declared(T&& v) {
+    using From = std::remove_cvref_t<T>;
+    if constexpr (std::is_same_v<Declared, From>) {
+        return static_cast<T>(std::forward<T>(v));  // a field as the reference it is
+    } else if constexpr (requires { typename From::promise_type; }) {
+        return natpy_declared<Declared>(natpy_make_ref<NatPy::builtins::_Generator<typename From::value_type>>(std::move(v)));
+    } else if constexpr (requires { natpy_generic_of<Declared>::base(v.operator->()); } && !std::is_convertible_v<From, Declared>) {
+        return natpy_variance_convert<Declared>(natpy_generic_of<Declared>::base(v.operator->()));
+    } else {
+        return natpy_convert_elem<Declared>(std::forward<T>(v));
+    }
+}
+
 // `next(source)`: the next item of an iterator, or of a generator's raw handle, as the `Item` it and the default
 // join at, else what `otherwise` does.
 template <typename Item, typename Source, typename Otherwise>

@@ -3168,6 +3168,11 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
         if (!is_static_like) out << " const";
         if (emits_noexcept(m)) out << " noexcept";
         out << ";\n";
+        // Two members, as the runtime compares the elements of a container.
+        if (m.name == "__eq__" && m.params.at(0).type.id.name != ci.name) {
+            out << "    bool operator==(const " << ci.name << "& other) const { return operator==(NatPy::rt::natpy_convert_elem<"
+                << cpp_storage_type(m.params[0].type, current_module, &ctx) << ">(other)); }\n";
+        }
     }
 
     // Member constants and `__members__` are plain, non-static fields of the

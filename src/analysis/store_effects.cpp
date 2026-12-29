@@ -723,7 +723,7 @@ private:
     bool dict_read_call(const TypedNode& call, Eff& e) {
         if (!call.annotations.callee.has_value() || call.children.empty() || !exact_dict(call.children[0].type)) return false;
         const std::string& key = call.annotations.callee->key;
-        if (key == "builtins::dict.keys" || key == "builtins::dict.values" || key == "builtins::dict.items") return true;
+        if (key == "builtins::dict._natpy_keys" || key == "builtins::dict._natpy_values" || key == "builtins::dict._natpy_items") return true;
         if (key != "builtins::dict._natpy_get" && key != "builtins::dict._natpy_get_or") return false;
         std::set<std::string> seen;
         type_effect(call.children[0].type->id.args[0], Reach::Dunders, e, seen);

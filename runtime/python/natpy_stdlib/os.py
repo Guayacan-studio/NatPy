@@ -72,6 +72,7 @@ buffered/stream I/O still uses the `io` module's stream classes.
 """
 from __future__ import annotations
 
+from collections.abc import ItemsView, KeysView, ValuesView
 from typing import Iterator, MutableMapping, overload
 
 from builtins import _PathLike as PathLike
@@ -379,13 +380,13 @@ class _Environ(MutableMapping[str, str]):
         for k in self._data.keys():
             yield k
 
-    def keys(self) -> Iterator[str]:
+    def keys(self) -> KeysView[str]:
         return self._data.keys()
 
-    def values(self) -> Iterator[str]:
+    def values(self) -> ValuesView[str]:
         return self._data.values()
 
-    def items(self) -> Iterator[tuple[str, str]]:
+    def items(self) -> ItemsView[str, str]:
         return self._data.items()
 
 

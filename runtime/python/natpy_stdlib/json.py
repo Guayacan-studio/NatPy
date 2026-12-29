@@ -204,6 +204,7 @@ class JSONDecoder:
 
 _SEQUENCE: Final = 1
 _MAPPING: Final = 2
+_ORDERED_MAPPING: Final = 3
 
 
 def _collect_items(v: object, items: list[object | None]) -> int:
@@ -643,7 +644,7 @@ def _encode_into(value: object | None, opts: _EncodeOptions, out: _Output, depth
     if kind == _SEQUENCE:
         _encode_list(items, id(v), opts, out, depth)
         return
-    if kind == _MAPPING:
+    if kind == _MAPPING or kind == _ORDERED_MAPPING:
         _encode_entries(items, id(v), opts, out, depth)
         return
     # Not a natively-encodable type -- consult the custom encoder's

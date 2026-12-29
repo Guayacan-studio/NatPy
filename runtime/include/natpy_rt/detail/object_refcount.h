@@ -412,7 +412,8 @@ struct NatpyTupleVisitor {
     virtual void natpy_tuple_size(size_t n) = 0;
     virtual void natpy_tuple_item(const NullableRef<object>& item) = 0;
 };
-enum class NatpyItems : unsigned char { None, Sequence, Mapping };
+// What natpy_put_items put: a mapping puts each key and then its value. `Other` is a mapping of the user's own.
+enum class NatpyItems : unsigned char { None, Sequence, Mapping, OrderedMapping, OtherMapping, Set };
 // Receives a builtin container's items (natpy_put_item), a number or a tuple as it is: boxing it here would compile a
 // box of every element type wherever a container of it is.
 struct NatpyItemSink {

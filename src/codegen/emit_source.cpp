@@ -7654,9 +7654,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
         if (const ParamMember member = param_member(node.children[0].type, attr); member != ParamMember::Field) {
             const std::string getter = "__natpy_get_" + attr + "()";
-            if (member == ParamMember::Property) return object_of(node.children[0], base) + "->" + getter;
+            if (member == ParamMember::Property) return as_declared(node, object_of(node.children[0], base) + "->" + getter);
             if (const natpy::sema::ResolvedTypeParam& tp = *type_param_decl(node.children[0].type); tp.bound.has_value()) {
-                return bare_reference_inner_type(*tp.bound, own_.dotted_name, &ctx_) + "::natpy_read_" + attr + "(" + base + ")";
+                return as_declared(node, bare_reference_inner_type(*tp.bound, own_.dotted_name, &ctx_) + "::natpy_read_" + attr + "(" + base + ")");
             }
             return "[](const auto& __o) { if constexpr (requires { __o->" + getter + "; }) return __o->" + getter +
                    "; else return __o->" + cpp_safe_identifier(attr) + "; }(" + base + ")";
@@ -8001,6 +8001,15 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                               std::any_of(operands.begin(), operands.end(),
                                           [&](const TypedNode& c) { return reaches_member_by_shape(c.type); });
         return by_shape ? "static_cast<double>(" + text + ")" : text;
+    }
+
+    // `call`, of a method or property found by its Protocol bound, as the type the bound declares, unless every class gives
+    // just that.
+    std::string as_declared(const TypedNode& node, const std::string& call) {
+        const bool exact = !node.type.has_value() || node.type->is_none_marker || is_core_type(node.type, "bool") ||
+                           is_core_type(node.type, "int") || is_class(node.type, "builtins", "str");
+        if (exact && !(node.type.has_value() && node.type->nullable)) return call;
+        return "NatPy::rt::natpy_declared<" + storage_of(node.type) + ">(" + call + ")";
     }
 
     std::string emit_binop(const TypedNode& node, const TypedNode* lhs_override = nullptr) {
@@ -11903,7 +11912,7 @@ private:
                 const std::string call =
                     (bound ? receiver_text : emit_receiver_expr(node.children[0])) + "->" + attr + "(" +
                     (bound ? render_type_param_call_args(node, by_ast) : render_raw_args(node, by_ast)) + ")";
-                return attr.starts_with("__") ? as_declared_float(node, node.children, call) : call;
+                return bound ? as_declared(node, call) : call;
             }
             const ResolvedFunction* m = bound_signature(find_method_recursive(*ci, attr, ctx_), node);
             std::string cpp_name =

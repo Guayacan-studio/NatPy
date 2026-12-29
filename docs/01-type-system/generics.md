@@ -197,7 +197,9 @@ them), each parameter must take
 the declared type as it is, and the result must be one the declared type holds; anything else is a compile error (`its 'f'
 takes 'str' for 'x', where the Protocol declares 'int'`). Parameters are matched by position. An `int` for a `float` and a
 `Dog` for an `Animal` or a `Dog | None` are taken as they are; boxing is not, so a method that takes `object` does not answer a declaration
-that says `int`. `def __lt__(self, other: object)` declares the order of a class with itself, whatever that takes.
+that says `int`. The result is converted to the declared type where the body calls (`natpy_declared`): an `int` is boxed for
+an `object`, a `Dog` becomes an `Animal | None`, a generator an `Iterator[int]`, a `list[Dog]` a view as `Sequence[Animal]`.
+`def __lt__(self, other: object)` declares the order of a class with itself, whatever that takes.
 
 Reaching for anything else is a source-level error naming the fix:
 

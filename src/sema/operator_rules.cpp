@@ -72,7 +72,7 @@ const ClassInterface* bound_class(const Type& t, const OperatorScope& scope) {
 
 bool is_equality(const std::string& op) { return op == "Eq" || op == "NotEq"; }
 
-// `==` of two fixed tuples of one type is std::tuple's own where no slot can tell an item from an equal one.
+// A comparison of two fixed tuples of one type is std::tuple's own where no slot can tell an item from an equal one.
 bool slots_tell(const TypeId& tuple) {
     return std::any_of(tuple.args.begin(), tuple.args.end(), [](const TypeId& slot) {
         // A None's slot is an `object | None` in C++.
@@ -234,11 +234,13 @@ void settle_compare_pair(ComparePair& pair, const std::string& op, const TypedNo
     }
     const Type& lt = l.type;
     const Type& rt = r.type;
+    if (is_core_type(lt, "tuple") && is_core_type(rt, "tuple") && lt->id == rt->id && !lt->nullable && slots_tell(lt->id)) {
+        // An ordering looks for the first unequal pair with `==`, where std::tuple's asks `<` both ways.
+        pair.rule = is_equality(op) ? Rule::Equator : Rule::ByValue;
+        pair.container = ComparePair::Container::Tuple;
+        return;
+    }
     if (is_equality(op)) {
-        if (is_core_type(lt, "tuple") && is_core_type(rt, "tuple") && lt->id == rt->id && !lt->nullable && slots_tell(lt->id)) {
-            pair.rule = Rule::Equator;
-            return;
-        }
         // The None a call returns, an `object | None` in C++, next to a value of any other type.
         if (is_none(lt) || is_none(rt)) {
             pair.rule = Rule::DynamicEq;

@@ -109,7 +109,7 @@ Consequences:
 ## 5. Intentionally excluded
 
 - **`Thread(args=..., kwargs=...)`** — no heterogeneous `*args` static
-  shape ([known-gaps.md gap 1](../04-compiler-internals/known-gaps.md)).
+  shape ([functions-and-calls.md §8](functions-and-calls.md)).
   Bind arguments with a zero-arg closure
   (`Thread(target=lambda: work(x, y))`), sound under by-value closure
   capture ([control-flow.md §2](control-flow.md)).
@@ -147,7 +147,7 @@ before it waits for the non-daemon threads (§4).
 
 - **`submit(fn)`** takes a zero-argument callable and returns a `Future[R]`.
   Bind arguments with a lambda or `functools.partial`, as for `Thread`
-  (no heterogeneous `*args`, [known-gaps.md gap 1](../04-compiler-internals/known-gaps.md)).
+  (no heterogeneous `*args`, [functions-and-calls.md §8](functions-and-calls.md)).
 - **`map(fn, items, timeout=None, chunksize=1)`** submits every item at once and
   returns an iterator over the results in item order; an item's exception is
   re-raised when iteration reaches it, and `TimeoutError` is raised for a result

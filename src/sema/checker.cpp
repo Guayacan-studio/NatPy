@@ -8809,7 +8809,7 @@ private:
     // sites threaded through emit_source.cpp. Marks `value_node` with the
     // view-wrapping conversion codegen must realize when applicable; a value
     // whose type doesn't relate to the target at all is left untouched --
-    // exactly today's (known-gaps.md #5) behavior of falling through to
+    // exactly today's behavior of falling through to
     // whatever the C++ backend makes of it.
     //
     // The soundness question itself -- is ANY conversion from this value's
@@ -8822,7 +8822,7 @@ private:
     //     diagnostic (describe_variance_mismatch names the specific
     //     offending slot), UNLESS `have`/`want` are structurally unrelated
     //     altogether (no nominal path from one to the other's class), which
-    //     stays the existing silent fall-through (known-gaps.md #5) rather
+    //     stays the existing silent fall-through rather
     //     than a false positive on two classes that were never going to be
     //     compared in the first place.
     //   - sound but requiring real runtime work: only realized as an actual
@@ -8882,7 +8882,7 @@ private:
         // (retarget_container_literal / retarget_comprehension, called
         // right after maybe_mark_box at every one of this function's own call sites) -- sound,
         // since a brand-new literal/comprehension has no other aliases a callee could corrupt
-        // (known-gaps.md #5's own note), and strictly better than a wrapper view (no indirection
+        //, and strictly better than a wrapper view (no indirection
         // at all, and no risk of the two mechanisms disagreeing: retargeting changes the
         // literal's own concrete element type in place, which would leave a view wrap computed
         // here stale). Must run first, since retargeting itself hasn't executed yet at this call
@@ -8969,7 +8969,7 @@ private:
         std::optional<TypeId> matching = find_base_instantiation(have, want.module, want.name);
         if (!matching.has_value()) {
             // `have` has no nominal path to `want`'s class at all. Ordinarily that's just
-            // "unrelated" (known-gaps.md #5's own fall-through). The common structural-Iterable
+            // "unrelated". The common structural-Iterable
             // shape (a bare `__iter__() -> Iterator[T]`, no `Iterable[T]` base -- one of the ABCs
             // real CPython recognizes structurally, via any object with `__iter__`) no longer
             // reaches this branch at all for that shape: interface.cpp's
@@ -14417,7 +14417,7 @@ private:
     // reference-class identity-comparison common-ancestor requirement),
     // writing how the pair is decided into `pair`.
     // Factored out of type_of_compare so a chained comparison
-    // (`a < b < c`, known-gaps.md -- now fixed) can call this once per
+    // (`a < b < c`) can call this once per
     // adjacent pair instead of only ever checking the first.
     // Two containers of native scalars that hold no value in common (primitives.md §2.6): different
     // container kinds (`list[uint8_t]` against a `set`), or a native element type against a
@@ -15121,28 +15121,6 @@ private:
     // semantics: `a < b < c` means `a < b and b < c`, each operand
     // evaluated once). `node.annotations.compare_pairs[i]` holds how
     // pair i is decided and its operands' conversions, which emit_compare applies per pair.
-    // The method of a `d.keys()` or `d.items()`, an iterator here, which equals nothing but itself; "" for anything else.
-    static std::string view_method(const TypedNode& n) {
-        const AstNode* f = n.kind == TypedNodeKind::Call ? n.ast->child("func") : nullptr;
-        if (f == nullptr || f->kind() != "Attribute" || !n.type.has_value() || n.type->id.name != "_Iterator") return "";
-        // A function of a module or of a class has no receiver among its operands.
-        if (n.children.empty() || n.children[0].ast != &f->node("value") || n.children[0].type->id.module != "builtins") return "";
-        const std::string method = f->string_field("attr").value_or("");
-        return method == "keys" || method == "items" ? method : "";
-    }
-    // `s == d.keys()`, `a.keys() == b.keys()`: CPython compares the views as sets.
-    void reject_view_against_set(const TypedNode& l, const TypedNode& r, const std::string& opkind, const SourceSpan& span) {
-        for (const auto& [view, other] : {std::pair<const TypedNode*, const TypedNode*>{&l, &r}, {&r, &l}}) {
-            const std::string method = view_method(*view);
-            if (method.empty() || !other->type.has_value() || (!is_set_class(other->type->id) && view_method(*other).empty())) continue;
-            diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                      "'" + python_symbol_for_compare(opkind) + "' of '" + method +
-                                          "()', which is an iterator here: compare 'set(d." + method + "())'",
-                                      span);
-            return;
-        }
-    }
-
     std::optional<ResolvedType> type_of_compare(const AstNode& expr, TypedNode& node) {
         const AstNode& left = expr.node("left");
         const std::vector<AstValue>& ops = expr.list("ops");
@@ -15156,7 +15134,6 @@ private:
         std::optional<ResolvedType> valued;  // what the only comparison gives, when it is no bool
         for (size_t i = 0; i < ops.size(); ++i) {
             std::string opkind = ops[i].as_node().kind();
-            if (opkind == "Eq" || opkind == "NotEq") reject_view_against_set(node.children[i], comparators[i], opkind, expr.span());
             if (opkind == "In" || opkind == "NotIn") {
                 read_as_primitive(comparators[i]);
                 type_as_callable_value(comparators[i]);  // a function holds nothing
@@ -20957,9 +20934,15 @@ private:
                 lookup_attr = "_natpy_pop_required";
                 node.annotations.method_name_override = lookup_attr;
             }
+            const bool on_dict = base_type.has_value() && base_type->id.args.size() == 2 && base_type->id.module == "builtins" &&
+                                 (base_type->id.name == "dict" || base_type->id.name == "_OrderedDict");
+            // The views of a builtin dict, whose own methods say no more than `Iterable`.
+            if (on_dict && (attr == "keys" || attr == "values" || attr == "items")) {
+                lookup_attr = "_natpy_" + attr;
+                node.annotations.method_name_override = lookup_attr;
+            }
             // `get` of a builtin dict looks its key up once, and one whose default is no None gives a `V`.
-            if (attr == "get" && kw_args.empty() && base_type.has_value() && base_type->id.module == "builtins" &&
-                (base_type->id.name == "dict" || base_type->id.name == "_OrderedDict") && base_type->id.args.size() == 2) {
+            if (attr == "get" && kw_args.empty() && on_dict) {
                 if (pos_ast.size() == 1 && pos_ast[0]->kind() != "Starred") lookup_attr = "_natpy_get";
                 if (pos_ast.size() == 2 && !base_type->id.args[1].nullable && gives_a_value(*pos_ast[1])) {
                     lookup_attr = "_natpy_get_or";

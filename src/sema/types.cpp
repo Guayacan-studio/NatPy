@@ -1333,7 +1333,7 @@ std::optional<ResolvedType> TypeResolver::resolve(TypeExpr expr, DiagnosticSink&
         diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                  "an unpacked type parameter ('*Ts', PEP 646 TypeVarTuple) is not supported: NatPy "
                                  "collects '*args: T' into one list[T]; type heterogeneous arguments as 'object' and "
-                                 "narrow each with isinstance() (known-gaps.md §1)",
+                                 "narrow each with isinstance() (functions-and-calls.md §8)",
                                  expr->span());
         return std::nullopt;
     }

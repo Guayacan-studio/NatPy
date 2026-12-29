@@ -159,7 +159,7 @@ the bundle stays exactly what the build wrote.
     { "name": "otherlib", "version": "2.3.0" }
   ],
   "natpy_compiler_version": "0.9.3",
-  "abi_epoch": 9,
+  "abi_epoch": 10,
   "embeds_source": false,
   "compat": {
     "toolchain": "clang", "toolchain_major": 17,
@@ -687,7 +687,8 @@ a new stdlib module does not; whether adding a new flavor axis value (a new
 optimization token or sanitizer) counts is genuinely unclear and should be
 decided when it first comes up rather than speculatively now.
 
-**Epoch history.** The epoch is `8`. `8`: more Python names get the `_npy7` suffix (every macro of a supported
+**Epoch history.** The epoch is `10`. `10`: `keys()`, `values()` and `items()` of a dict are bound to `_natpy_keys` and its
+siblings, which give views of new classes. `9`: a class's `NatpyDynOps` changed. `8`: more Python names get the `_npy7` suffix (every macro of a supported
 toolchain's prelude and the fixed-width C type names,
 [mapping-tables.md](../99-codegen-reference/mapping-tables.md#reserved-identifier-mangling)), so a bundle built before
 exports `signal.SIGINT` or `str.isascii` under another symbol; and generated code calls `set.natpy_reserve`. `7`: a

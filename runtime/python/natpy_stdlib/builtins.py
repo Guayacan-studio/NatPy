@@ -1433,6 +1433,44 @@ class _str_reverse_iterator(_Iterator[str]):
         """)
 
 
+class _Set[T](_Collection[T]):
+    """CPython's `collections.abc.Set` (`typing.AbstractSet`): the read-only set surface that `set`,
+    `frozenset` and the views of a mapping's keys and items implement."""
+
+    pass
+
+
+class _SetView[T](_Set[T]):
+    """The set algebra of `d.keys()` and `d.items()`: each result is a `set`."""
+
+    def __and__(self, other: _Iterable[T]) -> set[T]:
+        return set[T](self).intersection(other)
+
+    def __or__(self, other: _Iterable[T]) -> set[T]:
+        return set[T](self).union(other)
+
+    def __sub__(self, other: _Iterable[T]) -> set[T]:
+        return set[T](self).difference(other)
+
+    def __xor__(self, other: _Iterable[T]) -> set[T]:
+        return set[T](self).symmetric_difference(other)
+
+    def isdisjoint(self, other: _Iterable[T]) -> bool:
+        return set[T](self).isdisjoint(other)
+
+    def __le__(self, other: _Set[T]) -> bool:
+        return self.__len__() <= other.__len__() and set[T](self).issubset(other)
+
+    def __lt__(self, other: _Set[T]) -> bool:
+        return self.__len__() < other.__len__() and set[T](self).issubset(other)
+
+    def __ge__(self, other: _Set[T]) -> bool:
+        return self.__len__() >= other.__len__() and set[T](self).issuperset(other)
+
+    def __gt__(self, other: _Set[T]) -> bool:
+        return self.__len__() > other.__len__() and set[T](self).issuperset(other)
+
+
 class _Mapping[K, V](_Collection[K]):
     @abstractmethod
     def __getitem__(self, key: K) -> V: ...
@@ -1480,25 +1518,101 @@ class _Mapping[K, V](_Collection[K]):
     def _natpy_has(self, key: K) -> bool:
         return True
 
-    def keys(self) -> _Iterator[K]:
-        return self.__iter__()
+    # What a subclass written in Python compares by, as CPython's `Mapping` does; `dict` and `OrderedDict` have their own.
+    __emit_cpp__("""
+    public: NatPy::rt::NatpyItems natpy_put_items(NatPy::rt::NatpyItemSink& sink) {
+        for (auto it = this->__iter__(); it->__next__();) {
+            const K key = it->__value__();
+            NatPy::rt::natpy_put_item(sink, key);
+            NatPy::rt::natpy_put_item(sink, this->__getitem__(key));
+        }
+        return NatPy::rt::NatpyItems::OtherMapping;
+    }
+    """)
 
-    # Not generators themselves: what overrides them may return an iterator of its own.
-    def items(self) -> _Iterator[tuple[K, V]]:
+    # `Iterable`, which the views and an iterator that an override returns both are.
+    def keys(self) -> _Iterable[K]:
+        return _mapping_keys(self)
+
+    def items(self) -> _Iterable[tuple[K, V]]:
         return _mapping_items(self)
 
-    def values(self) -> _Iterator[V]:
+    def values(self) -> _Iterable[V]:
         return _mapping_values(self)
 
 
-def _mapping_items[K, V](mapping: _Mapping[K, V]) -> _Iterator[tuple[K, V]]:
-    for key in mapping:
-        yield (key, mapping[key])
+class _KeysView[K](_SetView[K]):
+    """CPython's `collections.abc.KeysView`: what `keys()` of a mapping gives, live and set-like."""
+
+    pass
 
 
-def _mapping_values[K, V](mapping: _Mapping[K, V]) -> _Iterator[V]:
-    for key in mapping:
-        yield mapping[key]
+class _ItemsView[K, V](_SetView[tuple[K, V]]):
+    pass
+
+
+class _ValuesView[V](_Collection[V]):
+    pass
+
+
+# The views of any mapping, over its `__iter__` and `__getitem__`; `dict` has faster ones.
+class _mapping_keys[K, V](_KeysView[K]):
+    _of: _Mapping[K, V]
+
+    def __init__(self, of: _Mapping[K, V]) -> None:
+        self._of = of
+
+    def __iter__(self) -> _Iterator[K]:
+        return self._of.__iter__()
+
+    def __len__(self) -> int:
+        return self._of.__len__()
+
+    def __contains__(self, key: object) -> bool:
+        return self._of.__contains__(key)
+
+    def __repr__(self) -> str:
+        return "KeysView(" + repr(self._of) + ")"
+
+
+class _mapping_items[K, V](_ItemsView[K, V]):
+    _of: _Mapping[K, V]
+
+    def __init__(self, of: _Mapping[K, V]) -> None:
+        self._of = of
+
+    def __iter__(self) -> _Iterator[tuple[K, V]]:
+        for key in self._of:
+            yield (key, self._of[key])
+
+    def __len__(self) -> int:
+        return self._of.__len__()
+
+    def __contains__(self, item: object) -> bool:
+        return any(item == entry for entry in self)
+
+    def __repr__(self) -> str:
+        return "ItemsView(" + repr(self._of) + ")"
+
+
+class _mapping_values[K, V](_ValuesView[V]):
+    _of: _Mapping[K, V]
+
+    def __init__(self, of: _Mapping[K, V]) -> None:
+        self._of = of
+
+    def __iter__(self) -> _Iterator[V]:
+        for key in self._of:
+            yield self._of[key]
+
+    def __len__(self) -> int:
+        return self._of.__len__()
+
+    def __contains__(self, value: object) -> bool:
+        return any(value == v for v in self)
+
+    def __repr__(self) -> str:
+        return "ValuesView(" + repr(self._of) + ")"
 
 
 class _MutableMapping[K, V](_Mapping[K, V]):
@@ -2700,15 +2814,28 @@ class dict[K, V](_MutableMapping[K, V]):
     # comment) -- it dispatches back into `__contains__`/`__getitem__` below through ordinary
     # virtual calls, so this is not a lost fast path, just no longer a separate C++ override.
 
-    def keys(self) -> _Iterator[K]:
-        for key in self:
-            yield key
+    def keys(self) -> _Iterable[K]:
+        return _dict_keys[K, V](self)
 
-    def values(self) -> _Iterator[V]:
-        return __emit_cpp__[_Iterator[V]]("NatPy::rt::natpy_make_ref<_dict_values<K, V>>(NatPy::rt::natpy_self_ref(this))")
+    def values(self) -> _Iterable[V]:
+        return _dict_values[K, V](self)
 
-    def items(self) -> _Iterator[tuple[K, V]]:
-        return __emit_cpp__[_Iterator[tuple[K, V]]]("NatPy::rt::natpy_make_ref<_dict_items<K, V>>(NatPy::rt::natpy_self_ref(this))")
+    def items(self) -> _Iterable[tuple[K, V]]:
+        return _dict_items[K, V](self)
+
+    # What the checker binds `keys()`, `values()` and `items()` of a dict to: the class of a generic one cannot narrow a
+    # result (classes-inheritance.md §5c).
+    @final
+    def _natpy_keys(self) -> _dict_keys[K, V]:
+        return _dict_keys[K, V](self)
+
+    @final
+    def _natpy_values(self) -> _dict_values[K, V]:
+        return _dict_values[K, V](self)
+
+    @final
+    def _natpy_items(self) -> _dict_items[K, V]:
+        return _dict_items[K, V](self)
 
     # --- _Mapping[K, V]/_Collection[K]/_Iterable[K]/_Container[K]/_Sized
     # abstract-method conformance -- same "thin delegate to the hardcoded
@@ -2873,10 +3000,10 @@ class _dict_iterator[K, V](_Iterator[K]):
         return __emit_cpp__[K]("this->_at.entry().first")
 
 
-class _dict_values[K, V](_Iterator[V]):
+class _dict_value_iterator[K, V](_Iterator[V]):
 
     __emit_cpp__("protected: NatPy::rt::DictCursor<dict<K, V>> _at;")
-    __emit_cpp__("public: explicit _dict_values(NatPy::rt::Ref<dict<K, V>> source) : _at(std::move(source)) {}")
+    __emit_cpp__("public: explicit _dict_value_iterator(NatPy::rt::Ref<dict<K, V>> source) : _at(std::move(source)) {}")
 
     def __iter__(self) -> _Iterator[V]:
         return self
@@ -2890,10 +3017,10 @@ class _dict_values[K, V](_Iterator[V]):
         return __emit_cpp__[V]("this->_at.entry().second")
 
 
-class _dict_items[K, V](_Iterator[tuple[K, V]]):
+class _dict_item_iterator[K, V](_Iterator[tuple[K, V]]):
 
     __emit_cpp__("protected: NatPy::rt::DictCursor<dict<K, V>> _at;")
-    __emit_cpp__("public: explicit _dict_items(NatPy::rt::Ref<dict<K, V>> source) : _at(std::move(source)) {}")
+    __emit_cpp__("public: explicit _dict_item_iterator(NatPy::rt::Ref<dict<K, V>> source) : _at(std::move(source)) {}")
 
     def __iter__(self) -> _Iterator[tuple[K, V]]:
         return self
@@ -2905,6 +3032,69 @@ class _dict_items[K, V](_Iterator[tuple[K, V]]):
     def __value__(self) -> tuple[K, V]:
         """This method is a deviation from the standard Python iterator protocol."""
         return __emit_cpp__[tuple[K, V]]("std::tuple<K, V>(this->_at.entry().first, this->_at.entry().second)")
+
+
+@final
+class _dict_keys[K, V](_KeysView[K]):
+    _of: dict[K, V]
+
+    def __init__(self, of: dict[K, V]) -> None:
+        self._of = of
+
+    @__noexcept__
+    def __iter__(self) -> _Iterator[K]:
+        return __emit_cpp__[_Iterator[K]]("NatPy::rt::natpy_make_ref<_dict_iterator<K, V>>(this->_of)")
+
+    def __len__(self) -> int:
+        return len(self._of)
+
+    def __contains__(self, x: object) -> bool:
+        return x in self._of
+
+    def __repr__(self) -> str:
+        return "dict_keys([" + ", ".join([repr(x) for x in self]) + "])"
+
+
+@final
+class _dict_values[K, V](_ValuesView[V]):
+    _of: dict[K, V]
+
+    def __init__(self, of: dict[K, V]) -> None:
+        self._of = of
+
+    @__noexcept__
+    def __iter__(self) -> _Iterator[V]:
+        return __emit_cpp__[_Iterator[V]]("NatPy::rt::natpy_make_ref<_dict_value_iterator<K, V>>(this->_of)")
+
+    def __len__(self) -> int:
+        return len(self._of)
+
+    def __contains__(self, x: object) -> bool:
+        return any(x == v for v in self)
+
+    def __repr__(self) -> str:
+        return "dict_values([" + ", ".join([repr(x) for x in self]) + "])"
+
+
+@final
+class _dict_items[K, V](_ItemsView[K, V]):
+    _of: dict[K, V]
+
+    def __init__(self, of: dict[K, V]) -> None:
+        self._of = of
+
+    @__noexcept__
+    def __iter__(self) -> _Iterator[tuple[K, V]]:
+        return __emit_cpp__[_Iterator[tuple[K, V]]]("NatPy::rt::natpy_make_ref<_dict_item_iterator<K, V>>(this->_of)")
+
+    def __len__(self) -> int:
+        return len(self._of)
+
+    def __contains__(self, x: object) -> bool:
+        return any(x == entry for entry in self)
+
+    def __repr__(self) -> str:
+        return "dict_items([" + ", ".join([repr(x) for x in self]) + "])"
 
 
 # --- _OrderedDict -------------------------------------------------------
@@ -2924,7 +3114,7 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
             NatPy::rt::natpy_put_item(sink, key);
             NatPy::rt::natpy_put_item(sink, this->_data->getitem(key));
         }
-        return NatPy::rt::NatpyItems::Mapping;
+        return NatPy::rt::NatpyItems::OrderedMapping;
     }
     """)
 
@@ -3000,6 +3190,18 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
         }
         """)
 
+    @final
+    def _natpy_keys(self) -> _KeysView[K]:
+        return _mapping_keys[K, V](self)
+
+    @final
+    def _natpy_values(self) -> _ValuesView[V]:
+        return _mapping_values[K, V](self)
+
+    @final
+    def _natpy_items(self) -> _ItemsView[K, V]:
+        return _mapping_items[K, V](self)
+
     def clear(self) -> None:
         self._data.clear()
         self._keys.clear()
@@ -3009,18 +3211,6 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
         for k in self._keys:
             result[k] = self._data[k]
         return result
-
-    def keys(self) -> _Iterator[K]:
-        for k in self._keys:
-            yield k
-
-    def values(self) -> _Iterator[V]:
-        for k in self._keys:
-            yield self._data[k]
-
-    def items(self) -> _Iterator[tuple[K, V]]:
-        for k in self._keys:
-            yield (k, self._data[k])
 
     def __repr__(self) -> str:
         __emit_cpp__("const NatPy::rt::NatpyReprGuard guard(this);")
@@ -3059,13 +3249,6 @@ class _OrderedDict[K, V](_MutableMapping[K, V]):
 
 
 # --- set / frozenset --------------------------------------------------------
-
-class _Set[T](_Collection[T]):
-    """CPython's `collections.abc.Set` (`typing.AbstractSet`): the read-only set surface both `set`
-    and `frozenset` implement."""
-
-    pass
-
 
 class _MutableSet[T](_Set[T]):
     """CPython's `collections.abc.MutableSet`: a `Set` elements can be added to and removed from.
@@ -3115,6 +3298,11 @@ class _BaseSet[T](_Set[T]):
 
     public: auto begin() { return NatPy::rt::natpy_set_storage_begin(this->_storage); }
     public: auto end() { return NatPy::rt::natpy_set_storage_end(this->_storage); }
+
+    public: NatPy::rt::NatpyItems natpy_put_items(NatPy::rt::NatpyItemSink& sink) {
+        for (const T& item : *this) NatPy::rt::natpy_put_item(sink, item);
+        return NatPy::rt::NatpyItems::Set;
+    }
 
     // `x in s` for an operand of any static type (operators-dunders.md §5b): an
     // exact-type key hashes straight in; anything else is looked up as the `T` it
