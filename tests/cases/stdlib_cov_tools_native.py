@@ -20,6 +20,20 @@ from collections import OrderedDict
 from typing import Callable
 from urllib.parse import urlencode, urlencode_pairs
 
+from natpy import value_type
+
+
+@value_type
+class Size:
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+
+def _boxed[T](x: T) -> object:
+    return x
+
 
 def _error(run: Callable[[], object | None]) -> str:
     try:
@@ -201,7 +215,20 @@ def test_locale_names() -> None:
         os.environ[key] = value
 
 
+def test_items_whose_value_has_no_hash() -> None:
+    items = {"a": Size(3)}.items()
+    assert [v.n for _, v in items] == [3] and len(items) == 1
+    pair = _boxed(("a", Size(3)))
+    raised = False
+    try:
+        hash(pair)
+    except TypeError as e:
+        raised = str(e) == "unhashable type in a tuple"
+    assert raised
+
+
 def __main__() -> int:
+    test_items_whose_value_has_no_hash()
     test_markers_as_values()
     test_placeholders()
     test_names_tried_again()

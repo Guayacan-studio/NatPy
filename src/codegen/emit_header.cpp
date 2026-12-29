@@ -4270,8 +4270,7 @@ void emit_variance_view(std::ostringstream& out, const ClassInterface& ci, const
 
 // Same-module value-type class names that `ci`'s own field storage or any of its
 // methods' in-class default-argument declarations require to already be a complete
-// type (known-gaps.md, "Optional[value_type] parameter default on a METHOD hits a
-// header-ordering bug"): a plain field of another value type embeds it directly (C++
+// type: a plain field of another value type embeds it directly (C++
 // needs its size right there, not deferred), and a same-module value-type parameter
 // default on a method declared inside the class body (whether the bare type or
 // Optional[T], which renders as `std::optional<T> p = std::nullopt`) is only checked

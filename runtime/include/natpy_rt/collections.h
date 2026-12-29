@@ -217,7 +217,8 @@ struct PythonHasher {
     template <typename T>
     size_t hash_element(const T& v) const {
         if constexpr (std::is_integral_v<T>) return (*this)(static_cast<int64_t>(v));
-        else return (*this)(v);
+        else if constexpr (requires { (*this)(v); }) return (*this)(v);
+        else natpy_throw_type_error("unhashable type in a tuple");  // a value type with no `__hash__`, as in `d.items()`
     }
 
     // Overload H: a Callable hashes by its identity (function.h): a plain function by its address,

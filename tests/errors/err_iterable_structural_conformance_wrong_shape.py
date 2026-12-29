@@ -7,7 +7,7 @@
 #   such a class where `Iterable[T]` is declared still has no nominal relation to cast from --
 #   checker.cpp's maybe_mark_covariant_view/structural_iterable_conformance_violation rejects it
 #   with a clear diagnostic instead of falling through to codegen's raw static_cast failure.
-# exercises: 03-semantics/generic-variance.md, 04-compiler-internals/known-gaps.md #5
+# exercises: 03-semantics/generic-variance.md
 # expect-error: does not derive
 from __future__ import annotations
 

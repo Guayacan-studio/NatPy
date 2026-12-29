@@ -18,7 +18,7 @@ swallowed and the rest still run.
 Deviations from CPython:
 
 * **No ``*args`` / ``**kwargs``.** ``atexit.register(func, *args, **kwargs)``
-  is not supported (`known-gaps.md` gap 1) -- ``func`` must be a zero-arg
+  is not supported (functions-and-calls.md §8) -- ``func`` must be a zero-arg
   callable. Bind arguments with a closure: ``atexit.register(lambda:
   cleanup(path))``.
 * **``unregister`` is best-effort by identity.** Only a plain,

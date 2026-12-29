@@ -26,7 +26,7 @@
 #   has no *args-arity overload to tell "pop(key)" apart from "pop(key, None)", so a missing key with
 #   the default omitted returns None instead of CPython's real KeyError -- a documented,
 #   pre-existing, unrelated deviation that would fail this fixture's own CPython oracle run.
-# exercises: 04-compiler-internals/known-gaps.md, 05-stdlib/builtins.md
+# exercises: 05-stdlib/builtins.md
 
 from __future__ import annotations
 from test_registry import ITestRegistry

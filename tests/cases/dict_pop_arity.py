@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: `pop(key)` raises KeyError on a missing key while `pop(key, default)` returns the default,
 #   for dict, OrderedDict and a nullable value type -- the call's own arity picks the behavior.
-# exercises: docs/04-compiler-internals/known-gaps.md (dict.pop), docs/02-runtime-library/collections.md
+# exercises: docs/02-runtime-library/collections.md
 
 from __future__ import annotations
 

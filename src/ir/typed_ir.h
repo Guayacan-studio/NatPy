@@ -537,7 +537,7 @@ struct TypedAnnotations {
     bool is_list_from_range_call = false;
 
     // `list(SomeEnum)`/`tuple(SomeEnum)`/`sorted(SomeEnum, ...)`/`reversed(SomeEnum)` -- SomeEnum
-    // the CLASS itself (a `type[SomeEnum]`-typed argument), not an instance (known-gaps.md #9):
+    // the CLASS itself (a `type[SomeEnum]`-typed argument), not an instance:
     // the `list`/`tuple`/`sorted`/`reversed` counterpart to emit_for_enum_class/
     // emit_comprehension_loops's own `for`/comprehension enum-class special case (value-vs-
     // reference.md §7). None of these builtins' ordinary argument-typing paths can accept a

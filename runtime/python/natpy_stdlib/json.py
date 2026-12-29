@@ -8,8 +8,7 @@ dispatched ``object`` (a native ``dict``/``list``/``str``/``int``/``float``/
 checks in the recursion use their explicit-argument form
 (``isinstance(x, list[object | None])``,
 ``isinstance(x, dict[str, object | None])``); a bare unparametrized
-``isinstance(x, list)`` against an ``object``-typed operand is a still-open
-compiler gap (`docs/04-compiler-internals/known-gaps.md`).
+``isinstance(x, list)`` against an ``object``-typed operand is rejected.
 
 ## Deviations from CPython
 

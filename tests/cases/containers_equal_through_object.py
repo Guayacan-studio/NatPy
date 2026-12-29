@@ -139,6 +139,14 @@ def test_views() -> None:
     assert str(ks) == "dict_keys(['a'])" and str(vs) == "dict_values([1])" and str(pairs) == "dict_items([('a', 1)])"
     d["b"] = 2
     assert len(ks) == 2 and sorted(vs) == [1, 2] and lengths(d.keys(), d.values(), d.items()) == 222
+    texts: list[str] = []
+    for k, v in pairs:
+        texts.append(k * v)
+    for pair in pairs:
+        texts.append(pair[0])
+    texts += [k * v for k, v in pairs] + [str(v) for v in vs] + [k for k in ks]
+    assert sorted(texts) == ["1", "2", "a", "a", "a", "a", "b", "b", "bb", "bb"]
+    assert ks != set() and frozenset(ks) != set() and dict[str, int]().keys() == set()
     assert ks & {"b", "c"} == {"b"} and ks - e.keys() == {"b"} and ks | ["z"] == {"a", "b", "z"} and ks ^ {"a"} == {"b"}
     assert ks.isdisjoint(["q"]) and not ks.isdisjoint(["a"])
     assert e.keys() < ks and not ks < ks and ks <= ks and not ks <= e.keys()

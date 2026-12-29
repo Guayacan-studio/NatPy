@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: a tuple-unpack target reusing a module-level global's name binds a fresh local of its
 #   own inferred type instead of reusing the global's declared class type
-# exercises: 04-compiler-internals/known-gaps.md, tuple.md
+# exercises: tuple.md
 from __future__ import annotations
 from test_registry import ITestRegistry
 

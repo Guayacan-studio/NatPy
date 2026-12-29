@@ -211,8 +211,7 @@ enum class EnumKind { None, Plain, IntEnum, StrEnum };
 // Declaration-site* variance of a generic type parameter
 // (docs/03-semantics/generic-variance.md). Invariant is the default and
 // matches every pre-existing generic class/TypeVar unchanged (exact type-arg
-// equality required at every instantiation-compatibility check, known-gaps.md
-// #5).
+// equality required at every instantiation-compatibility check).
 //
 // *NatPy has no variance-marking syntax at all -- deliberately: a
 // bracket-syntax marker (`[+T]`/`[-T]`) can't be spelled, since NatPy parses

@@ -28,7 +28,7 @@ uses for its `_engine`), with the operations themselves in
   with a `Lock`. Conversely, CPU-bound threaded NatPy code actually
   scales across cores, which CPython's cannot.
 - **No `args` / `kwargs` on `Thread`.** NatPy has no heterogeneous
-  `*args` static shape (known-gaps.md gap 1). Bind arguments with a
+  `*args` static shape (functions-and-calls.md §8). Bind arguments with a
   zero-arg closure instead -- idiomatic, and sound under NatPy's
   by-value closure capture (control-flow.md §2):
   `Thread(target=lambda: work(x, y))`.

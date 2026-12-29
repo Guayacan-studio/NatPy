@@ -2,7 +2,7 @@
 # summary: a bound method taken in __init__ (`Button(self.arrived)`, `super().__init__(self.arrived)`) is a value that
 #   runs nothing yet, so the fields the method reads need not be assigned at that point -- the same as the lambda
 #   wrapping the call; only calling the method (or a property's getter) in __init__ reads them
-# exercises: 04-compiler-internals/known-gaps.md, 01-type-system/classes-inheritance.md
+# exercises: 01-type-system/classes-inheritance.md
 from __future__ import annotations
 from test_registry import ITestRegistry
 from typing import Callable

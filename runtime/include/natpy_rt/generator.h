@@ -14,6 +14,10 @@
 #include "object.h"
 
 namespace NatPy {
+namespace builtins {
+template <typename T>
+class _Generator;
+}
 namespace rt {
 
 // GeneratorImpl<T> -- the compiler-synthesized return type for the raw

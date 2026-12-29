@@ -688,7 +688,8 @@ GitHub Actions runs `scons` directly on hosted runners (`.github/workflows/ci.ym
 | macOS arm64 | `macos-15` | Apple Clang | `target_platform=macos-desktop toolchain=clang coverage=1` | the `ios-*-o0` stdlib bundles |
 | Linux x64 (does not gate) | `ubuntu-24.04` | Clang 19 | `target_platform=linux-desktop coverage=1` | - |
 
-A last job joins what the three measured and runs the coverage gate ([testing.md §11](testing.md#11-coverage)).
+Each platform's battery runs in three parts, on a machine each (`test_part=K/3`, [testing.md §9](testing.md)). A last job joins
+what all of them measured and runs the coverage gate ([testing.md §11](testing.md#11-coverage)).
 
 Every job builds with `mode=testing` for the host architecture alone; only the release's macOS package passes
 `universal=1`, because a universal compile takes about twice as long per translation unit. `scons test` is the

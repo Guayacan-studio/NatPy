@@ -161,8 +161,7 @@ _nameToLevel: dict[str, int] = {
 
 
 # Process start, for `LogRecord.relativeCreated`. Read only inside
-# `LogRecord.__init__` (a non-generic method), so `known-gaps.md`'s
-# "module var invisible to a generic function" restriction does not bite.
+# `LogRecord.__init__` (a non-generic method), so no generic function has to see it.
 _startTime: float = time.time()
 
 

@@ -2298,6 +2298,16 @@ private:
         return false;
     }
 
+    // What an `empty` operand takes its type from beside one of type `other`: `set()` beside a `d.keys()`, a `Set[K]`, is
+    // the `set[K]`.
+    ResolvedType compared_as(const ResolvedType& other, const ResolvedType& empty) {
+        ResolvedType want = without_none(other);
+        if (!is_set_class(empty.id)) return want;
+        const std::optional<TypeId> as_set = find_base_instantiation(want.id, "builtins", "_Set");
+        if (as_set.has_value()) want.id = *as_set;
+        return want;
+    }
+
     static bool is_empty_tuple(const ResolvedType& t) { return is_fixed_tuple_type(t) && !t.is_generator && t.id.args.empty(); }
 
     // An empty tuple, which a display with an item of no type also has for its own.
@@ -3142,8 +3152,7 @@ private:
 
     // Counterpart of retarget_container_literal for a bare, no-explicit-
     // type-argument generic-container constructor CALL (`list()`/`set()`/
-    // `frozenset()`/`dict()`) rather than a `[...]`/`{...}` literal
-    // (known-gaps.md #7): checker.cpp's type_of_constructor_call_for_tid
+    // `frozenset()`/`dict()`) rather than a `[...]`/`{...}` literal: checker.cpp's type_of_constructor_call_for_tid
     // only ever fills in a bare constructor call's own element-type args
     // from a *bound argument's* resolved type (`list(some_typed_iterable)`)
     // -- a zero-argument call like plain `list()` has no such argument to
@@ -5056,7 +5065,7 @@ private:
     }
 
     // The general call-site explicit-generics mechanism (`f[T1,...](args)` /
-    // `obj.method[T1,...](args)`, known-gaps.md gap #3): `fn` is the real
+    // `obj.method[T1,...](args)`): `fn` is the real
     // callee's ResolvedFunction (already identified as a free function or a
     // method by the caller), `slice_node` is the Subscript's raw `slice`
     // AST (a single type expression, or a `Tuple` of several for 2+ type
@@ -7431,8 +7440,7 @@ private:
                     maybe_mark_box(value_node, *return_type_stack_.back());
                     // `return list()` / `return [list() for _ in range(n)]`
                     // against a `-> list[list[T]]`-shaped declared return
-                    // type -- known-gaps.md #7's own `build_buckets_*`
-                    // repro shape returns straight from these two forms.
+                    // type.
                     retarget_value_to_target(value_node, *return_type_stack_.back());
                 }
                 node.children.push_back(std::move(value_node));
@@ -8355,7 +8363,6 @@ private:
                 // `xs: list[Base] = [Left(), Right()]` builds the literal as
                 // `list[Base]` directly -- see retarget_container_literal.
                 // `xs: list[list[int]] = list()` / `... = [list() for ...]`
-                // -- known-gaps.md #7's bare-constructor-call counterpart.
                 retarget_value_to_target(value_node, *ann_type);
             }
             node.children.push_back(std::move(value_node));
@@ -8881,7 +8888,7 @@ private:
         // (retarget_container_literal / retarget_comprehension, called
         // right after maybe_mark_box at every one of this function's own call sites) -- sound,
         // since a brand-new literal/comprehension has no other aliases a callee could corrupt
-        //, and strictly better than a wrapper view (no indirection
+        // Strictly better than a wrapper view (no indirection
         // at all, and no risk of the two mechanisms disagreeing: retargeting changes the
         // literal's own concrete element type in place, which would leave a view wrap computed
         // here stale). Must run first, since retargeting itself hasn't executed yet at this call
@@ -10929,9 +10936,16 @@ private:
         if (!iter_node.type.has_value() || iter_node.type->is_generator) return;
         const ResolvedType& t = *iter_node.type;
         if (t.id.module.empty()) return;
-        if (t.id.module == "builtins" && (!t.id.args.empty() || t.id.name == "str" || t.id.name == "range")) return;
+        // Codegen reads the element of any other builtin as its first type argument; an `_ItemsView[K, V]` gives pairs.
+        const bool pairs = t.id.args.size() == 2 && !t.id.args[0].is_type_param;
+        if (t.id.module == "builtins" && !pairs && (!t.id.args.empty() || t.id.name == "str" || t.id.name == "range")) return;
         const ClassInterface* ci = find_class_interface(t.id);
         if (ci == nullptr) return;
+        if (t.id.module == "builtins" && pairs) {
+            const std::optional<ResolvedType> element = element_type_via_iter_dunder(t);
+            if (element.has_value() && element->id != t.id.args[0]) iter_node.annotations.iteration_element_type = element;
+            return;
+        }
         std::optional<ResolvedFunction> m = find_chain_substituted_method(t, "__iter__");
         if (!m.has_value()) return;
         iter_node.annotations.iteration_element_type = element_type_via_iter_dunder(t);
@@ -12785,7 +12799,7 @@ private:
     // Returns the enum class's own TypeId if `arg_ast` is a bare `Name` referring to a real
     // Enum/IntEnum/StrEnum class directly (a `type[C]`-typed expression, not an instance) -- the
     // exact shape element_type_of_iterable already recognizes for `for`/comprehension (value-vs-
-    // reference.md §7, known-gaps.md #9's `list`/`tuple`/`sorted`/`reversed` counterpart). Peeked
+    // reference.md §7, the `list`/`tuple`/`sorted`/`reversed` counterpart). Peeked
     // via the pure, side-effect-free type_of_name (mirrors reversed()'s own pre-existing peek-
     // before-committing pattern in type_of_call below) so a caller can try this first and fall back
     // to its own ordinary argument-typing path unchanged when it returns nullopt.
@@ -15274,8 +15288,8 @@ private:
                     settle_empty_display(left_side);
                     settle_empty_display(right_side);
                 }
-                if (awaits_type_args(left_side.type->id)) retarget_value_to_target(left_side, without_none(*right_side.type));
-                if (awaits_type_args(right_side.type->id)) retarget_value_to_target(right_side, without_none(*left_side.type));
+                if (awaits_type_args(left_side.type->id)) retarget_value_to_target(left_side, compared_as(*right_side.type, *left_side.type));
+                if (awaits_type_args(right_side.type->id)) retarget_value_to_target(right_side, compared_as(*left_side.type, *right_side.type));
                 // `sized == []`: a base of the display's class does not say.
                 const TypeId left = left_side.type->id;
                 const TypeId right = right_side.type->id;
@@ -15394,8 +15408,7 @@ private:
     // param to `object` unconditionally would miscompile
     // `set[T].union`/`intersection`/`difference`/`symmetric_difference`'s
     // own `*args: set[T] | None` calling each other, and `__or__`/`__and__`/
-    // etc. calling those, the same way known-gaps.md #4 describes for a
-    // truly out-of-scope leftover.
+    // etc. calling those, as a truly out-of-scope leftover would.
     bool completing_bodies_ = false;  // each body's own type parameters are then in scope again, and no others are left in it
     bool contains_out_of_scope_type_param(const TypeId& id) {
         if (completing_bodies_) return false;
@@ -19131,8 +19144,7 @@ private:
                 return make_primitive("int");
             }
             if (!builtin_shadowed && fname == "sorted" && !pos_ast.empty()) {
-                // `sorted(SomeEnum, key=..., reverse=...)` (SomeEnum the CLASS itself, known-gaps.md
-                // #9): the declared stdlib `sorted[T, U](items: _Iterable[T], key=..., reverse=...)`
+                // `sorted(SomeEnum, key=..., reverse=...)` (SomeEnum the CLASS itself): the declared stdlib `sorted[T, U](items: _Iterable[T], key=..., reverse=...)`
                 // (natpy_stdlib/builtins.py) can't bind a `type[C]` argument against its
                 // `_Iterable[T]` parameter -- the enum's `type_npy7` descriptor has no real
                 // `__iter__` -- so this one call shape is recognized directly here, ahead of the
@@ -19258,7 +19270,7 @@ private:
                 return elem;
             }
             if (!builtin_shadowed && fname == "reversed" && pos_ast.size() == 1 && pos_ast[0]->kind() == "Name") {
-                // `reversed(SomeEnum)` (SomeEnum the CLASS itself, known-gaps.md #9): checked ahead
+                // `reversed(SomeEnum)` (SomeEnum the CLASS itself): checked ahead
                 // of the `is_user_class` dunder-dispatch peek just below, which never fires for this
                 // shape anyway (a bare class reference's peeked type is `type[C]`, module
                 // "builtins" -- not a "user class" by that check's own module test) -- meaning
@@ -19866,8 +19878,7 @@ private:
                 // `id.args.size()` for any non-literal-display tuple-typed
                 // RHS; a bare "tuple" reads as a 0-element tuple there and
                 // every 2-target unpack of a divmod() call was rejected as
-                // "2 target(s) but 0 value(s)", regardless of operand type
-                // (known-gaps.md's timedelta entry).
+                // "2 target(s) but 0 value(s)", regardless of operand type.
                 TypedNode a0 = type_number_operand(*pos_ast[0]);
                 TypedNode a1 = type_number_operand(*pos_ast[1]);
                 for (const TypedNode* a : {&a0, &a1}) {
@@ -19933,7 +19944,7 @@ private:
             if (!builtin_shadowed && fname == "object" && pos_ast.empty() && kw_args.empty()) {
                 return make_reference("object");
             }
-            // `tuple(SomeEnum)` (SomeEnum the CLASS itself, known-gaps.md #9): `tuple` has no
+            // `tuple(SomeEnum)` (SomeEnum the CLASS itself): `tuple` has no
             // general `tuple(iterable)` constructor form at all in this compiler (a tuple's
             // element types aren't tracked on its ResolvedType -- see the comment above
             // `make_reference("tuple")`'s divmod() use just above -- so there is no existing
@@ -20038,7 +20049,7 @@ private:
             // simply never typed *twice*), so there's no double-side-effect
             // concern.
             if (container_tid.has_value() && fname == "list" && pos_ast.size() == 1) {
-                // `list(SomeEnum)` (SomeEnum the CLASS itself, known-gaps.md #9): checked ahead of
+                // `list(SomeEnum)` (SomeEnum the CLASS itself): checked ahead of
                 // the range special case and the ordinary constructor-call path below, exactly like
                 // that range check's own placement -- neither `list.__init__`'s `Sequence[T]`
                 // parameter nor a `range` argument's own dedicated handling applies to a
@@ -20446,7 +20457,7 @@ private:
             }
 
             // General call-site explicit generics (`f[T1,...](args)` /
-            // `obj.method[T1,...](args)`, known-gaps.md gap #3): an
+            // `obj.method[T1,...](args)`): an
             // arbitrary user-defined generic free function or method,
             // distinguished from the two special-cased shapes just above
             // (a generic *class* constructor call, already returned from

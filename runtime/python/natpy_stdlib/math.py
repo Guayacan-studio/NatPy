@@ -473,9 +473,7 @@ def isclose(a: float, b: float, *, rel_tol: float = 1e-09, abs_tol: float = 0.0)
     (the `*` marker, functions-and-calls.md's keyword-only-parameter
     section) -- lowered to a synthesized presence-bitmask struct bundled
     as this function's trailing C++ argument, not ordinary positional-or-
-    keyword parameters with C++ default arguments as in earlier NatPy
-    versions (see docs/04-compiler-internals/known-gaps.md's former gap #2,
-    now removed).
+    keyword parameters with C++ default arguments.
 
     Two equal infinities of the same sign compare close (short-circuited by
     the ``a == b`` check below, before the ``isinf`` rejection); NaN is

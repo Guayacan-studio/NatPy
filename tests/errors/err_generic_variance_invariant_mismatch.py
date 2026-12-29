@@ -4,7 +4,7 @@
 #   Box[Derived] stays NOT assignable to Box[Base]: the mismatch is real (a caller holding the
 #   Box[Base] view could .put() an unrelated Base into what the original caller still thinks is a
 #   Box[Derived]), so it is correctly left to fail exactly as any other invariant generic
-#   mismatch does (known-gaps.md #5) -- no covariant view is synthesized for it. Rejected at check
+#   mismatch does -- no covariant view is synthesized for it. Rejected at check
 #   time with a portable diagnostic (checker.cpp's maybe_mark_covariant_view) rather than left to
 #   the C++ backend's own compiler-specific text, which isn't stable across toolchains -- clang says
 #   "no matching function for call to ...", MSVC's cl.exe says "cannot convert argument 1 from ...".

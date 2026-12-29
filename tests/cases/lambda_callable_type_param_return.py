@@ -15,7 +15,7 @@
 #   declared Callable slot) -- the same precedent try_type_intrinsic_adapter already established,
 #   just generalized to hand-written lambdas -- so the ordinary generic-argument-binding path
 #   (collect_type_param_bindings) picks U up like any other typed argument.
-# exercises: 04-compiler-internals/known-gaps.md #3, 03-semantics/functions-and-calls.md,
+# exercises: 03-semantics/functions-and-calls.md,
 #   01-type-system/generics.md
 
 from __future__ import annotations

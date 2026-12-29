@@ -4,7 +4,7 @@
 #   (directly, or transitively through list's own Sequence/Collection ancestry) is assignable
 #   wherever Iterable[Base] is expected, and really dispatches through the wrapped object at
 #   runtime -- not a copy. Also covers the negative direction (Iterable[Base] is NOT assignable
-#   to Iterable[Derived]) and the previously-broken (known-gaps.md #5) list[Derived] case.
+#   to Iterable[Derived]) and the previously-broken list[Derived] case.
 # exercises: 03-semantics/generic-variance.md, 01-type-system/generics.md §3,
 #   04-compiler-internals/known-gaps.md #5
 from __future__ import annotations

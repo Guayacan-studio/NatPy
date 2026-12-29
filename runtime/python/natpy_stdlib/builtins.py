@@ -1441,32 +1441,42 @@ class _Set[T](_Collection[T]):
 
 
 class _SetView[T](_Set[T]):
-    """The set algebra of `d.keys()` and `d.items()`: each result is a `set`."""
+    """The set algebra of `d.keys()` and `d.items()`: each result is a `set`. The methods are
+    `@final` so that C++ compiles, for each type of item, only those a program calls."""
 
+    @final
     def __and__(self, other: _Iterable[T]) -> set[T]:
         return set[T](self).intersection(other)
 
+    @final
     def __or__(self, other: _Iterable[T]) -> set[T]:
         return set[T](self).union(other)
 
+    @final
     def __sub__(self, other: _Iterable[T]) -> set[T]:
         return set[T](self).difference(other)
 
+    @final
     def __xor__(self, other: _Iterable[T]) -> set[T]:
         return set[T](self).symmetric_difference(other)
 
+    @final
     def isdisjoint(self, other: _Iterable[T]) -> bool:
         return set[T](self).isdisjoint(other)
 
+    @final
     def __le__(self, other: _Set[T]) -> bool:
         return self.__len__() <= other.__len__() and set[T](self).issubset(other)
 
+    @final
     def __lt__(self, other: _Set[T]) -> bool:
         return self.__len__() < other.__len__() and set[T](self).issubset(other)
 
+    @final
     def __ge__(self, other: _Set[T]) -> bool:
         return self.__len__() >= other.__len__() and set[T](self).issuperset(other)
 
+    @final
     def __gt__(self, other: _Set[T]) -> bool:
         return self.__len__() > other.__len__() and set[T](self).issuperset(other)
 
@@ -2340,11 +2350,8 @@ class list[T](_MutableSequence[T]):
     def __reversed__(self) -> _Iterator[T]:
         return __emit_cpp__[_Iterator[T]]("NatPy::rt::natpy_make_ref<_list_reverse_iterator<T>>(NatPy::rt::natpy_self_ref(this))")
 
-    # --- _MutableSequence[T] (formerly known-gaps.md's gap -- `list[T]`
-    # declared this protocol's methods as @abstractmethod for structural
-    # isinstance narrowing but never actually implemented any of them, so a
-    # `list[T]` value never really conformed to `_MutableSequence[T]`; now
-    # fixed). Each method reuses the same `NatPy::rt::normalize_and_check_
+    # --- _MutableSequence[T] ---
+    # Each method reuses the same `NatPy::rt::normalize_and_check_
     # index`/`PythonEquator` primitives getitem/setitem/index/count already
     # use above, and the raw `_storage` erase/insert/clear operations
     # `setitem(Slice, ...)` already demonstrates are available.
@@ -2964,8 +2971,7 @@ class dict[K, V](_MutableMapping[K, V]):
     # `list[T].__eq__`'s own `PythonEquator` dispatch above. Declaring this
     # opts `dict[K, V]` into operators-dunders.md §8's "reference-class ==
     # dispatches to a declared __eq__ instead of falling back to identity"
-    # rule; without it, `dict == dict` was pointer identity (known-gaps.md
-    # #8).
+    # rule; without it, `dict == dict` would be pointer identity.
     def __eq__(self, other: dict[K, V]) -> bool:
         if len(self) != len(other):
             return False

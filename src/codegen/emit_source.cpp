@@ -10351,7 +10351,7 @@ private:
     }
 
     // `list(SomeEnum)`/`tuple(SomeEnum)`/`sorted(SomeEnum, ...)`/`reversed(SomeEnum)` (SomeEnum the
-    // CLASS itself, known-gaps.md #9): checker.cpp's type_of_call sets `enum_class_builtin_call`
+    // CLASS itself): checker.cpp's type_of_call sets `enum_class_builtin_call`
     // (plus `enum_class_builtin_type`, the enum's own TypeId) on exactly these four call shapes --
     // none of them can reach their ordinary codegen path (`list.__init__`'s Sequence[T] build-up
     // further down this file, `sorted`'s/`reversed`'s declared `_Iterable[T]` stdlib function,
@@ -10787,7 +10787,7 @@ private:
             std::string fname = node.annotations.builtin_variant.value_or(func->string_field("id").value_or(""));
 
             // `list(SomeEnum)`/`tuple(SomeEnum)`/`sorted(SomeEnum, ...)`/`reversed(SomeEnum)`
-            // (SomeEnum the CLASS itself, known-gaps.md #9): checker.cpp's type_of_call sets
+            // (SomeEnum the CLASS itself): checker.cpp's type_of_call sets
             // `enum_class_builtin_call` on exactly these four call shapes -- see typed_ir.h's own
             // comment on that annotation for why none of these builtins' ordinary codegen paths
             // (all built below, further down in this very function) can accept a `type[C]`
@@ -11491,7 +11491,7 @@ private:
                 // in scope here) whose own `node.type->id.args` checker.cpp
                 // already retargeted from its immediate use site --
                 // retarget_bare_constructor_call/retarget_comprehension_elt_
-                // bare_constructor_call, known-gaps.md #7 -- e.g.
+                // bare_constructor_call -- e.g.
                 // `result.append(set())` where `result`'s own element type
                 // is `set[int]`. `set`/`frozenset` never reach the ordinary
                 // emit_constructor_call path (this whole function is a
@@ -11657,7 +11657,7 @@ private:
             // available here.
 
             // General call-site explicit generics (`f[T1,...](args)` /
-            // `obj.method[T1,...](args)`, known-gaps.md gap #3):
+            // `obj.method[T1,...](args)`):
             // checker.cpp's type_of_explicit_generic_call only ever sets
             // this annotation for a real user-defined generic free
             // function/method (never for the constructor-call shape just
@@ -12572,9 +12572,7 @@ private:
         }
 
         // `range(...)` used directly as this generator clause's own iterated expression: same
-        // fast path as emit_for_range (known-gaps.md #6 -- a comprehension's own `for` clause
-        // never got this check, so `range(n)` fell all the way through to the general
-        // protocol-dispatch branch below and failed to compile). Checked ahead of every other
+        // fast path as emit_for_range, since the general protocol-dispatch branch below cannot compile one. Checked ahead of every other
         // branch, same precedence as emit_for's own `emit_for_range` call. No `is_generator`
         // guard needed here (unlike the direct-member/generator-iter checks above): a bare
         // `range(...)` call node can never be `is_generator`-typed (that flag only ever appears
