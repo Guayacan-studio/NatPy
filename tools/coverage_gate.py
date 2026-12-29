@@ -908,6 +908,11 @@ def self_test() -> None:
                "the parts of a battery are together the whole")
         expect(quietly(check, project, [halves[0], win], out) == 0 and quietly(check, project, [halves[1]], out) == 2,
                "a platform without all its parts is not judged")
+        seen = {"platform": "mac", "files": {"a.h": {"lines": {"3": "1"}, "conditions": {}}}}
+        unseen = {"platform": "mac", "files": {"a.h": {"lines": {"3": "0", "4": "0"},
+                                                       "conditions": {"3:9": ["g", "N > 1"], "4:9": ["g", "x"]}}}}
+        expect(list(coverage_measure.join_parts([unseen, seen])["files"]["a.h"]["conditions"]) == ["4:9"],
+               "a condition that Clang decided where another part compiled it is none")
         expect([coverage_measure.join_sides(*pair) for pair in ("tf", "t0", "g0", "-g", "bt", "ff")]
                == ["b", "t", "0", "g", "b", "f"], "two observations of a condition")
         worse = measurement("win", {**lines, 16: "0"}, conditions).rename(root / "worse.json")

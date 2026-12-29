@@ -5,7 +5,7 @@
 
 from collections import OrderedDict
 from collections.abc import ItemsView, Iterable, Iterator, KeysView, Mapping, Set, ValuesView
-from typing import final
+from typing import cast, final
 
 from test_registry import ITestRegistry
 
@@ -168,6 +168,16 @@ def test_views_of_a_mapping() -> None:
     k: object = m.keys()
     i: object = m.items()
     assert k == {"a"} and i == {("a", 1)}
+    ks = cast(KeysView[str], m.keys())
+    vs = cast(ValuesView[int], m.values())
+    pairs = cast(ItemsView[str, int], m.items())
+    assert len(ks) == 1 and len(vs) == 1 and len(pairs) == 1 and "a" in ks and "b" not in ks and 1 in vs and 2 not in vs
+    assert ("a", 1) in pairs and ("a", 2) not in pairs
+    whole: object = m
+    nothing: object | None = None
+    assert whole != nothing and not (nothing == whole)
+    entries = iter({"a": 1}.items())
+    assert list(iter(entries)) == [("a", 1)]
     it: Iterable[str] = m.keys()
     assert next(iter(it)) == "a"
 

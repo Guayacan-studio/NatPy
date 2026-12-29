@@ -2303,8 +2303,7 @@ private:
     ResolvedType compared_as(const ResolvedType& other, const ResolvedType& empty) {
         ResolvedType want = without_none(other);
         if (!is_set_class(empty.id)) return want;
-        const std::optional<TypeId> as_set = find_base_instantiation(want.id, "builtins", "_Set");
-        if (as_set.has_value()) want.id = *as_set;
+        want.id = find_base_instantiation(want.id, "builtins", "_Set").value_or(want.id);
         return want;
     }
 
@@ -10942,8 +10941,8 @@ private:
         const ClassInterface* ci = find_class_interface(t.id);
         if (ci == nullptr) return;
         if (t.id.module == "builtins" && pairs) {
-            const std::optional<ResolvedType> element = element_type_via_iter_dunder(t);
-            if (element.has_value() && element->id != t.id.args[0]) iter_node.annotations.iteration_element_type = element;
+            const ResolvedType element = element_type_via_iter_dunder(t).value_or(t);
+            if (element.id != t.id.args[0]) iter_node.annotations.iteration_element_type = element;
             return;
         }
         std::optional<ResolvedFunction> m = find_chain_substituted_method(t, "__iter__");

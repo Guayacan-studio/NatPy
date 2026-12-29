@@ -187,6 +187,10 @@ template <typename D>
 concept NatpyPutsItems = requires(D& x, NatpyItemSink& sink) { x.natpy_put_items(sink); };
 template <typename D>
 concept NatpyHasItems = NatpyPutsItems<D> || requires(D* x) { natpy_set_item(x); };
+// Whether a `D` puts its items: what a class written in C++ (`Own`) does by itself, any other through the protocol.
+template <typename D, bool Own>
+concept NatpyPutsItemsAs = (Own && requires(D& x, NatpyItemSink& sink) { x.natpy_own_items(sink); }) ||
+                           (!Own && NatpyHasItems<D>);
 template <typename D>
 NatpyItems natpy_items_into(D& x, NatpyItemSink& sink) {
     if constexpr (NatpyPutsItems<D>) {
@@ -497,10 +501,7 @@ struct dyn_entries {
         if constexpr (own) return d(self)->natpy_own_items(sink);
         else return natpy_items_into(*d(self), sink);
     }
-    static constexpr bool has_items = [] {
-        if constexpr (own) return requires(D& x, NatpyItemSink& sink) { x.natpy_own_items(sink); };
-        else return NatpyHasItems<D>;
-    }();
+    static constexpr bool has_items = NatpyPutsItemsAs<D, own>;
 };
 
 // `D`'s comparison dunders for NatpyDynOps::compare: each called with `other` as the class its parameter names.
