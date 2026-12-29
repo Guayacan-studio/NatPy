@@ -3080,11 +3080,11 @@ void test_backends_and_defaults() {
     NATPY_CHECK(!both.variant.has_value());
     EXPECT_ERROR_AT_TEXT(both.diagnostics, toml, "[\"gc\", \"no_gc\"]", "variant 'app-both' builds one binary");
 
-    // static and shared archives are built once, like a binary, and carry no executable suffix.
+    // static and shared libraries are built once, like a binary, and are named as libraries.
     const ResolvedVariant archive = resolve_ok(project, "static-lib");
     NATPY_CHECK_EQ(archive.emit, "static");
     NATPY_CHECK_EQ(join(archive.backends), "gc");
-    NATPY_CHECK_EQ(archive.output_rel, "build/natpy/static-lib/demo");
+    NATPY_CHECK_EQ(archive.output_rel, "build/natpy/static-lib/libdemo.a");
     NATPY_CHECK(archive.payload_dist.empty());
     const ResolvedVariant shared = resolve_ok(project, "shared-lib");
     NATPY_CHECK_EQ(shared.emit, "shared");
@@ -5110,18 +5110,23 @@ void test_resolution_corners() {
     give(args, {"check"});
     NATPY_CHECK_EQ(resolve_ok(load_clean(dir, head), "", args).version, "1.0");
 
-    // A shared library is named the way its target and toolchain name one.
-    const auto shared_name = [&](const char* target, const char* toolchain) {
+    // A library is named the way its target and toolchain name one.
+    const auto library_name = [&](const char* emit, const char* target, const char* toolchain) {
         cli::ParsedArgs cli;
+        cli.emit = emit;
         cli.target = target;
         cli.windows_toolchain = toolchain;
-        give(cli, {"target", "windows_toolchain"});
+        give(cli, {"emit", "target", "windows_toolchain"});
         return fs::path(resolve_ok(project, "", cli).output).filename().string();
     };
-    NATPY_CHECK_EQ(shared_name("x86_64-pc-windows-msvc", "msvc"), "demo.dll");
-    NATPY_CHECK_EQ(shared_name("x86_64-pc-windows-msvc", "clang-cl"), "demo.dll");
-    NATPY_CHECK_EQ(shared_name("x86_64-w64-windows-gnu", "mingw"), "libdemo.dll");
-    NATPY_CHECK_EQ(shared_name("arm64-apple-macosx", "msvc"), "libdemo.dylib");
+    NATPY_CHECK_EQ(library_name("shared", "x86_64-pc-windows-msvc", "msvc"), "demo.dll");
+    NATPY_CHECK_EQ(library_name("shared", "x86_64-pc-windows-msvc", "clang-cl"), "demo.dll");
+    NATPY_CHECK_EQ(library_name("shared", "x86_64-w64-windows-gnu", "mingw"), "libdemo.dll");
+    NATPY_CHECK_EQ(library_name("shared", "arm64-apple-macosx", "msvc"), "libdemo.dylib");
+    NATPY_CHECK_EQ(library_name("static", "x86_64-pc-windows-msvc", "msvc"), "demo.lib");
+    NATPY_CHECK_EQ(library_name("static", "x86_64-pc-windows-msvc", "clang-cl"), "demo.lib");
+    NATPY_CHECK_EQ(library_name("static", "x86_64-w64-windows-gnu", "mingw"), "libdemo.a");
+    NATPY_CHECK_EQ(library_name("static", "arm64-apple-macosx", "msvc"), "libdemo.a");
 
     // An environment inside the inputs is reported once, however many ways name it.
     fs::create_directories(dir / ".venv");

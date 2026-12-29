@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""C and C++ hosts of NatPy shared libraries end to end (docs/04-compiler-internals/shared-libraries.md §3d), on both
+"""C and C++ hosts of NatPy libraries, shared ones mostly, end to end (docs/04-compiler-internals/shared-libraries.md §3d), on both
 memory backends. The hosts are tests/native/shared_host/; the libraries tests/multi/shared_host_lib/ (hostlib) and
 tests/multi/shared_host_fail/ (hostfail, whose module initialization raises).
 
@@ -13,6 +13,8 @@ tests/multi/shared_host_fail/ (hostfail, whose module initialization raises).
   it from a worker thread that then exits, starts it from eight threads at once and runs its program body, whose
   collector work outlives the loading thread, as `natpy_hostlib_main`. A C++ host compiled and linked with what
   `natpy --host-flags-json` prints calls its functions through the module header.
+- `--emit static` archives hostlib. A C++ host links the archive with what `natpy --host-flags-json` prints for the
+  stdlib, and starts, uses and ends the runtime itself (modules.md §6.6).
 """
 from __future__ import annotations
 
@@ -196,6 +198,29 @@ def check_bundle_hosts(args, work: Path, backend: list[str], suffix: str) -> lis
     return failures
 
 
+def check_static_host(args, work: Path, backend: list[str]) -> list[str]:
+    static = work / "static"
+    static.mkdir()
+    msvc_names = args.windows_toolchain in ("msvc", "clang-cl") and sys.platform == "win32"
+    archive = static / ("hostlib.lib" if msvc_names else "libhostlib.a")
+    out = static / "out"
+    build = run_cmd([args.natpy, *toolchain_flag(args), *backend, "--emit", "static", "-I", str(HOST_LIB), "-o", str(archive),
+                     "--out-dir", str(out), str(HOST_LIB / "hostlib" / "core.py")], TAG)
+    query = run_cmd([args.natpy, "--host-flags-json", *toolchain_flag(args), *backend], TAG)
+    if build.returncode != 0 or query.returncode != 0:
+        print(build.stdout + build.stderr + query.stdout + query.stderr)
+        return ["--emit static of hostlib, or --host-flags-json for its host, failed"]
+    flags = json.loads(query.stdout)
+    exe = static / f"host_static{EXE}"
+    if not compile_host(args, HOSTS / "host_static.cpp", exe, [*flags["compile"], *include(args, out)],
+                        [str(archive), *flags["link"]]):
+        return ["building the static library's host"]
+    failures: list[str] = []
+    check_lines(failures, "the static library's host", run_host(exe),
+                ["hostlib initialized", "add 5 answer 42 churn 300"])
+    return failures
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_common_args(parser, REPO_ROOT / ".natpy-test-work" / "shared_host")
@@ -206,13 +231,14 @@ def main() -> int:
         work = workdir / backend_name
         work.mkdir()
         found = check_bare_libraries(args, work, backend, suffix) + check_bundle_hosts(args, work, backend, suffix)
+        found += check_static_host(args, work, backend)
         failures += [f"[{backend_name}] {failure}" for failure in found]
     for failure in failures:
         print(f"FAIL: {failure}")
     if failures:
         return 1
     print("PASS: C and C++ hosts start, run and end NatPy shared libraries on both backends: renamed and default entry "
-          "functions, repeated, concurrent and failing starts, loading from an exiting thread, --host-flags")
+          "functions, repeated, concurrent and failing starts, loading from an exiting thread, --host-flags; and a C++ host a static one")
     return 0
 
 

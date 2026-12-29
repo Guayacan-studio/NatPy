@@ -361,14 +361,17 @@ construction; NatPy deliberately does not, [control-flow.md §3](../03-semantics
 `len` is 0, `contains` is `False`, `r[i]` raises `IndexError("range object index out of range")`, and
 a `for`/comprehension over it runs zero iterations. No `range` method divides by `step` for step 0.
 
-**`range` where an `Iterable[int]`/`Sequence[int]` is expected.** `range` is
+**`range` where an `Iterable`, a `Sequence` or a `Sized` is expected.** `range` is
 a flat value struct, so it cannot sit in a reference-typed `Iterable[int]` slot
 itself. Like a fixed tuple converting to `tuple[int, ...]` (tuple.md §6), a
 `range` flowing into such a slot -- or into `Iterable[T]`/`Sequence[T]` of a
 generic callee, binding `T = int` -- is wrapped in `_RangeSequence`, a
 stdlib `Sequence[int]` view over the range (O(1) `len`/indexing/`in`, lazy
 iteration, never a materialized list): `sum(range(n))`, `sorted(range(n))`,
-`enumerate(range(3), 5)`. `for i in r:` over a stored `range` takes the same
+`enumerate(range(3), 5)`. A slot of a wider item type that covariance licenses
+(`Iterable[object]`, `Sequence[float]`) takes a variance view of that one
+([generic-variance.md §6](../03-semantics/generic-variance.md)), and
+`isinstance(xs, range)` finds the `range` behind either. `for i in r:` over a stored `range` takes the same
 view (only a direct `for i in range(...):` gets the native counting loop).
 
 `x in some_range` lowers through `natpy_int_container_contains` (collections.h), so a

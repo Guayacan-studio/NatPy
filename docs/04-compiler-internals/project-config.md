@@ -1052,7 +1052,7 @@ like the compiled NatPy modules (`.m` and `.mm` objects too).
 **Link inputs** (`link-inputs`, `--link-input`) are prebuilt binaries. In a
 binary or a shared library they are passed to the link. In a static library, a
 `.a` or `.lib` is copied into the slot and listed in the manifest's `link`, and
-a `.o` or `.obj` is added to the bundle's archive. A shared library (`.dll`,
+a `.o` or `.obj` is added to the bundle's archive; `emit = "static"` takes only the latter. A shared library (`.dll`,
 `.so`, `.so.<n>`, `.dylib`, `.tbd`) is a usage error there that points at
 `linkage = "shared"` and `export-ldflags`, since a static bundle has no way to
 deploy it; any other kind of file is a usage error too, and so are two

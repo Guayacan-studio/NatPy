@@ -161,7 +161,8 @@ public:
         collect_units();
         if (vcxproj_) return write_vs_project();
         if (!compile_units()) return false;
-        return library_ ? make_bundle() : link_output();
+        if (library_) return make_bundle();
+        return emit_kind_ == EmitKind::Static ? make_archive() : link_output();
     }
 
 private:
@@ -867,6 +868,37 @@ private:
         }
         if (error.empty()) return true;
         return fail(error);
+    }
+
+    // The archive of a static library (modules.md §6.6): every object of the build and its prebuilt ones. Whoever links it
+    // links the bundles it imports too, as `--host-flags` lists them, but the ones compiled here from their sources.
+    bool make_archive() {
+        const auto start = std::chrono::steady_clock::now();
+        std::vector<std::string> members = objects_;
+        if (path_exists(pch_.msvc_object)) members.push_back(pch_.msvc_object);
+        append_flags(members, config_.native_archives);
+        append_flags(members, config_.link_inputs);
+        const std::string output =
+            config_.output.empty() ? static_archive_name(config_.lib_name, settings_.msvc_abi) : config_.output;
+        const std::string archiver = config_.ar.empty() ? settings_.toolchain.ar_path : config_.ar;
+        std::vector<std::string> parts = {"archive", output, archiver, compilers_.local(settings_.toolchain)};
+        append_flags(parts, members);
+        const std::optional<std::string> key = incremental::work_key(parts, members, hashes_);
+        if (up_to_date(output, key, incremental::hash_file(output))) {
+            verbose_log(config_, "S7: archive: up to date");
+        } else {
+            const backend::ArchiveResult archived = backend::create_static_archive(
+                members, output, config_.verbose, settings_.toolchain.compiler_type, archiver);
+            if (!archived.ok) {
+                return fail("archiver failed with exit code " + std::to_string(archived.exit_code) + ":\n" +
+                            archived.combined_output);
+            }
+            record_output(output, key, incremental::hash_file(output));
+            verbose_log(config_, "S7: archive ok");
+        }
+        in_.written_files.push_back(output);
+        result_.timing.link_ms = milliseconds_since(start);
+        return true;
     }
 
     // The library bundle (library-bundles.md §5.1), after linking the shared library it ships.

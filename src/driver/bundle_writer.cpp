@@ -68,9 +68,8 @@ void write_static_slot(const BundleContents& contents, const fs::path& link_dir,
         const std::uintmax_t size = fs::file_size(extended_path(fs::path(member)), ec);
         sizes.push_back(ec ? 0 : size);  // the archiver reports a missing one
     }
-    // MSVC-ABI archives (cl.exe's lib.exe, clang-cl's llvm-ar) have no `lib` prefix, the GNU convention.
     const bool msvc_abi = backend::uses_msvc_abi(contents.toolchain);
-    const std::string first_name = msvc_abi ? config.lib_name + ".lib" : "lib" + config.lib_name + ".a";
+    const std::string first_name = static_archive_name(config.lib_name, msvc_abi);
     for (const std::vector<std::string>& group : partition_archive_members(
              members, sizes, archive_split_limit(msvc_abi, std::getenv("NATPY_ARCHIVE_SPLIT_BYTES")))) {
         const std::string name = archive_part_name(first_name, slot.link.size());

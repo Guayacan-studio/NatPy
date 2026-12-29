@@ -188,7 +188,7 @@ def as_type_at_c_set_c_1() -> None:
 
 
 def as_iterator_at_int_set_x_range(x: range) -> None:
-    y: Iterator[int] = x  # ERR incompatible type: 'range' is not assignable to '_Iterator[int]'
+    y: Iterator[int] = x  # ERR cannot convert 'range' to '_Iterator[int]': it is no iterator, which iter() makes of it
 
 
 def as_cython_int_set_big() -> None:
@@ -245,10 +245,6 @@ def as_iterator_at_int_set_box() -> None:
 
 def as_dict_at_str_float_set_table() -> None:
     y: dict[str, float] = table  # ERR cannot convert 'dict[str, int]' to 'dict[str, float]': type parameter 'V' of 'dict' is invariant: 'int' does not exactly match 'float'
-
-
-def as_iterable_at_float_set_x_range(x: range) -> None:
-    y: Iterable[float] = x  # ERR 'range' has '__iter__' but does not derive 'Iterable[...]'
 
 
 def as_iterator_at_int_set_x_box_int(x: Box[int]) -> None:

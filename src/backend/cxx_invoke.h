@@ -292,10 +292,8 @@ std::vector<std::string> archive_command(const std::vector<std::string>& object_
 /// `<triple>-llvm-ar.exe`, installed next to `--cxx` rather than as a bare
 /// `llvm-ar` on PATH). Empty (the default) falls back to the PATH-search
 /// autodetection described above.
-/// Used by `--emit library` (docs/04-compiler-internals/library-bundles.md
-/// §5.1) to produce a genuine `.a`/`.lib` for a bundle's `lib/` tree,
-/// independent of EmitKind::Static's own (undifferentiated, non-archiving)
-/// link-style invocation.
+/// Used by `--emit library` for a bundle's `lib/` tree
+/// (docs/04-compiler-internals/library-bundles.md §5.1) and by `--emit static`.
 ArchiveResult create_static_archive(const std::vector<std::string>& object_files,
                                      const std::string& output, bool verbose,
                                      CompilerType compiler_type = CompilerType::Unknown,

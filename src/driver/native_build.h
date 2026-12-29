@@ -427,6 +427,12 @@ enum class LinkInputKind {
     Unsupported,
 };
 
+/// The file name of the static archive of library `name`. MSVC-ABI archives (cl.exe's lib.exe, clang-cl's llvm-ar) have
+/// no `lib` prefix, the GNU convention.
+inline std::string static_archive_name(const std::string& name, bool msvc_abi) {
+    return msvc_abi ? name + ".lib" : "lib" + name + ".a";
+}
+
 /// What a library bundle makes of the prebuilt file `path` named by `--link-input` / `--native-archive`, by its
 /// extension (case-insensitive; `libfoo.so.1` is a shared library too).
 inline LinkInputKind classify_link_input(std::string_view path) {
