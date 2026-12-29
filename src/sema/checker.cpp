@@ -3767,26 +3767,33 @@ private:
         node.type = std::move(adopted);
     }
 
-    // The same for a slot a fixed tuple converts into (`Sequence[int]`, `tuple[int, ...]`) and branches that are not
-    // all one fixed tuple, which as a whole would convert by itself: `(1, 2) if c else ()`. True when `want` is such
+    // The same for a slot a fixed tuple or a `range` converts into (`Sequence[int]`, `tuple[int, ...]`) and branches that
+    // are not all one of them, which as a whole would convert by itself: `(1, 2) if c else ()`. True when `want` is such
     // a slot, which no number or fixed tuple is.
     bool adopt_tuple_sequence_type(TypedNode& node, const ResolvedType& want) {
         if (is_object_id(want.id) || !tuple_sequence_target(want).has_value()) return false;
-        if (node.annotations.conversions.has(ConversionKind::Tuple) || (is_fixed_tuple_type(*node.type) && !node.type->nullable)) {
+        auto converts = [](const ResolvedType& t) { return is_fixed_tuple_type(t) || is_range_type(t); };
+        if (node.annotations.conversions.has(ConversionKind::Tuple) || (converts(*node.type) && !node.type->nullable)) {
             return true;
         }
         const std::vector<const TypedNode*> parts = direct_branches(node);
-        bool any_tuple = false;
+        const AstNode* op = node.kind == TypedNodeKind::BoolOp ? node.ast->child("op") : nullptr;
+        const bool or_chain = op != nullptr && op->kind() == "Or";
+        bool any_converts = false;
         for (const TypedNode* part : parts) {
             if (!part->type.has_value() || part->type->is_generator) return true;
             if (part->type->is_none_marker) continue;
-            any_tuple = any_tuple || is_fixed_tuple_type(*part->type);
-            // A container that is no display is built already, as one instantiation.
+            any_converts = any_converts || converts(*part->type);
+            // A container that is no display is built already, as one instantiation, which only variance converts.
             const std::optional<TypeId> base = find_base_instantiation(part->type->id, want.id.module, want.id.name);
-            if (base.has_value() && !builds_container(*part) && base->args != want.id.args) return true;
-            if (assignability_mismatch(*part->type, want).has_value()) return true;
+            if (base.has_value() && !builds_container(*part) && base->args != want.id.args &&
+                !plan_conversion(*base, without_none(want).id, variance_lookup(), variance_bound_lookup()).has_value()) {
+                return true;
+            }
+            const bool truthy = or_chain && part != parts.back();  // so never its None
+            if (assignability_mismatch(truthy ? without_none(*part->type) : *part->type, want).has_value()) return true;
         }
-        if (!any_tuple) return true;
+        if (!any_converts) return true;
         ResolvedType adopted = want;
         adopted.is_final = false;
         // Nothing but a `None` branch, or a nullable one, makes the value nullable.
@@ -5353,16 +5360,19 @@ private:
     }
 
     // The `_RangeSequence` view a `range` value is converted to where it flows into a slot that
-    // view fills but the flat `range` struct can't -- `Iterable[int]`, `Sequence[int]`, or such a
-    // class over a still-unbound type parameter (builtins.md §3a).
+    // view fills but the flat `range` struct can't -- `Iterable[int]`, `Sequence[int]`, one its variance licenses
+    // (`Iterable[object]`), `Sized`, or such a class over a still-unbound type parameter (builtins.md §3a).
     std::optional<ResolvedType> range_conversion_target(const ResolvedType& target) {
-        if (target.is_type_param || target.id.args.size() != 1) return std::nullopt;
+        if (target.is_type_param || is_object_id(target.id)) return std::nullopt;
         TypeId target_id = target.id;
         target_id.nullable = false;
         TypeId view_id{"builtins", "_RangeSequence", {}};
         std::optional<TypeId> as_base = generic_base_instantiation(view_id, target_id);
         if (!as_base.has_value()) return std::nullopt;
-        if (!contains_out_of_scope_type_param(target_id.args[0]) && as_base->args != target_id.args) return std::nullopt;
+        if (!contains_out_of_scope_type_param(target_id) &&
+            !plan_conversion(*as_base, target_id, variance_lookup(), variance_bound_lookup()).has_value()) {
+            return std::nullopt;
+        }
         return type_from_id(view_id);
     }
 
@@ -6489,6 +6499,12 @@ private:
         }
     }
 
+    // Whether `target` is `range` and a `have` may be the view of one (builtins.md §3a).
+    bool may_hold_range(const ResolvedType& have, const TypeId& target) {
+        return is_range_type(type_from_id(target)) && have.category != TypeCategory::Value &&
+               class_derives_from(TypeId{"builtins", "_RangeSequence", {}}, have.id);
+    }
+
     std::optional<bool> static_isinstance_outcome(const AstNode& operand_ast, const std::optional<ResolvedType>& operand,
                                                   const AstNode& target_ast) {
         // None and a function are instances of nothing a class names but `object`.
@@ -6595,6 +6611,7 @@ private:
             const ClassInterface* tci = find_class_interface(*tid);
             if (tci == nullptr || !tci->type_params.empty()) return std::nullopt;
             bool target_is_value = tci->category == TypeCategory::Value;
+            if (may_hold_range(t, *tid) && !is_overload_member(*tid)) return std::nullopt;
             if (is_value != target_is_value || is_prim) return false;
             if (class_derives_from(t.id, *tid)) return true;
             // Undecided while the object may be of a subclass that is a `target` too.
@@ -8683,6 +8700,10 @@ private:
     // own two interfaces).
     std::optional<std::string> structural_iterable_conformance_violation(const TypeId& have, const TypeId& want) {
         if (want.module != "builtins" || (want.name != "_Iterable" && want.name != "_Iterator")) return std::nullopt;
+        if (is_range_type(type_from_id(have))) {
+            return "cannot convert 'range' to '" + shown_type(type_from_id(want)) + "': " +
+                   (want.name == "_Iterable" ? "its items are 'int'" : "it is no iterator, which iter() makes of it");
+        }
         const ClassInterface* have_ci = find_class_interface(have);
         if (have_ci == nullptr) return std::nullopt;
         bool has_iter = find_method_in_class_or_bases(*have_ci, "__iter__") != nullptr;
@@ -8869,10 +8890,18 @@ private:
 
     void maybe_mark_variance_conversion(TypedNode& value_node, const ResolvedType& target_type) {
         if (!value_node.type.has_value()) return;
-        if (is_range_type(*value_node.type)) {
+        // A conditional that may be None is judged by its branches below: `range(3) if c else None`.
+        const bool conditional = value_node.kind == TypedNodeKind::IfExp || value_node.kind == TypedNodeKind::BoolOp;
+        if (is_range_type(*value_node.type) && !(conditional && value_node.type->nullable)) {
             if (std::optional<ResolvedType> view = range_conversion_target(target_type)) {
                 if (!value_node.type->nullable) {
                     value_node.annotations.conversions.set(ConversionKind::Tuple, *view);
+                    ResolvedType base = target_type;
+                    base.id = *find_base_instantiation(view->id, target_type.id.module, target_type.id.name);
+                    base.set_nullable(false);
+                    if (base.id.args != target_type.id.args && !contains_out_of_scope_type_param(target_type.id)) {
+                        value_node.annotations.conversions.set(ConversionKind::Variance, target_type, base);
+                    }
                 } else if (target_type.nullable) {
                     diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                               "a 'range | None' does not convert to '" + shown_type(target_type) +
@@ -8906,7 +8935,7 @@ private:
         // A ternary/`or` chain retargets its fresh-literal branches first (they build themselves as the target's own
         // type), so the check below never sees a literal's provisional element type. Every remaining ternary branch
         // is then its own conversion into the target, since the ternary's merged type only reflects one of them.
-        if (value_node.kind == TypedNodeKind::IfExp || value_node.kind == TypedNodeKind::BoolOp) {
+        if (conditional) {
             retarget_conditional_branches(value_node, target_type);
             if (value_node.kind == TypedNodeKind::IfExp) {
                 bool converted = false;
@@ -9480,7 +9509,6 @@ private:
             base = join_types(*base, t);
         }
         if (!base.has_value()) return make_none_marker();  // every operand is None
-        place_ranges(operands, base);
         ResolvedType result = *base;
         // `it or []`: a display is no `Iterator`.
         if (empty_display && result.id.module == "builtins" && result.id.name == "_Iterator") result.id.name = "_Iterable";
@@ -9776,7 +9804,7 @@ private:
     std::optional<ResolvedType> isinstance_meet(const ResolvedType& cur, const TypeId& target) {
         const ResolvedType target_type = without_none(type_from_id(target));
         if (cur.is_type_param) return std::nullopt;  // stays a `T` (tested_class_key)
-        if (cur.id.module.empty() && cur.id.name == "object") return target_type;
+        if ((cur.id.module.empty() && cur.id.name == "object") || may_hold_range(cur, target)) return target_type;
         // A statically-licensed widening (contravariant, or a mixed class widened in more than
         // one slot at once) narrows to the isinstance target itself -- the more specific,
         // directly useful type for the guarded block -- rather than `meet_types`' own (also
@@ -12215,6 +12243,8 @@ private:
             // the way, exactly like it already does for a same-class nullable operand.
             if (boolop_value_type.has_value()) {
                 for (TypedNode& child : node.children) {
+                    // Unwrapped first, since the whole is never None, and then converted (conversion_steps).
+                    if (is_range_type(*child.type) && child.type->nullable && !boolop_value_type->nullable) continue;
                     ResolvedType child_target = *boolop_value_type;
                     // `set_nullable` unconditionally, not gated on `!child_target.nullable`:
                     // boolop_value_result_type's own widened-ancestor branch sets the WIDENED
@@ -23011,14 +23041,6 @@ private:
         return whole;
     }
 
-    // Converts each `range` among `parts` into the sequence class they joined at.
-    void place_ranges(const std::vector<TypedNode*>& parts, const std::optional<ResolvedType>& whole) {
-        if (!whole.has_value() || !is_class_like_type(*whole)) return;
-        for (TypedNode* part : parts) {
-            if (part->type.has_value() && is_range_type(*part->type)) maybe_mark_box(*part, without_none(*whole));
-        }
-    }
-
     // The ternary's type: a bare `None` branch makes the other branch's type nullable; two
     // branches of different types join (join_types -- their nearest common class, else `object`,
     // exactly as a value-preserving `or` does). Two branches of the same identity that only
@@ -23052,7 +23074,6 @@ private:
             lit.set_nullable(false);
             mark_native_literal(adopt_side == 0 ? body : orelse, lit);
         }
-        place_ranges({&body, &orelse}, merged);
         return merged;
     }
     std::optional<ResolvedType> merge_ifexp_branch_types(const std::optional<ResolvedType>& body_type,

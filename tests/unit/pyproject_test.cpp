@@ -3080,11 +3080,11 @@ void test_backends_and_defaults() {
     NATPY_CHECK(!both.variant.has_value());
     EXPECT_ERROR_AT_TEXT(both.diagnostics, toml, "[\"gc\", \"no_gc\"]", "variant 'app-both' builds one binary");
 
-    // static and shared archives are built once, like a binary, and carry no executable suffix.
+    // static and shared libraries are built once, like a binary, and are named as libraries.
     const ResolvedVariant archive = resolve_ok(project, "static-lib");
     NATPY_CHECK_EQ(archive.emit, "static");
     NATPY_CHECK_EQ(join(archive.backends), "gc");
-    NATPY_CHECK_EQ(archive.output_rel, "build/natpy/static-lib/demo");
+    NATPY_CHECK_EQ(archive.output_rel, "build/natpy/static-lib/libdemo.a");
     NATPY_CHECK(archive.payload_dist.empty());
     const ResolvedVariant shared = resolve_ok(project, "shared-lib");
     NATPY_CHECK_EQ(shared.emit, "shared");

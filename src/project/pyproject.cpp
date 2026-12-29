@@ -3576,11 +3576,15 @@ bool Resolver::finish(State& st) {
                       driver::shared_library_names(format, msvc, out.lib_name, driver::apple_embedded_target(st.target))
                           .dso)
                          .string();
+    } else if (st.emit == "static") {
+        const bool msvc = (st.toolchain == "msvc" || st.toolchain == "clang-cl") &&
+                          driver::object_format_for(st.target) == driver::ObjectFormat::Coff;
+        out.output = (fs::path(out.build_dir) / driver::static_archive_name(project_.derived.lib_name, msvc)).string();
     } else {
         // A binary is named after the project's bundle name (project-config.md section 4.1); a Windows or Xbox target
         // (COFF) runs only from a file named *.exe, so the default carries the suffix.
         const std::string suffix =
-            st.emit == "binary" && driver::object_format_for(st.target) == driver::ObjectFormat::Coff ? ".exe" : "";
+            driver::object_format_for(st.target) == driver::ObjectFormat::Coff ? ".exe" : "";
         out.output = (fs::path(out.build_dir) / (project_.derived.lib_name + suffix)).string();
     }
     out.output_rel = fs::path(out.output).lexically_proximate(root_).generic_string();

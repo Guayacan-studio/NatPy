@@ -783,7 +783,12 @@ then, holding `NatPy::rt::natpy_rt_import_lock()`, the
 variables are constructed there, never by C++ static initialization); and
 `NatPy::rt::natpy_rt_process_shutdown()` before it exits, which waits for
 executors and non-daemon threads, runs the `atexit` callbacks and stops the
-collector. A host that skips the shutdown cuts those off at exit. A shared
+collector. A host that skips the shutdown cuts those off at exit. It includes
+the module headers from the library's `--out-dir`, and compiles and links with
+the archive followed by what `natpy --host-flags` prints for the same backend
+and `--lib`s: the runtime's include directories, the stdlib and the other
+bundles, none of which the archive holds, but for the modules of a bundle this
+build compiled from its embedded sources. A shared
 library runs that sequence itself: its C entry points `natpy_<lib>_init` and
 `natpy_<lib>_shutdown`, declared in `natpy_<lib>.h`, are all a C or C++ host
 calls ([shared-libraries.md §3b](../04-compiler-internals/shared-libraries.md)).

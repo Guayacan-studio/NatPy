@@ -100,6 +100,14 @@ std::vector<std::string> native_input_refusals(const cli::Config& config) {
             archives.push_back(input);
         }
     }
+    // An archive holds objects, not other archives: whoever links the static library links those too.
+    if (config.emit == "static") {
+        for (const std::string& input : link_inputs) {
+            if (classify_link_input(input) == LinkInputKind::Object) continue;
+            refusals.push_back("link input '" + input + "': --emit static archives objects (.o, .obj) only; link this file "
+                               "into the program that uses the library");
+        }
+    }
     if (const auto collision = find_file_name_collision(archives)) {
         refusals.push_back("link inputs '" + collision->first + "' and '" + collision->second +
                            "' have the same file name, and a bundle's slot holds one file per name");
@@ -240,6 +248,10 @@ DiagnosticSink check_request(const cli::Config& config) {
     }
     if (config.linkage == "shared") refuse(shared_linkage_refusal(config));
     for (const std::string& refusal : native_input_refusals(config)) refuse(refusal);
+    if (config.emit == "static" && builds(config) && config.emit_vcxproj.empty() && config.output.empty() &&
+        config.lib_name.empty()) {
+        refuse("--emit static requires -o <file> or --lib-name <name>, which name the archive");
+    }
     if (is_library(config) && !config.compile_only) check_exports(config, sink);
     if (builds(config)) {
         for (const std::string& refusal : objective_c_refusals(config)) refuse(refusal);

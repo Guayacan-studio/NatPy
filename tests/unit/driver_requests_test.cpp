@@ -170,6 +170,22 @@ void test_native_inputs() {
     config.emit = "static";
     config.runtime_files = {dylib};
     refused(config, "--runtime-file needs an output that loads it");
+    // Its archive needs a name, and holds objects.
+    config.runtime_files.clear();
+    refused(config, "--emit static requires -o <file> or --lib-name <name>");
+    config.compile_only = true;
+    accepted(config);
+    config.compile_only = false;
+    config.lib_name = "x";
+    accepted(config);
+    config.lib_name.clear();
+    config.output = "x.a";
+    config.link_inputs = {object};
+    accepted(config);
+    config.link_inputs = {archive};
+    refused(config, "--emit static archives objects (.o, .obj) only");
+    config.link_inputs = {dylib};
+    refused(config, "link this file into the program that uses the library");
 
     config = library();
     config.embed_source = true;

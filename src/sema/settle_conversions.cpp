@@ -14,6 +14,7 @@ using natpy::ir::TypedNodeKind;
 
 bool is_bare(const TypeId& id, const char* name) { return id.module.empty() && id.name == name; }
 bool is_object(const TypeId& id) { return is_bare(id, "object"); }
+bool is_range(const TypeId& id) { return (id.module.empty() || id.module == "builtins") && id.name == "range"; }
 bool same_class(const TypeId& a, const TypeId& b) {
     return a.module == b.module && a.name == b.name && a.args == b.args;
 }
@@ -251,6 +252,12 @@ ConversionChain conversion_steps(const ResolvedType& from, const ResolvedType& t
     if (have.nullable && !to.nullable) {
         have = non_null(have);
         chain.set(ConversionKind::Unwrap, have);
+    }
+    // A `range` goes on as the sequence it is (builtins.md §3a).
+    if (is_range(have.id) && !have.is_generator && is_handle(to) && !is_object(to.id)) {
+        have.id = TypeId{"builtins", "_RangeSequence", {}};
+        have.category = TypeCategory::Reference;
+        chain.set(ConversionKind::Tuple, have);
     }
     const bool same = same_class(have.id, to.id) && !have.is_generator;
     if (is_object(to.id)) {

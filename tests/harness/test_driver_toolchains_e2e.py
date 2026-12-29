@@ -422,9 +422,21 @@ def bundles(args) -> None:
     consumer_source = [scene.file("app/user.py", "from plain import inc\n\n\ndef use() -> int:\n    return inc(1)\n")]
     # The bundle has a no_gc slot only, so a gc consumer compiles its sources.
     consumer = ["--cxx", clang, "--no-stdlib", "--emit", "shared", "--lib-name", "c", "--lib", str(bundle)]
-    static = ["--cxx", clang, "--no-stdlib", "--emit", "static", "-o", "c.a", "--lib", str(bundle)]
+    static = ["--cxx", clang, "--ar", ar, "--no-stdlib", "--emit", "static", "-o", "c.a", "--lib", str(bundle)]
     commands = scene.run(*static, sources=consumer_source, expect="falling back to embedded source")
     check(with_arg(commands, "__lib_src__/0/plain/__init__.cpp"), "the bundle's module is compiled here")
+    archived = [c for c in commands if "c.a" in c]
+    check(len(archived) == 1 and not with_arg(archived, "-Wl,") and len([a for a in archived[0] if a.endswith(".o")]) == 2,
+          f"one archive of both modules' objects, and no link: {archived}")
+    check(not with_arg(scene.run(*static, sources=consumer_source, expect="S7: archive: up to date"), "c.a"),
+          "an unchanged static library is not archived again")
+    named = [a if a != "c.a" else "deep/n.a" for a in static]
+    scene.run(*named, "--extra-source", scene.file("glue.c", "int glue;"), "--link-input", scene.file("pre.o"),
+              sources=consumer_source, expect="S7: archive ok")
+    named = [a for a in static if a not in ("-o", "c.a")]
+    commands = scene.run(*named, "--lib-name", "named", "--rebuild-pch", sources=consumer_source)
+    check(with_arg(commands, "libnamed.a"), "--lib-name names the archive")
+    scene.run(*static, "--clean", sources=consumer_source, code=1, expect="archiver failed with exit code", FAKE_TOOL_FAIL="c.a")
     scene.run(*consumer, sources=consumer_source, code=1, expect="is static but this build links shared")
     for part in ("src/plain/__init__.cpp", "include/plain/__init__.h"):
         held = (bundle / part).read_text(encoding="utf-8")
