@@ -423,6 +423,33 @@ current `--max-stage` on all three platforms. A new language feature lands with
 its fixture(s) in the same change; a spec change greps `exercises:` to find the
 fixtures it must update.
 
+## 6a. Random programs compared with CPython
+
+The fixtures hold what someone thought of writing. `tests/fuzz/fuzz_programs.py` writes programs nobody thought of:
+`program_generator.py` builds random modules that are well typed by construction (classes with inheritance and operators,
+dataclasses, value types, `T | None`, `object`, narrowing, closures, containers, exceptions), whose cases print what they
+compute. Each runs under CPython and then as natpy compiled it, on both memory backends. A finding is a program natpy
+rejects, one whose C++ does not compile, one that crashes, or one that prints something else.
+
+```bash
+# 500 programs from a seed taken from the clock; --reduce cuts each kind of finding down to the statements that matter
+python3 tests/fuzz/fuzz_programs.py --natpy <natpy> -n 500 --reduce --out fuzz-findings
+# The program of one seed again, and a saved finding again
+python3 tests/fuzz/fuzz_programs.py --natpy <natpy> --seed 17 -n 1
+python3 tests/fuzz/fuzz_programs.py --natpy <natpy> --replay fuzz-findings/output_17.py
+```
+
+The battery runs the same 8 programs every time (`--fuzz-programs`), so that a change is not judged by the luck of a
+draw; after a change to the type rules or to codegen, run some hundreds with a new seed too. Like the grammar fuzzer, it
+is not measured for coverage (§11.4).
+
+**A difference is not a bug by itself.** NatPy gives up some semantics on purpose (AGENTS.md, "Deliberate deviations").
+The generator keeps away from them, or marks where they act: `_F(e)` and `_I(e)` in a program are an int or a bool stored
+in a `float` or `int` slot, which NatPy converts, and CPython runs them as `float(e)` and `int(e)`. CPython also stops at an
+int that needs more than 64 bits, and the case is left out. A new finding is one of three things: a bug, fixed with a
+fixture of its own (`tests/cases/fuzz_programs_findings.py` groups them); a mistake of the generator; or a semantic not
+worth its cost at run time, which is then documented as a deviation and kept out of the generator.
+
 ## 7. What the battery covers
 
 Single-module `cases/` pin one feature each: inheritance and virtual dispatch,
@@ -772,7 +799,8 @@ wiring):
 | `natpy_noexcept_check_test` | `src/codegen/noexcept_check.cpp`: what codegen's check finds in an emitted `noexcept` definition and what it leaves to S5.7 ([noexcept-inference.md §8](noexcept-inference.md)) |
 | `natpy_cpp_text_test` | `src/codegen/cpp_text.cpp`: blanking comments and literals in rendered C++, and which lambdas of a value rendered where no block scope encloses it (a default argument) lose their capture-default: the outermost ones, not those nested in another lambda's body |
 | `natpy_invariants_test` | `src/codegen/invariants.h`: a value S5 settled is returned as it is, and one that is missing raises an internal compiler error that names it |
-| `natpy_conversion_verify_test` | `src/analysis/conversion_verify.cpp`: which conversion chains reach their slot and which are reported ([conversion-ir.md §4](conversion-ir.md)) |
+| `natpy_conversion_verify_test` | `src/analysis/conversion_verify.cpp`: which conversion chains reach their slot and which are reported ([conversion-ir.md §4](conversion-ir.md)); and the slots of `src/sema/settle_conversions.cpp` that no program shows |
+| `natpy_operator_rules_test` | `src/sema/operator_rules.cpp`: how an operator computes where a type is missing, a type parameter is another scope's or a base has no interface ([operator-ir.md](operator-ir.md)) |
 | `natpy_ownership_verify_test` | `src/analysis/operand_use.cpp` and `ownership_verify.cpp`: what an expression does with its operands, and which moves, borrows and uses are reported as contradictory ([ownership-ir.md](ownership-ir.md)) |
 | `natpy_terminal_test` | `src/cli/terminal.cpp` and the diagnostic renderers (`src/diagnostics/render.cpp`: human, JSON, MSBuild): when `--color` styles output, the plain and styled text, and a `-v` log line's icon |
 | `natpy_runtime_process_test_gc` / `_no_gc` | `natpy_rt/process.h` ([shared-libraries.md §3](shared-libraries.md)): `natpy_rt_intern` makes once per 64-bit key, `natpy_process_static` is one object per tag and is reached through the registry by the tag's `natpy_registry_key()`, the import lock is recursive and excludes other threads, and only the last of several `natpy_rt_process_shutdown`s runs the `atexit` callbacks, while the first `argv` given stays `sys.argv`. Every runtime test executable links `tests/unit/rt_state_tu.cpp`, the state's owner where no `builtins` is linked |

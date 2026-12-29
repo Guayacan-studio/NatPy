@@ -70,6 +70,7 @@ NATPY_SOURCES = [
     "src/sema/variance.cpp",
     "src/sema/binding.cpp",
     "src/sema/checker.cpp",
+    "src/sema/operator_rules.cpp",
     "src/sema/settle_conversions.cpp",
     "src/sema/instantiation_growth.cpp",
     "src/sema/generic_dispatch.cpp",
@@ -1386,6 +1387,9 @@ def main() -> None:
         [_src("analysis", "conversion_verify.cpp"), _src("ir", "conversion.cpp"), _src("sema", "variance.cpp"),
          _src("sema", "types.cpp"), _src("sema", "settle_conversions.cpp")],
     )
+    operator_rules_test = _compile_and_link_cpp_test(
+        "operator_rules_test", [_src("sema", "operator_rules.cpp"), _src("ir", "conversion.cpp"), _src("sema", "types.cpp")]
+    )
     ownership_verify_test = _compile_and_link_cpp_test(
         "ownership_verify_test",
         [_src("analysis", "ownership_verify.cpp"), _src("analysis", "operand_use.cpp"), _src("ir", "conversion.cpp"),
@@ -1491,6 +1495,7 @@ def main() -> None:
         ("natpy_cpp_text_test", cpp_text_test),
         ("natpy_invariants_test", invariants_test),
         ("natpy_conversion_verify_test", conversion_verify_test),
+        ("natpy_operator_rules_test", operator_rules_test),
         ("natpy_ownership_verify_test", ownership_verify_test),
         ("natpy_shape_verify_test", shape_verify_test),
         ("natpy_terminal_test", terminal_test),

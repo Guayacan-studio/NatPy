@@ -778,14 +778,10 @@ std::string render_dataclass_default_call(const natpy::sema::TypeId& owner, cons
 std::string dataclass_default_helper_name(const std::string& field_name) { return "__natpy_default_" + field_name; }
 
 const ClassInterface* inherited_dataclass_ctor_owner(const ClassInterface& ci, const AnnotationContext& ctx) {
-    if (has_own_method(ci, "__init__") || ci.dataclass.present) return nullptr;
-    const ClassInterface* cur = ci.bases.empty() ? nullptr : find_class_interface(ci.bases[0].id, ctx);
-    while (cur != nullptr) {
-        if (has_own_method(*cur, "__init__")) return nullptr;
-        if (cur->dataclass.present) return cur->dataclass.init ? cur : nullptr;
-        cur = cur->bases.empty() ? nullptr : find_class_interface(cur->bases[0].id, ctx);
-    }
-    return nullptr;
+    const natpy::sema::Constructor constructor =
+        natpy::sema::constructor_of(ci, [&](const TypeId& id) { return find_class_interface(id, ctx); });
+    const bool inherited = constructor.kind == natpy::sema::Constructor::Kind::Dataclass && constructor.owner != &ci;
+    return inherited ? constructor.owner : nullptr;
 }
 
 std::vector<const ResolvedParam*> own_default_cells(const ResolvedFunction& fn, const std::string& current_module, bool templates) {
@@ -887,14 +883,7 @@ std::string render_default_value_expr(const ResolvedParam& p, const std::string&
     // call relies on it.
     if (d == nullptr) return cpp_param_type(p.type, current_module, ctx) + "{}";
     const bool handle = p.passing == ParamPassing::Ref || p.passing == ParamPassing::NullableRef;
-    if (is_none_literal(*d)) {
-        // `natpy_none` converts to whichever storage an instantiation gives a type parameter.
-        if (p.type.is_type_param) return "NatPy::rt::natpy_none";
-        // The storage and not the passing decides: a type argument may have made a value of a `T | None`.
-        const bool optional = p.passing == ParamPassing::OptionalValue ||
-                              cpp_storage_type(p.type, current_module, ctx).starts_with("std::optional<");
-        return optional ? "std::nullopt" : "nullptr";
-    }
+    if (is_none_literal(*d)) return none_in_slot(p.type, current_module, ctx);
     // Every default that is not a bare literal is emitted from the typed IR the checker built for it against the
     // parameter's own type (checker.cpp's check_default_value), so its nested literals, ternaries and constructor
     // calls retarget exactly as at any other use site.
@@ -1297,7 +1286,8 @@ void emit_generator_adapter(std::ostream& out, const ClassInterface& ci, const R
         << "    }\n";
 }
 
-// `base`, an ancestor of `ci`, as `ci` instantiates it.
+}  // namespace
+
 std::optional<TypeId> base_instantiation(const ClassInterface& ci, const ClassInterface& base,
                                          const AnnotationContext& ctx) {
     for (const ResolvedBase& b : ci.bases) {
@@ -1311,6 +1301,8 @@ std::optional<TypeId> base_instantiation(const ClassInterface& ci, const ClassIn
     }
     return std::nullopt;
 }
+
+namespace {
 
 // Whether a call of the static method `slot` can run `m` in its place.
 bool static_method_fits(const ResolvedFunction& slot, const ResolvedFunction& m, const natpy::sema::OverrideBinding& binding,
@@ -3326,11 +3318,12 @@ void emit_glue_pair(std::ostringstream& out, const ClassInterface& ci, const Ann
     }
 }
 
-// Whether the class `ci` has a constructor, synthesized or inherited, that takes a dataclass's fields.
-bool takes_dataclass_fields(const ClassInterface& ci, const AnnotationContext& ctx) {
-    if (ci.is_interface) return false;
-    return (ci.dataclass.present && ci.dataclass.init && !has_own_method(ci, "__init__")) ||
-           inherited_dataclass_ctor_owner(ci, ctx) != nullptr;
+// The fields the dataclass constructor of `ci`, its own or an inherited one, takes; none when it has no such constructor.
+std::vector<ResolvedField> fields_taken_by(const ClassInterface& ci, const AnnotationContext& ctx) {
+    const natpy::sema::Constructor constructor =
+        natpy::sema::constructor_of(ci, [&](const TypeId& id) { return find_class_interface(id, ctx); });
+    if (constructor.kind != natpy::sema::Constructor::Kind::Dataclass) return {};
+    return collect_value_type_fields(*constructor.owner, ctx);
 }
 
 // How the fields a class body declares start, before any `__init__`: member initializers, and stores into the fields of a
@@ -3360,19 +3353,27 @@ FieldStarts field_starts(const ClassInterface& ci, const AnnotationContext& ctx,
     return starts;
 }
 
-// The base's initializer in a synthesized dataclass constructor (own or inherited): its share of the parameters, for the
-// one base with state (classes-inheritance.md §1a), which constructs its own ancestors. "" where it takes no fields.
-std::string dataclass_base_init(const ClassInterface& ci, const AnnotationContext& ctx) {
+// The base's initializer in a synthesized dataclass constructor (own or inherited), spelled as `suffix` completes it: its
+// share of the parameters, for the one base with state (classes-inheritance.md §1a), which constructs its own ancestors.
+// `call` is "" where it takes no fields.
+struct BaseInit {
+    std::string call;
+    std::set<std::string> fields;
+};
+BaseInit dataclass_base_init(const ClassInterface& ci, const AnnotationContext& ctx, const std::string& suffix = "") {
     natpy::sema::ClassLookup lookup = [&](const TypeId& id) { return find_class_interface(id, ctx); };
     const std::optional<size_t> primary = natpy::sema::primary_base_index(ci, lookup);
-    if (!primary.has_value()) return "";
-    const ClassInterface* bci = lookup(ci.bases[*primary].id);
-    if (bci == nullptr || !takes_dataclass_fields(*bci, ctx)) return "";
+    const ClassInterface* bci = primary.has_value() ? lookup(ci.bases[*primary].id) : nullptr;
+    BaseInit out;
+    if (bci == nullptr) return out;
     std::string args;
-    for (const ResolvedField& f : collect_value_type_fields(*bci, ctx)) {
+    for (const ResolvedField& f : fields_taken_by(*bci, ctx)) {
         args += (args.empty() ? "" : ", ") + base_ctor_arg(f, ci);
+        out.fields.insert(f.name);
     }
-    return base_class_cpp_name(ci.bases[*primary], ctx.own_interface.dotted_name, ctx) + "(" + args + ")";
+    if (out.fields.empty()) return out;
+    out.call = base_class_cpp_name(ci.bases[*primary], ctx.own_interface.dotted_name, ctx) + suffix + "(" + args + ")";
+    return out;
 }
 
 // Whether some ancestor of `ci` has `dunder`, declared or dataclass-synthesized -- a
@@ -3611,8 +3612,12 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
         if (m.name == "__init__") own_init = &m;
     }
     bool has_zero_arg_dataclass_ctor = false;
+    const ClassInterface* const dataclass_owner = inherited_dataclass_ctor_owner(ci, ctx);
+    // `@dataclass(init=False)` leaves an inherited `__init__` in place.
+    const bool own_dataclass_ctor = ci.dataclass.present && dataclass_owner == nullptr &&
+                                    natpy::sema::constructor_of(ci, lookup).kind != natpy::sema::Constructor::Kind::Init;
     if (own_init == nullptr) {
-        const ClassInterface* ctor_owner = ci.dataclass.present ? &ci : inherited_dataclass_ctor_owner(ci, ctx);
+        const ClassInterface* ctor_owner = own_dataclass_ctor ? &ci : dataclass_owner;
         if (ctor_owner != nullptr && !dataclass_init_is_method(ci, ctx)) {
             has_zero_arg_dataclass_ctor = true;
             for (const ResolvedParam& q : natpy::sema::dataclass_init_params(collect_value_type_fields(*ctor_owner, ctx), ci.id)) {
@@ -3653,7 +3658,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
     }
 
     const ResolvedFunction* init = own_init;
-    if (init != nullptr && is_generic) {
+    if (init != nullptr && (is_generic || !init->type_params.empty())) {
         // An overloaded (or union-parameter) `__init__` is one expanded method per signature, each with its own body key.
         for (const ResolvedFunction& m : ci.methods) {
             if (m.name == "__init__") defer_member_template(out, typed, ci, m, ctx, "");
@@ -3678,7 +3683,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
                 << render_params(m.params, current_module, true, &ctx, kw_struct_type) << ")"
                 << (emits_noexcept(m) ? " noexcept" : "") << ";\n";
         }
-    } else if (ci.dataclass.present) {
+    } else if (own_dataclass_ctor) {
         // A reference-type @dataclass with no explicit __init__: synthesize
         // one from the field list, same shape as the value-type ctor -- the
         // ancestors' own dataclass fields (inherited, CPython's field order)
@@ -3690,16 +3695,15 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             out << "    " << ci.name << "("
                 << render_params(natpy::sema::dataclass_init_params(all_fields, ci.id), current_module, /*with_defaults=*/true, &ctx)
                 << ")";
-            const std::string base_init = dataclass_base_init(ci, ctx);
-            const bool base_takes_fields = !base_init.empty();
+            const BaseInit base_init = dataclass_base_init(ci, ctx);
             std::vector<std::string> init_parts;
-            if (base_takes_fields) init_parts.push_back(base_init);
+            if (!base_init.call.empty()) init_parts.push_back(base_init.call);
             std::string restarted;
-            for (const ResolvedField& f : ci.fields) {
+            for (const ResolvedField& f : all_fields) {
                 std::string fn = cpp_safe_identifier(f.name);
                 if (!base_holds_field(ci, f.name, ctx)) {
                     init_parts.push_back(fn + "(" + ctor_param_read(f) + ")");
-                } else if (!base_takes_fields) {
+                } else if (base_init.fields.count(f.name) == 0) {
                     restarted += "this->" + fn + " = " + fn + "; ";
                 }
             }
@@ -3707,29 +3711,24 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
             out << (restarted.empty() ? " {}\n" : " { " + restarted + "}\n");
         }
         // The same field signature as a plain `__init__` method, so a subclass's `super().__init__(...)` has a
-        // member to call; it initializes the ancestors' fields through the direct base's own `__init__`.
+        // member to call; it initializes the ancestors' fields through the base's own `__init__`.
         out << "    void __init__("
             << render_params(natpy::sema::dataclass_init_params(all_fields, ci.id), current_module, /*with_defaults=*/true, &ctx)
             << ") {\n";
-        const ClassInterface* direct_base = ci.bases.empty() ? nullptr : find_class_interface(ci.bases[0].id, ctx);
         if (only_method) {
             // Every field here, the ancestors' too: their own `__init__` would call `__post_init__` as well.
             emit_dataclass_init_stores(out, all_fields, ci, ctx);
-        } else if (direct_base != nullptr && takes_dataclass_fields(*direct_base, ctx)) {
-            std::string base_args;
-            for (const ResolvedField& f : collect_value_type_fields(*direct_base, ctx)) {
-                base_args += (base_args.empty() ? "" : ", ") + base_ctor_arg(f, ci);
+        } else {
+            const BaseInit base_init = dataclass_base_init(ci, ctx, "::__init__");
+            if (!base_init.call.empty()) out << "        " << base_init.call << ";\n";
+            for (const ResolvedField& f : all_fields) {
+                const bool own = std::any_of(ci.fields.begin(), ci.fields.end(), [&](const ResolvedField& o) { return o.name == f.name; });
+                if (!own && base_init.fields.count(f.name) != 0) continue;
+                out << "        this->" << cpp_safe_identifier(f.name) << " = " << ctor_param_read(f) << ";\n";
             }
-            out << "        " << base_class_cpp_name(ci.bases[0], current_module, ctx) << "::__init__(" << base_args
-                << ");\n";
-        }
-        for (const ResolvedField& f : ci.fields) {
-            if (only_method) break;
-            out << "        this->" << cpp_safe_identifier(f.name) << " = " << ctor_param_read(f) << ";\n";
         }
         out << "    }\n";
-    } else if (const ClassInterface* dataclass_owner = inherited_dataclass_ctor_owner(ci, ctx);
-               dataclass_owner != nullptr && !dataclass_init_is_method(ci, ctx)) {
+    } else if (dataclass_owner != nullptr && !dataclass_init_is_method(ci, ctx)) {
         // No own `__init__`, and the nearest ancestor that constructs this
         // class is a dataclass: it inherits that dataclass's synthesized
         // `__init__`, so construct every dataclass ancestor from the same
@@ -3740,7 +3739,7 @@ void emit_ref_class(std::ostringstream& out, const ClassInterface& ci, const Ann
         out << "    " << ci.name << "("
             << render_params(natpy::sema::dataclass_init_params(all_fields, ci.id), current_module, /*with_defaults=*/true, &ctx)
             << ")";
-        const std::string base_init = dataclass_base_init(ci, ctx);
+        const std::string base_init = dataclass_base_init(ci, ctx).call;
         // The other fields start as this class's body says.
         std::set<std::string> assigned;
         for (const ResolvedField& f : all_fields) assigned.insert(f.name);

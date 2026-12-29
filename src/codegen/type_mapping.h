@@ -136,6 +136,12 @@ std::string qualified_generic_class_name(const std::string& name, const Annotati
 std::string cpp_storage_type(const natpy::sema::ResolvedType& type, const std::string& current_module,
                              const AnnotationContext* ctx);
 
+// The None of a slot of type `slot` (conversion-ir.md §2, NoneToSlot): the one place that spells it. Where a type
+// parameter decides the storage it is that storage's own empty value, since `natpy_none` converts to a `std::optional`
+// of a tuple with one nullable item in two ways: the tuple is built from a None too.
+std::string none_in_slot(const natpy::sema::ResolvedType& slot, const std::string& current_module,
+                         const AnnotationContext* ctx = nullptr);
+
 // Renders `<Arg0Cpp, Arg1Cpp, ...>` for a generic TypeId's concrete args,
 // each spelled via cpp_storage_type (e.g. `Box<int>`'s id.args `[int]` ->
 // `<int64_t>`); empty string when `id.args` is empty. Used to instantiate a
@@ -356,12 +362,8 @@ std::string render_bytes_literal_expr(const std::string& raw, const std::string&
 // `"2.0"`).
 std::string render_double_literal(double value);
 
-// Whether a non-nullable integer type (a Python `int` or a native integer scalar, never `bool`) is
-// signed; nullopt for any other type.
-std::optional<bool> integer_signedness(const std::optional<natpy::sema::ResolvedType>& type);
-
 // The C++ spelling of a non-nullable native numeric scalar type (`cython.float` -> "float"), or "".
-std::string native_scalar_cpp_type(const std::optional<natpy::sema::ResolvedType>& type);
+std::string native_scalar_cpp_type(const natpy::sema::ResolvedType& type);
 
 // Renders a numeric literal in the native C++ scalar `cpp_type` it adopts in arithmetic
 // (primitives.md §2.1): `2.0f` for `float`, `static_cast<int32_t>(INT64_C(1))` for an integer.

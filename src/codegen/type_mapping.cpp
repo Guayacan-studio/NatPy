@@ -574,6 +574,14 @@ std::string cpp_storage_type(const ResolvedType& type, const std::string& curren
     return type.nullable ? "NatPy::rt::NullableRef<" + inner + ">" : "NatPy::rt::Ref<" + inner + ">";
 }
 
+std::string none_in_slot(const ResolvedType& slot, const std::string& current_module, const AnnotationContext* ctx) {
+    // The storage of a `T | None` is its instantiation's.
+    if (slot.is_type_param) return cpp_storage_type(slot, current_module, ctx) + "{}";
+    // `builtins._NoneType`, a value type, takes the `nullptr` itself.
+    return slot.nullable && cpp_storage_type(slot, current_module, ctx).starts_with("std::optional<") ? "std::nullopt"
+                                                                                                        : "nullptr";
+}
+
 std::string bare_reference_inner_type(const ResolvedType& type, const std::string& current_module,
                                       const AnnotationContext* ctx) {
     return bare_inner_from_type_id(type.id, type.category, current_module, ctx);
@@ -885,22 +893,8 @@ std::string render_double_literal(double value) {
     return s;
 }
 
-std::optional<bool> integer_signedness(const std::optional<ResolvedType>& type) {
-    if (!type.has_value() || type->nullable) return std::nullopt;
-    if (is_core_type(type->id, "int")) return true;
-    static const std::set<std::string> kSigned = {"char", "short", "int", "long", "long long", "int8_t",
-                                                  "int16_t", "int32_t", "int64_t"};
-    static const std::set<std::string> kUnsigned = {"unsigned long", "unsigned long long", "size_t", "uint8_t",
-                                                    "uint16_t", "uint32_t", "uint64_t"};
-    std::string cpp = native_scalar_cpp_type(type);
-    if (kSigned.count(cpp) != 0) return true;
-    if (kUnsigned.count(cpp) != 0) return false;
-    return std::nullopt;
-}
-
-std::string native_scalar_cpp_type(const std::optional<ResolvedType>& type) {
-    if (!type.has_value()) return "";
-    const sema::NativeTypeInfo* nti = sema::find_native_scalar(type->id);
+std::string native_scalar_cpp_type(const ResolvedType& type) {
+    const sema::NativeTypeInfo* nti = sema::find_native_scalar(type.id);
     return nti != nullptr ? nti->cpp_type : "";
 }
 

@@ -64,7 +64,7 @@ def test_cpp_glue_ref_field_alongside_raw_storage() -> None:
 #
 # A `@property` returning a cpp-glue-decorated class, both as a plain
 # (non-nullable) return and as `Boxed | None` -- exercises `_Property[I, V, S]`'s
-# generic `__get__`/`__set__` boxing (`natpy_to_object`/`upcast_ref_into_nullable`
+# generic `__get__`/`__set__` boxing (`natpy_to_object`/the upcast into a nullable
 # in emit_source.cpp) with `V` bound to a class whose only storage is a
 # class-body `__emit_cpp__` payload.
 

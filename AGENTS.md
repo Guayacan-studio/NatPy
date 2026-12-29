@@ -261,6 +261,9 @@ The document map:
 - [`docs/04-compiler-internals/conversion-ir.md`](docs/04-compiler-internals/conversion-ir.md) —
   the typed IR's explicit conversion chain from a value's type to its slot's, decided by the checker and only
   spelled by codegen, and the check that every chain ends at its slot (`NATPY_VERIFY_IR`, on in the harness).
+- [`docs/04-compiler-internals/operator-ir.md`](docs/04-compiler-internals/operator-ir.md) —
+  how each operator computes and compares: one rule decided in `src/sema/operator_rules.cpp`, judged by the analyses and
+  only spelled by codegen.
 - [`docs/04-compiler-internals/ownership-ir.md`](docs/04-compiler-internals/ownership-ir.md) —
   who owns a value in the typed IR: moves, borrows, pins, what an expression does with its operands (S5.9) and the form
   of every temporary, decided before S6 writes and never from emitted text, plus their check.
@@ -698,10 +701,11 @@ files; this list exists so agents can spot them quickly:
 
 **Deliberate deviations from Python semantics** (see full details in the docs):
 
-- **An `int` stored in a `float` slot is a `float`** -- a parameter, field, element or variable of type `float` given `12`
-  prints `12.0`, where CPython keeps the int; an expression that is an int here and a float there (`n or 0.5`, an
-  `object` tested with `isinstance(x, (int, float))`) keeps what it is as a value and is a `float` in arithmetic
-  (nullability.md §4.1)
+- **An `int` stored in a `float` slot is a `float`, and a `bool` stored in an `int` slot is an `int`** -- a parameter,
+  field, element or variable of type `float` given `12` prints `12.0`, and one of type `int` given `True` prints `1`,
+  where CPython keeps the object; an expression that is an int here and a float there (`n or 0.5`, an `object` tested
+  with `isinstance(x, (int, float))`) keeps what it is as a value and is a `float` in arithmetic; an `object` narrowed by
+  `isinstance(x, int)` is read as an `int` too (nullability.md §4.1)
 - **An `IntEnum`/`StrEnum` member inside a container or an `object` prints as its plain `int`/`str`** -- `print([Level.LOW])`
   gives `[1]`, where CPython gives `[<Level.LOW: 1>]`; the member itself prints as in CPython (value-vs-reference.md §7)
 - **`dataclasses.replace`/`asdict`/`astuple` and `copy.deepcopy` follow the static class** -- given an instance of a
@@ -788,6 +792,11 @@ files; this list exists so agents can spot them quickly:
 - **A comparison asks the right operand first only where its class redefines the dunder** -- CPython also swaps for a
   subclass that merely inherits it, which only an asymmetric `__eq__` or inconsistent `__lt__`/`__gt__` can show
   (operators-dunders.md §8)
+- **An operand of `==` that is a `@value_type` has no identity**, so `v == v` compares its fields and runs their `__eq__`,
+  and a synthesized dataclass `==` answers `False` for another class instead of asking the right operand; an `object`
+  that holds a `nan` equals itself (operators-dunders.md §8)
+- **`a and b or c` may test the truth of `a` twice** -- where its value is used; only a `__bool__` with an effect can show it
+  (operators-dunders.md §10)
 - **Two unrelated bases cannot both declare an attribute, or methods of the same parameters and different return types** --
   a compile error (classes-inheritance.md §1b)
 - **A `-> None` callable is not a `Callable[..., object]`** -- its result is None, which only a nullable

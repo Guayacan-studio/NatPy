@@ -449,6 +449,8 @@ private:
     // The binary arithmetic operator `op` on `l` and `r`, whose right operand's AST is `rhs`.
     void binop_into(const std::string& op, const std::optional<ResolvedType>& l, const std::optional<ResolvedType>& r,
                     const AstNode* rhs, const TypedNode& at, Effect& e) {
+        using natpy::ir::Arithmetic;
+        const std::optional<Arithmetic> arithmetic = at.annotations.arithmetic;
         if (!l.has_value() || !r.has_value() || l->is_type_param || r->is_type_param) {
             e.raise("generic-op@" + span_text(at));
             return;
@@ -459,22 +461,17 @@ private:
             e.raise("op-" + op + "@" + span_text(at));
             return;
         }
-        bool native = l->is_native_cpp || r->is_native_cpp;
-        bool floaty = is_builtin_named(*l, "float") || is_builtin_named(*r, "float");
+        if (arithmetic == Arithmetic::NativeFloat) return;  // by IEEE rules
         if (op == "Div" || op == "FloorDiv" || op == "Mod") {
-            // A native float divides by IEEE rules and a native integer `/` is raw C++; everything else
-            // raises ZeroDivisionError on a zero divisor.
-            bool native_float = native && (l->id.name.find("float") != std::string::npos ||
-                                           l->id.name.find("double") != std::string::npos);
             // An int `// -1` overflows for the one dividend -2**63 (numeric.h's natpy_ifloordiv).
-            const bool minus_one = !native && !floaty && op == "FloorDiv" && is_minus_one_literal(rhs);
-            if ((native && (native_float || op == "Div") && !floaty) || (is_nonzero_literal(rhs) && !minus_one)) return;
+            const bool minus_one = arithmetic == Arithmetic::Int && op == "FloorDiv" && is_minus_one_literal(rhs);
+            if (is_nonzero_literal(rhs) && !minus_one) return;
             e.raise("zero-division@" + span_text(at));
             return;
         }
         // A Python-number `**` raises on overflow, a negative int exponent, `0.0 ** -1` and a negative base
         // under a fractional exponent (numeric.h's natpy_int_pow/natpy_float_pow); a native one wraps.
-        if (op == "Pow" && !native) {
+        if (op == "Pow" && arithmetic != Arithmetic::NativeInt) {
             e.raise("pow@" + span_text(at));
             return;
         }
@@ -498,23 +495,21 @@ private:
                 continue;
             }
             if (op == "Is" || op == "IsNot") {
-                // Two Callables without a function of their own refuse to be compared (function.h).
-                const auto is_callable = [](const auto& t) { return is_named(t, "Callable"); };
-                // Values of a type parameter may be such, or have a user's `__eq__` (natpy_same_object).
-                if ((is_callable(l) && is_callable(r)) || (is_type_param(l) && is_type_param(r)))
-                    e.raise("callable-identity@" + span_text(n));
+                // Two Callables without a function of their own refuse to be compared (function.h). Values of a type
+                // parameter may be such, or have a user's `__eq__` (natpy_same_object).
+                if (pair.rule == Rule::Function || pair.rule == Rule::SameValue) e.raise("callable-identity@" + span_text(n));
                 continue;
             }
             if (pair.result.has_value()) {
                 e.raise("compare-dunder@" + span_text(n));
                 continue;
             }
-            if ((op == "Eq" || op == "NotEq") && pair.rule == Rule::IsNone) continue;
+            if (pair.rule == Rule::NoneTest) continue;
             if (pair.rule == Rule::Dunder) {
                 e.raise("compare-dunder@" + span_text(n));
                 continue;
             }
-            if (op == "In" || op == "NotIn") {
+            if (pair.rule == Rule::Contains) {
                 if (is_builtin(r, {"str"}) && is_builtin(l, {"str"})) continue;
                 const bool hashed = is_builtin(r, {"dict", "set", "frozenset", "_OrderedDict"});
                 const bool sequence = is_builtin(r, {"list", "tuple", "_VarTuple"});

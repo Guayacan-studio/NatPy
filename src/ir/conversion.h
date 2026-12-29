@@ -20,6 +20,9 @@ enum class ConversionKind : uint8_t {
     Unbox,
     // A nullable value where it cannot be None to what it holds: an `or` operand chosen because it tested true.
     Unwrap,
+    // The coroutine handle a generator call gives to the object that iterates it, as a handle to `to`, `_Iterator` or
+    // `_Iterable` (control-flow.md §3). A slot typed by nothing else keeps the coroutine; Box makes its own object.
+    Iterator,
     // The two below read a key at the class or value an `isinstance` test proved, and check it again.
     // `object` to the value type, fixed tuple or type parameter it holds (value-vs-reference.md §6).
     FromObject,
@@ -38,17 +41,18 @@ enum class ConversionKind : uint8_t {
     Number,
     // Any value to `object` (value-vs-reference.md §6).
     Box,
-    // A handle to a base class, for a `?:` whose two branches must be one C++ type.
+    // A non-null handle to a base class, where C++ does not get there by itself: into `Base | None`, as it chains no
+    // Ref<Derived> -> Ref<Base> -> NullableRef<Base>; for a `?:` whose two branches must be one C++ type; for an argument
+    // whose C++ type decides what is called (TypedAnnotations::slot_use).
     Upcast,
-    // A non-null subclass value to `Base | None`: C++ chains no Ref<Derived> -> Ref<Base> -> NullableRef<Base>.
-    NullableUpcast,
     // An argument to exactly the selected overload's parameter type, so that C++ picks that overload as well
     // (functions-and-calls.md §11).
     ExactCast,
-    // A `-> None` callable to one that returns a value: `to` is the value's type, a None marker for a nullable
-    // result (generics.md §7a).
+    // A `-> None` callable to one that returns a value of type `to`: `_NoneType` or a nullable one
+    // (generics.md §7a).
     NoneResult,
-    // A None-typed value that is not the literal to the None of a nullable slot (nullability.md §1).
+    // None, the literal or what any other None-typed value is once it ran, to the None of the slot `to`
+    // (nullability.md §1).
     NoneToSlot,
 };
 
@@ -56,7 +60,7 @@ const char* conversion_name(ConversionKind kind);
 
 struct Conversion {
     ConversionKind kind;
-    // The type the step yields. Unset for the steps whose kind says it all: Unbox, Box and NoneToSlot.
+    // The type the step yields. Unset for the steps whose kind says it all: Unbox and Box.
     std::optional<natpy::sema::ResolvedType> to;
     // Variance only.
     std::optional<natpy::sema::ResolvedType> from;

@@ -675,11 +675,7 @@ At the call site (`emit_source.cpp`), a value the checker gave a `Variance`
 step ([conversion-ir.md §2](../04-compiler-internals/conversion-ir.md), holding
 both the value's own matching base instantiation and the target type) is wrapped
 in `NatPy::rt::natpy_variance_convert<CppTo>(expr)`, `CppTo = cpp_storage_type(to)`;
-the pre-existing `maybe_upcast_arg` (the general derived-to-base
-call-argument upcast helper, unrelated to variance) is told to skip a value
-already carrying this step, so it doesn't derive its own, wrong,
-un-widened upcast target and wrap the already-correct conversion in a
-second, incompatible `static_cast`.
+an upcast after it (`Sub[Cat]` to `Base[Animal] | None`) starts from the view's type, never from the value's own.
 
 This is a real, thin, non-owning-of-the-underlying-data view: constructing
 it is O(1), and every forwarded call pulls through it one virtual dispatch

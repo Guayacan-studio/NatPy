@@ -210,9 +210,12 @@ void emit_default_cell_decls(std::ostream& out, const natpy::sema::ResolvedFunct
 // default expression is rendered exactly once, in its own module.
 std::string dataclass_default_helper_name(const std::string& field_name);
 
-// The nearest proper ancestor whose synthesized dataclass `__init__` constructs `ci` -- `ci`
-// declares no `__init__` and is no dataclass itself, and neither is any class in between -- or
-// nullptr. Such a class inherits that constructor, as in CPython.
+// `base`, an ancestor of `ci`, as `ci` instantiates it.
+std::optional<natpy::sema::TypeId> base_instantiation(const natpy::sema::ClassInterface& ci,
+                                                      const natpy::sema::ClassInterface& base, const AnnotationContext& ctx);
+
+// The ancestor whose synthesized dataclass `__init__` constructs `ci` (sema's constructor_of), or null: `ci` inherits that
+// constructor, as in CPython.
 const natpy::sema::ClassInterface* inherited_dataclass_ctor_owner(const natpy::sema::ClassInterface& ci,
                                                                   const AnnotationContext& ctx);
 std::string render_dataclass_default_call(const natpy::sema::TypeId& owner, const std::string& field_name,

@@ -2489,30 +2489,34 @@ std::vector<ResolvedParam> dataclass_init_params(const std::vector<ResolvedField
     return params;
 }
 
-std::optional<std::vector<ResolvedParam>> constructor_params(const ClassInterface& ci, const ClassLookup& find_class) {
-    for (const TypeId& id : class_mro(ci.id, find_class)) {
-        const ClassInterface* cur = find_class(id);
-        if (cur == nullptr) continue;
-        for (const ResolvedFunction& m : cur->methods) {
-            if (m.name == "__init__") return m.params;
-        }
-        if (cur->dataclass.present && cur->dataclass.init) {
-            return dataclass_init_params(dataclass_fields(*cur, find_class), ci.id);
+Constructor constructor_of(const ClassInterface& ci, const ClassLookup& find_class) {
+    std::vector<TypeId> chain = class_mro(ci.id, find_class);
+    if (ci.is_value_type) {  // whose bases, value types too, an MRO leaves out
+        for (const ClassInterface* cur = &ci; cur != nullptr && !cur->bases.empty(); cur = find_class(cur->bases[0].id)) {
+            chain.push_back(cur->bases[0].id);
         }
     }
-    return std::nullopt;
+    for (size_t i = 0; i < chain.size(); ++i) {
+        if (is_builtin_exception_id(chain[i])) return {Constructor::Kind::Exception};
+        const ClassInterface* cur = i == 0 ? &ci : find_class(chain[i]);
+        if (cur == nullptr) continue;  // a marker such as `Enum`
+        const auto init = std::find_if(cur->methods.begin(), cur->methods.end(),
+                                       [](const ResolvedFunction& m) { return m.name == "__init__"; });
+        if (init != cur->methods.end()) return {Constructor::Kind::Init, cur, &*init};
+        if (cur->dataclass.present && cur->dataclass.init) return {Constructor::Kind::Dataclass, cur};
+    }
+    return {};
+}
+
+std::optional<std::vector<ResolvedParam>> constructor_params(const ClassInterface& ci, const ClassLookup& find_class) {
+    const Constructor constructor = constructor_of(ci, find_class);
+    if (constructor.kind == Constructor::Kind::Init) return constructor.init->params;
+    if (constructor.kind != Constructor::Kind::Dataclass) return std::nullopt;
+    return dataclass_init_params(dataclass_fields(*constructor.owner, find_class), ci.id);
 }
 
 bool exception_ctor_is_builtin(const ClassInterface& ci, const ClassLookup& find_class) {
-    for (const TypeId& id : class_mro(ci.id, find_class)) {
-        if (is_builtin_exception_id(id)) return true;
-        const ClassInterface* c = find_class(id);
-        if (c == nullptr) continue;  // a marker such as `Enum`
-        const bool declares_init =
-            std::any_of(c->methods.begin(), c->methods.end(), [](const ResolvedFunction& m) { return m.name == "__init__"; });
-        if (c->dataclass.present || declares_init) return false;
-    }
-    return false;
+    return constructor_of(ci, find_class).kind == Constructor::Kind::Exception;
 }
 
 bool dataclass_synthesizes_dunder(const ClassInterface& ci, const std::string& name) {

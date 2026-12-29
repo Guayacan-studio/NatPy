@@ -162,6 +162,11 @@ private:
 
     // `n`, a value of type `have`, through `chain` into `slot`.
     void check(const TypedNode& n, ResolvedType have, const ConversionChain& chain, const ResolvedType& slot) {
+        // A None names the None of its slot, a type parameter's too: no C++ spelling fits every storage.
+        if (have.is_none_marker && !slot.is_none_marker && slot.nullable && chain.empty()) {
+            report(n, have, chain, slot);
+            return;
+        }
         if (unjudged(slot)) return;
         for (const Conversion& step : chain.steps()) {
             switch (step.kind) {
@@ -183,11 +188,9 @@ private:
                     }
                     have = *step.to;
                     break;
-                case ConversionKind::NoneResult: {
-                    if (step.to->is_none_marker) return;
+                case ConversionKind::NoneResult:
                     have.id.args.back() = step.to->id;
                     break;
-                }
                 case ConversionKind::Upcast:
                     if (!unjudged(have) && !unjudged(*step.to) && !holds(have.id, step.to->id)) {
                         report(n, have, chain, slot);
@@ -200,7 +203,19 @@ private:
                     break;
             }
         }
+        if (have.is_generator) {  // only its iterator goes into a slot of any other type
+            report(n, have, chain, slot);
+            return;
+        }
         if (unjudged(have) || have.is_none_marker || slot.is_none_marker) return;
+        // C++ chains no conversion to a base with the one to a nullable handle.
+        const ClassInterface* held = find_class(have.id);
+        const ClassInterface* wanted = find_class(slot.id);
+        if (slot.nullable && !have.nullable && held != nullptr && wanted != nullptr && held->enum_kind == EnumKind::None &&
+            !held->is_value_type && held != wanted) {
+            report(n, have, chain, slot);
+            return;
+        }
         TypeId from = have.id;
         from.nullable = have.nullable;
         TypeId to = slot.id;

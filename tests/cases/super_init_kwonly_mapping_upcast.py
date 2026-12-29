@@ -56,9 +56,7 @@ def test_super_init_positional_mapping_argument_upcasts() -> None:
 
 
 def test_annotated_assignment_mapping_argument_upcasts() -> None:
-    # Same conversion outside a constructor: a plain copy-initializer already
-    # goes through upcast_ref_into_nullable, not the super().__init__ path
-    # this fix touches -- kept here as a same-shape sanity check.
+    # The same conversion outside a constructor.
     seed: dict[str, object] = {"a": 1}
     attached_properties: Mapping[str, object] | None = seed
     assert attached_properties is not None

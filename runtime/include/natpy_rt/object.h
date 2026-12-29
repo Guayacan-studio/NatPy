@@ -349,7 +349,8 @@ constexpr bool natpy_is_none(const T&) noexcept {
 }
 template <typename U>
 constexpr bool natpy_is_none(const std::optional<U>& v) noexcept {
-    return !v.has_value() || natpy_is_none(*v);
+    if constexpr (requires { typename U::natpy_none_value; }) return true;
+    else return !v.has_value();
 }
 template <typename U>
 bool natpy_is_none(const NullableRef<U>& v) noexcept { return v.is_none(); }

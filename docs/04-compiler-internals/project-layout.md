@@ -189,6 +189,7 @@ NatPy/
 │   │   ├── binding.{h,cpp}      #   call-site argument binding (functions-and-calls.md)
 │   │   ├── decorators.{h,cpp}   #   the shape of a user decorator definition (function-decorators.md)
 │   │   ├── settle_conversions.{h,cpp} # the slots of a display's elements (conversion-ir.md §3)
+│   │   ├── operator_rules.{h,cpp} # how each operator computes and compares (operator-ir.md)
 │   │   ├── protocol_tests.cpp     # isinstance against a @runtime_checkable Protocol (runtime-type-info.md)
 │   │   ├── generic_dispatch.{h,cpp} # generic methods that subclasses override (generics.md §4a)
 │   │   ├── override_binding.{h,cpp} # how a call with a base method's signature binds the override (classes-inheritance.md §5d)

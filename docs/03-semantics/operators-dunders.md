@@ -741,6 +741,17 @@ one is not an instance of. An answer of `False` is final. None is asked of a cla
 may find an element that says it equals None. So `3 == e` through two `object`s runs `E.__eq__`. Two lists held as `object`, or as sequences of different
 items, are equal when their items are, whatever their element types.
 
+**One object against itself.** Where the static class declares no `__eq__`, and in a container, `==` and `!=` answer from
+identity first and run no code: `o == o` with `o: object` is `True` without a call, where CPython asks the object's own
+`__eq__`. Only an `__eq__` that prints, or that says an object differs from itself (a `nan` held as `object`), can show it.
+
+A `@value_type` is copied, never the same object, so `v == v` compares its fields and calls the `__eq__` they have, where
+CPython finds each field identical to itself first.
+
+**A dataclass's synthesized `==` is final.** It answers `False` for an object of another class, where CPython's answers
+`NotImplemented` and the right operand's `__eq__` is asked: a dataclass on the left of an object that says it equals
+everything is not equal to it. Write an `__eq__` in the dataclass to say otherwise.
+
 **A comparison dunder that returns no `bool`** (`def __lt__(self, v: object) -> Expr`, the shape of a query builder)
 gives the comparison its declared type, `==` and `!=` included: `(col >= 18) & (col < 65)` is an `Expr`. It is called by
 name (`ComparePair::result`), the right operand's first when its class derives from the left one's, as in CPython. As a
@@ -916,7 +927,8 @@ which each selected branch is boxed as it is -- `n or 2.5` is the `int` itself o
 and prints as CPython does. A `None` branch makes the join nullable (`n or None`); a
 chain of nothing but `None`s is None. A function's name is the `Callable` of its signature
 (`cb or default`); operands of different signatures have no common one, and the name of a
-generic function has no type of its own: compile errors outside a condition.
+generic function has no type of its own: compile errors outside a condition. In `a and b or c`, a falsy `a` is tested
+again as the value of `a and b`, which only a `__bool__` with an effect can show; a condition tests it once.
 
 Into a typed slot -- a return, an annotated local or field, an argument -- each
 branch must fit the slot on its own (a ternary of an `int` and a `str` into an `int`

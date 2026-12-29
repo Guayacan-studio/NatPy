@@ -241,6 +241,20 @@ void test_none() {
     NATPY_CHECK_EQ(verify(boxed), std::string());
 }
 
+// What can only be a mistake of an earlier pass: a None nothing spelled, a generator itself in a slot, and a base and a
+// nullable handle in one implicit step, which C++ does not chain.
+void test_missing_steps() {
+    ResolvedType none = type({"", "None", {}});
+    none.is_none_marker = true;
+    NATPY_CHECK(verify(value(none, type(kBase, true))).find("conversions: none") != std::string::npos);
+    ResolvedType items = type(kInt);
+    items.is_generator = true;
+    NATPY_CHECK(!verify(value(items, type(kBase))).empty());
+    NATPY_CHECK_EQ(verify(value(items, items)), std::string());
+    NATPY_CHECK(!verify(value(type(kSub), type(kBase, true))).empty());
+    NATPY_CHECK_EQ(verify(value(type(kBase), type(kBase, true))), std::string());
+}
+
 natpy::ir::Flow flow(const ResolvedType& slot, std::initializer_list<ConversionKind> steps) {
     natpy::ir::Flow f;
     for (ConversionKind k : steps) f.conversions.set(k);
@@ -302,6 +316,96 @@ void test_reads() {
     NATPY_CHECK_EQ(verify(target), std::string());
 }
 
+const ClassInterface* no_class(const TypeId&) { return nullptr; }
+
+ResolvedType items_of(const ResolvedType& item) {
+    ResolvedType t = item;
+    t.is_generator = true;
+    return t;
+}
+
+// The upcast add_upcast ends an empty chain with, if any.
+std::optional<ResolvedType> upcast(const ResolvedType& have, const ResolvedType& slot,
+                                   const natpy::sema::ClassLookup& lookup = no_class) {
+    natpy::ir::ConversionChain chain;
+    natpy::sema::add_upcast(chain, have, slot, lookup);
+    if (!chain.has(ConversionKind::Upcast)) return std::nullopt;
+    return *chain.target(ConversionKind::Upcast);
+}
+
+void test_upcasts() {
+    NATPY_CHECK(upcast(type(kSub), type(kBase)).has_value());
+    // An `object` is boxed to, a tuple built, and only an iterator of a generator is a handle.
+    NATPY_CHECK(!upcast(type(kSub), type(kObject)).has_value());
+    NATPY_CHECK(!upcast(type(kSub), type(tuple({kInt}))).has_value());
+    NATPY_CHECK(!upcast(items_of(type(kSub)), type(kBase)).has_value());
+    const ResolvedType native = [] {
+        ResolvedType t = type({"cython", "double", {}});
+        t.is_native_cpp = true;
+        return t;
+    }();
+    NATPY_CHECK(!natpy::sema::conversion_steps(items_of(type(kInt)), native).has(ConversionKind::Iterator));
+    // Class values: a bare `type`, and the `type[T]` of a parameter that only the call knows.
+    TypeId item{"", "T", {}};
+    item.is_type_param = true;
+    const auto descriptor = [](std::vector<TypeId> of) { return type({"builtins", "type", std::move(of)}); };
+    NATPY_CHECK(upcast(descriptor({kSub}), descriptor({kBase})).has_value());
+    NATPY_CHECK(!upcast(descriptor({kSub}), descriptor({})).has_value());
+    NATPY_CHECK(!upcast(descriptor({kSub}), descriptor({item})).has_value());
+    // Without the classes nothing says what base a class has.
+    NATPY_CHECK(!upcast(type(kIntBox), type(box(item)), nullptr).has_value());
+}
+
+// What settle_conversions makes of one node.
+TypedNode settled(TypedNode n) {
+    with_syntax(n);
+    TypedModule module;
+    module.top_level.kind = TypedNodeKind::Block;
+    module.top_level.children.push_back(std::move(n));
+    natpy::sema::settle_conversions(module, [](const TypeId& id) { return type(id); }, no_class);
+    return std::move(module.top_level.children[0]);
+}
+
+void test_settled_slots() {
+    using SlotUse = natpy::ir::TypedAnnotations::SlotUse;
+    // Two instantiations that no variance relates, viewed and then upcast to a base's nullable slot.
+    TypedNode viewed = value(type(box(kInt)), type(kBase, true));
+    viewed.annotations.conversions.set(ConversionKind::Variance, type(box(kFloat)));
+    NATPY_CHECK(settled(viewed).annotations.conversions.has(ConversionKind::Upcast));
+    viewed.annotations.slot = type(box(kFloat), true);
+    NATPY_CHECK(!settled(viewed).annotations.conversions.has(ConversionKind::Upcast));
+    // Only a number is written as the `float` of an overload's parameter.
+    const auto number = [](TypeId id) {
+        ResolvedType t = type(std::move(id));
+        t.category = TypeCategory::Value;
+        return t;
+    };
+    TypedNode exact = value(number(kInt), number(kFloat));
+    exact.annotations.slot_use = SlotUse::Exact;
+    NATPY_CHECK(settled(exact).annotations.conversions.has(ConversionKind::Number));
+    exact.type = number(kLevel);
+    NATPY_CHECK(!settled(exact).annotations.conversions.has(ConversionKind::Number));
+    // A generator handed on as one.
+    const ResolvedType items = items_of(type(kSub));
+    NATPY_CHECK(settled(value(items, items)).annotations.conversions.empty());
+    // An overload that no plan binds arguments to.
+    TypedNode call;
+    call.kind = TypedNodeKind::Call;
+    call.annotations.selected_overload = 0;
+    call.children = {value(type(kSub), type(kSub))};
+    const SlotUse before = call.children[0].annotations.slot_use;
+    NATPY_CHECK(settled(call).children[0].annotations.slot_use == before);
+    // A None assigned to a target that was reported and has no type.
+    ResolvedType none = type({"", "None", {}});
+    none.is_none_marker = true;
+    TypedNode assign;
+    assign.kind = TypedNodeKind::Assign;
+    assign.children = {value(type(kSub), type(kSub)), value(none, none)};
+    assign.children[0].type.reset();
+    assign.children[1].annotations.slot.reset();
+    NATPY_CHECK(!settled(assign).children[1].annotations.slot.has_value());
+}
+
 }  // namespace
 
 int main() {
@@ -314,8 +418,11 @@ int main() {
     test_steps();
     test_step_sources();
     test_none();
+    test_missing_steps();
     test_branches();
     test_comparison_operands();
     test_reads();
+    test_upcasts();
+    test_settled_slots();
     return natpy::test::finish("conversion_verify_test");
 }

@@ -2764,7 +2764,7 @@ class dict[K, V](_MutableMapping[K, V]):
     def _natpy_get(self, key: K) -> V | None:
         __emit_cpp__("""
         const auto found = this->_storage.find(key);
-        if (found == this->_storage.end()) return NatPy::rt::natpy_none;
+        if (found == this->_storage.end()) return NatPy::rt::Nullable<V>{};
         return found->second;
         """)
 

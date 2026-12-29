@@ -23,6 +23,14 @@ natpy::ir::ConversionChain narrowing_steps(const ResolvedType& from, const Resol
 // The type a value of type `have` is of after `chain`.
 ResolvedType type_after(const natpy::ir::ConversionChain& chain, ResolvedType have);
 
+// Ends `chain`, the steps of a value of type `have`, with the upcast to the class of `slot` where the value is still a
+// non-null handle to a class derived from it.
+void add_upcast(natpy::ir::ConversionChain& chain, const ResolvedType& have, const ResolvedType& slot, const ClassLookup& lookup);
+
+// The slot type `value` was viewed at where it is built, by its own variance step or by those of a conditional value's
+// branches, which are viewed one by one; else null.
+const ResolvedType* viewed_as(const natpy::ir::TypedNode& value);
+
 // Gives each element of every list, set and dict display in `module` its slot -- the display's own element, key or
 // value type -- with the `Box` or `Number` step it needs, and each branch of every conditional expression and
 // value-preserving `and`/`or` its `join`. Runs after the bodies are checked: until then a display or a conditional may
