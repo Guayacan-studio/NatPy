@@ -161,6 +161,10 @@ def test_views() -> None:
     assert list(o.keys()) == ["a", "b"] and o.keys() == d.keys()
 
 
+def same_table(a: Mapping[str, object] | None, b: Mapping[str, object] | None) -> bool:
+    return a == b
+
+
 def test_views_of_a_mapping() -> None:
     m = Table({"a": 1})
     assert str(m.keys()).startswith("KeysView(") and str(m.values()).startswith("ValuesView(")
@@ -171,6 +175,7 @@ def test_views_of_a_mapping() -> None:
     whole: object = m
     nothing: object | None = None
     assert whole != nothing and not (nothing == whole)
+    assert same_table(m, m) and same_table(None, None) and not same_table(m, None) and not same_table(None, m)
     entries = iter({"a": 1}.items())
     assert list(iter(entries)) == [("a", 1)]
     it: Iterable[str] = m.keys()
