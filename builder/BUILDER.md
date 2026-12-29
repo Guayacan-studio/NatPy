@@ -106,6 +106,7 @@ Supported `ARGUMENTS`:
 | `toolchain` | `clang`, `mingw` or `msvc`; wins over the platform default |
 | `backend=clang-cl` | Windows desktop only: the tree's stdlib bundles and the harness use `--windows-toolchain clang-cl` (see "Toolchains"); natpy itself is still built by `toolchain`. The cache key gets `-clangcl`; natpy's objects stay in the tree without it (`compiler_key()`), so after a plain build only natpy's link runs |
 | `target_platform` | `windows-desktop`, `macos-desktop` or `linux-desktop` |
+| `test_part=K/N` | `test` runs the K-th of N parts of the battery, for as many machines (`docs/04-compiler-internals/testing.md` section 9) |
 | `coverage=1` | instruments natpy, the runtime's C++ tests and a second stdlib that the fixtures link with Clang source-based coverage, in a `-coverage` tree (`mode=testing` with `toolchain=clang` or `mingw`); a passing `test` leaves `coverage/measurement.json` there; adds the aliases `coverage` and `coverage_baseline` (`docs/04-compiler-internals/testing.md` section 11) |
 | `universal=1` | macOS arm64+x86_64 fat build, deployment target macOS 13.3 (macOS + clang only) |
 | `version` | explicit package version (see "Packaging") |
@@ -598,7 +599,10 @@ For a commit that reached `main` some other way, start the workflow by hand on `
 - **Test** on Windows x64 (LLVM-mingw), macOS arm64 (Apple Clang) and Linux x64 (Clang 19; reported, not gating):
   `scons mode=testing`, then `scons test mode=testing` (the fixture battery on both backends, the programs once more
   against the shared stdlib, the end-to-end scripts and the C++ unit tests).
-  Each runs with `coverage=1`, so the natpy tested is the instrumented one, and uploads what its platform covered.
+  Each platform's battery runs on three machines at once, the jobs **Battery** (`test_part=K/3`), with `coverage=1`, so the
+  natpy tested is the instrumented one. **Test (`<platform>`)** passes when its three parts did; it always runs, because GitHub
+  counts a skipped required job as passed. To run more parts, change the matrix, `test_part` and the loop that
+  checks them together.
 - **Coverage** (Ubuntu, after the tests, a minute): `tools/coverage_gate.py check` joins the platforms' measurements,
   compares the union with `tests/coverage/`, writes a table to the job summary and fails when a file has more untested
   lines or conditions (`docs/04-compiler-internals/testing.md` section 11). A platform whose job failed is left out of
@@ -615,7 +619,7 @@ For a commit that reached `main` some other way, start the workflow by hand on `
   Node); macOS compiles the `ios-*-o0` stdlib payloads and runs nothing.
 
 The only cache is the LLVM-mingw archive, whose digest is checked again on every run. The compile cache is not
-kept between runs.
+kept between runs: a hit skips work of natpy that the coverage counts, so the gate's answer would depend on it.
 
 ### `release.yml`: a tag `v<major>.<minor>.<patch>[a|b|rc<n>]`
 

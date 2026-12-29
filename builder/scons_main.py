@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1220,6 +1221,13 @@ def main() -> None:
         # test_stdlib_bundle_e2e consumes this build's own stdlib bundle rather than building another one.
         harness_argv += ["--stdlib-bundle", str(directories.stdlib_bundles_dir / stdlib_support.stdlib_bundle_dirname(
             natpy_version, stdlib_support.stdlib_flavor_with_linkage(stdlib_flavor, "static")))]
+    # `test_part=K/N`: one of the N parts of the battery, for as many machines (testing.md §9). The last one has the C++
+    # unit tests.
+    test_part = ARGUMENTS.get("test_part", "1/1")
+    if re.fullmatch(r"[1-9]\d*/[1-9]\d*", test_part) is None:
+        raise SystemExit(f"test_part must be K/N, not {test_part!r}")
+    harness_argv += ["--part", test_part]
+    has_unit_tests = len(set(test_part.split("/"))) == 1
     coverage_compile_cache = directories.build_root / "compile-cache"
     if request.coverage:
         # A compile cache or a build state left by an earlier run would skip work of natpy that the profile has to see.
@@ -1526,7 +1534,7 @@ def main() -> None:
     cpp_test_runs.append(wheel_support_test_cmd)
 
     env.Alias("test_cpp", cpp_test_runs)
-    test_cmd = env.Alias("test", [test_harness_cmd] + cpp_test_runs)
+    test_cmd = env.Alias("test", [test_harness_cmd] + (cpp_test_runs if has_unit_tests else []))
 
     # --- 3c: coverage (coverage=1) -------------------------------------------
     if request.coverage:
@@ -1536,7 +1544,7 @@ def main() -> None:
 
         def _measure_coverage(target, source, env):  # noqa: ANN001, ARG001
             return run_cmd([*coverage_gate, "measure", "--build", str(directories.build_root), "--cxx", cxx,
-                            "--out", measurement], cwd=repo_root, check=False, env=dict(env["ENV"])).returncode
+                            "--part", test_part, "--out", measurement], cwd=repo_root, check=False, env=dict(env["ENV"])).returncode
 
         def _coverage_gate_action(arguments: list[str]):
             def _run_coverage_gate(target, source, env):  # noqa: ANN001, ARG001

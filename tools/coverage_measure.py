@@ -308,6 +308,22 @@ def as_measurement(files: dict[str, tuple[dict[int, str], dict[tuple[int, int], 
         for name, (lines, conditions) in sorted(files.items()) if lines}}
 
 
+def join_parts(measurements: list[dict]) -> dict:
+    """What one platform saw, from what each part of its battery saw. A state only says that something was seen, so the
+    parts together saw what any of them did."""
+    files: dict[str, tuple[dict[int, str], dict[tuple[int, int], list]]] = {}
+    for measurement in measurements:
+        for name, seen in measurement["files"].items():
+            lines, conditions = files.setdefault(name, ({}, {}))
+            for n, state in seen["lines"].items():
+                lines[int(n)] = max(lines.get(int(n), "-"), state)
+            for place, (state, shown) in seen["conditions"].items():
+                line, at = place.split(":")
+                known = conditions.setdefault((int(line), int(at)), [state, shown])
+                known[0] = join_sides(known[0], state)
+    return {**as_measurement(files), "platform": measurements[0]["platform"]}
+
+
 def measure_programs(programs: list[tuple[Path, list[Path]]], repo: Path, prefixes: tuple[str, ...],
                      compiler: str = "clang++") -> dict:
     """What test programs saw of a C++ library that is all in headers: every file under `prefixes`, included or not."""

@@ -979,6 +979,44 @@ def _aggregate_cpu_share(cpus: int, memory_mb: int, builds: int) -> int:
     return cpus
 
 
+# --------------------------------------------------------------------------- #
+# A part of the battery (testing.md §9)
+# --------------------------------------------------------------------------- #
+# What a job costs, in CPU seconds on a CI runner. Only the balance between the parts depends on it.
+_PART_COSTS = {
+    "cases_aggregate[gc]": 1550.0, "cases_aggregate[no-gc]": 1300.0, "cases_aggregate[gc-sh]": 1000.0,
+    "fuzz_programs": 400.0, "fuzz_frontend": 30.0,
+    "test_library_bundle_flavors_e2e": 100.0, "test_type_check_e2e": 100.0, "test_incremental_e2e": 90.0,
+    "test_assignability_matrix_e2e": 65.0, "test_driver_toolchains_e2e": 60.0,
+}
+_PART_E2E_COST = 20.0
+_PART_BUILD_COST = 6.0
+_PART_CHECK_COST = 0.1
+# The last part also builds and runs the C++ unit tests (builder/scons_main.py).
+_PART_UNIT_TESTS_COST = 500.0
+
+
+def parse_part(text: str) -> tuple[int, int]:
+    match = re.fullmatch(r"([1-9]\d*)/([1-9]\d*)", text)
+    if match is None or int(match[1]) > int(match[2]):
+        raise argparse.ArgumentTypeError(f"expected K/N with 1 <= K <= N, not {text!r}")
+    return int(match[1]), int(match[2])
+
+
+def split_jobs(costs: dict[str, float], count: int) -> dict[str, int]:
+    """The part, from 1, of every job: each goes to the part with least to do so far, the costliest first. It depends on
+    the names and the costs alone, so the machines that run one part each agree on it."""
+    loads = [0.0] * count
+    if count > 1:
+        loads[-1] = _PART_UNIT_TESTS_COST
+    parts: dict[str, int] = {}
+    for name in sorted(costs, key=lambda n: (-_PART_COSTS.get(n, costs[n]), n)):
+        lightest = loads.index(min(loads))
+        loads[lightest] += _PART_COSTS.get(name, costs[name])
+        parts[name] = lightest + 1
+    return parts
+
+
 def _load_durations(directory: Path) -> dict[str, float]:
     try:
         data = json.loads((directory / _DURATIONS_FILE).read_text(encoding="utf-8"))
@@ -1100,6 +1138,9 @@ def main() -> int:
                           "directory (testing.md §11.4)")
     ap.add_argument("--coverage-out", default="", metavar="FILE",
                      help="with --coverage-stdlib: write here what the fixtures' programs covered")
+    ap.add_argument("--part", type=parse_part, default=(1, 1), metavar="K/N",
+                    help="run only the K-th of the N parts the battery splits into, one per machine; together they are "
+                         "the whole battery (testing.md §9)")
     ap.add_argument("--no-fuzz", action="store_true",
                      help="skip the fuzzers, tests/fuzz/fuzz_frontend.py and tests/fuzz/fuzz_programs.py")
     ap.add_argument("--fuzz-programs", type=int, default=8,
@@ -1172,6 +1213,25 @@ def main() -> int:
 
     scheduler = Scheduler(cpus, memory_mb, on_done)
 
+    # Fuzzing and the scripts are skipped under --oracle-only (no natpy binary) and under a narrowed --filter (a targeted
+    # debugging run over a few fixtures should not also pay for these).
+    whole = not args.oracle_only and args.filter == "*"
+    scripts: dict[str, tuple[Path, tuple[int, int] | None]] = {}
+    if whole and not args.no_library_bundle_e2e:
+        for script in LIBRARY_BUNDLE_E2E_SCRIPTS:
+            count = E2E_PARTS.get(script.stem)
+            for part in [(k, count) for k in range(1, count + 1)] if count else [None]:
+                scripts[script.stem if part is None else f"{script.stem}[{part[0]}/{part[1]}]"] = (script, part)
+    costs = {f"{fx.name}[{_variant_label(*variant)}]": _PART_CHECK_COST if fx.kind == "error" else _PART_BUILD_COST
+             for fx in fixtures for variant in variants_for(fx, args)}
+    costs |= dict.fromkeys(scripts, _PART_E2E_COST)
+    if whole and not args.no_fuzz:
+        costs |= dict.fromkeys(("fuzz_frontend", "fuzz_programs"), 0.0)
+    part_of = split_jobs(costs, args.part[1])
+
+    def is_mine(name: str) -> bool:
+        return part_of[name] == args.part[0]
+
     def fixture_job(fx: Fixture, backend: str, linkage: str) -> Job:
         label = _variant_label(backend, linkage)
         kind = "proj" if fx.is_project else fx.kind
@@ -1193,7 +1253,9 @@ def main() -> int:
                         mem_base_mb=_MEM_FIXTURE_BUILD_MB if builds else _MEM_CHECK_MB)
 
     for fx in fixtures:
-        variants = variants_for(fx, args)
+        variants = [v for v in variants_for(fx, args) if is_mine(f"{fx.name}[{_variant_label(*v)}]")]
+        if not variants:
+            continue
         if fx.name == CASES_AGGREGATE_NAME and fx.kind == "case":
             plan = AggregatePlan(fx, args, reporter, scheduler, make_job)
             for shard in range(AGGREGATE_SHARDS):
@@ -1206,9 +1268,7 @@ def main() -> int:
         for backend, linkage in variants:
             scheduler.submit(fixture_job(fx, backend, linkage))
 
-    # Skipped under --oracle-only (no natpy binary) and under a narrowed --filter (a targeted debugging run over a few
-    # fixtures should not also pay for these).
-    if not args.oracle_only and args.filter == "*":
+    if whole:
         if not args.no_fuzz:
             def fuzz_body(granted: int) -> None:
                 t0 = time.monotonic()
@@ -1217,8 +1277,9 @@ def main() -> int:
                 status, detail, full = run_fuzz(args.natpy, args.fuzz_count, granted)
                 reporter.report(status, "fuzz", "fuzz", "fuzz_frontend", (time.monotonic() - t0) * 1000, detail, full)
 
-            scheduler.submit(make_job("fuzz_frontend", "fuzz", fuzz_body, cpus_max=_E2E_MAX_CPUS,
-                                      mem_base_mb=256, mem_per_cpu_mb=_MEM_FUZZ_PER_CPU_MB))
+            if is_mine("fuzz_frontend"):
+                scheduler.submit(make_job("fuzz_frontend", "fuzz", fuzz_body, cpus_max=_E2E_MAX_CPUS,
+                                          mem_base_mb=256, mem_per_cpu_mb=_MEM_FUZZ_PER_CPU_MB))
 
             def fuzz_programs_body(granted: int) -> None:
                 t0 = time.monotonic()
@@ -1227,23 +1288,20 @@ def main() -> int:
                 status, detail, full = run_fuzz_programs(args, granted)
                 reporter.report(status, "fuzz", "fuzz", "fuzz_programs", (time.monotonic() - t0) * 1000, detail, full)
 
-            scheduler.submit(make_job("fuzz_programs", "fuzz_programs", fuzz_programs_body, cpus_max=6,
-                                      mem_base_mb=256, mem_per_cpu_mb=_MEM_FUZZ_PROGRAMS_PER_CPU_MB))
-        if not args.no_library_bundle_e2e:
-            for script in LIBRARY_BUNDLE_E2E_SCRIPTS:
-                count = E2E_PARTS.get(script.stem)
-                for part in [(k, count) for k in range(1, count + 1)] if count else [None]:
-                    name = script.stem if part is None else f"{script.stem}[{part[0]}/{part[1]}]"
+            if is_mine("fuzz_programs"):
+                scheduler.submit(make_job("fuzz_programs", "fuzz_programs", fuzz_programs_body, cpus_max=6,
+                                          mem_base_mb=256, mem_per_cpu_mb=_MEM_FUZZ_PROGRAMS_PER_CPU_MB))
+        for name, (script, part) in scripts.items():
+            def e2e_body(granted: int, script: Path = script, part=part, name: str = name) -> None:
+                t0 = time.monotonic()
+                if reporter.stop.is_set():
+                    return
+                status, detail, full = run_e2e_script(script, args, granted, part)
+                reporter.report(status, "e2e", "e2e", name, (time.monotonic() - t0) * 1000, detail, full)
 
-                    def e2e_body(granted: int, script: Path = script, part=part, name: str = name) -> None:
-                        t0 = time.monotonic()
-                        if reporter.stop.is_set():
-                            return
-                        status, detail, full = run_e2e_script(script, args, granted, part)
-                        reporter.report(status, "e2e", "e2e", name, (time.monotonic() - t0) * 1000, detail, full)
-
-                    scheduler.submit(make_job(name, "e2e", e2e_body, cpus_max=_E2E_MAX_CPUS,
-                                              mem_base_mb=_MEM_E2E_BASE_MB, mem_per_cpu_mb=_MEM_E2E_PER_CPU_MB))
+            if is_mine(name):
+                scheduler.submit(make_job(name, "e2e", e2e_body, cpus_max=_E2E_MAX_CPUS,
+                                          mem_base_mb=_MEM_E2E_BASE_MB, mem_per_cpu_mb=_MEM_E2E_PER_CPU_MB))
 
     started = time.monotonic()
     scheduler.run()

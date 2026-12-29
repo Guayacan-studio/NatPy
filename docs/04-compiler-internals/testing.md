@@ -858,6 +858,11 @@ start together, sharing the CPUs, the others as they finish, and its run
 shards are queued as soon as both a build and the oracle's run of the shard
 are there.
 
+`--part K/N` runs the K-th of N parts of the battery, one per machine; `scons test test_part=K/N` passes it on and runs
+the C++ unit tests in the last part only. `split_jobs` deals the jobs out, the costliest first, each to the part with
+least to do; `_PART_COSTS` holds what the long ones cost. The split depends on the names and those costs alone, so the
+machines agree on it without talking, and every job is in exactly one part. A new job that takes minutes gets a cost there.
+
 Fixture builds share a compile cache ([pipeline.md §7b](pipeline.md#7b-the-compile-cache---compile-cache)):
 `--compile-cache <dir>`, by default `$NATPY_COMPILE_CACHE` or
 `~/.cache/natpy/compile-cache`, which outlives the work directory and the
@@ -1066,8 +1071,10 @@ What would make two runs differ is kept out:
 
 ### 11.5 In CI, and in SGCL
 
-Each `Test` job runs its one battery with `coverage=1` and uploads its measurement; the `Coverage` job joins them and
-judges. The macOS job, which is required to merge, also compares its own platform with the baseline restricted to it. It
+The battery of each platform runs in three parts, each on a machine of its own, with `coverage=1`. A part uploads what
+it saw, and `check` joins the parts: what one of them saw, the battery saw. A platform without all its parts is not
+judged, because what the missing one covers would read as untested. The job `Test (<platform>)` passes when every part
+did, and the `Coverage` job judges the platforms together. The macOS job, which is required to merge, also compares its own platform with the baseline restricted to it. It
 can fail where the union does not, when only another platform covers new code: the union's `coverage-baseline` artifact,
 committed, says so to the next run. The gate needs no secret, no service and no write access: the badge is an SVG that the tool writes with the baseline,
 and the gate rejects one that does not show the baseline's figure.
