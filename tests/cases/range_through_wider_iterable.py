@@ -3,7 +3,7 @@
 # exercises: 05-stdlib/builtins.md §3a, 03-semantics/generic-variance.md §4
 from __future__ import annotations
 
-from typing import Iterable, Sequence, Sized, overload
+from typing import Iterable, Iterator, Sequence, Sized, overload
 
 from test_registry import ITestRegistry
 
@@ -121,6 +121,41 @@ def test_rwi_joins() -> None:
     assert [len(row) for row in rows] == [2, 3]
 
 
+def rwi_union(x: range | Sequence[int]) -> str:
+    return f"range to {x.stop}" if isinstance(x, range) else f"{len(x)} items"
+
+
+def rwi_ranges() -> Iterator[range]:
+    yield range(2)
+    yield range(3)
+
+
+def test_rwi_ranges_kept() -> None:
+    assert rwi_union(range(4)) == "range to 4" and rwi_union([1, 2]) == "2 items"
+    for flag in (True, False):
+        a: Iterable[object] = range(1) if flag else range(3)
+        assert len(rwi_texts(a)) == (1 if flag else 3)
+        b: range = range(1, 5) if flag else range(6)
+        assert b.stop == (5 if flag else 6)
+        c: object = rwi_ranges() if flag else range(2)
+        assert isinstance(c, range) != flag
+    d = [range(2), None]
+    assert d[0] is not None and d[1] is None
+    assert [r.stop for r in rwi_ranges()] == [2, 3]
+
+
+def rwi_none_is_held(n: None) -> bool:
+    try:
+        assert isinstance(n, rwi_Holder)
+    except AssertionError:
+        return False
+    return True
+
+
+def test_rwi_none() -> None:
+    assert not rwi_none_is_held(None)
+
+
 def test_rwi_sized() -> None:
     s: Sized = range(3)
     assert len(s) == 3
@@ -143,5 +178,7 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_rwi_slots, test_rwi_slots.__name__)
     registry.add_test_method(test_rwi_containers_and_branches, test_rwi_containers_and_branches.__name__)
     registry.add_test_method(test_rwi_joins, test_rwi_joins.__name__)
+    registry.add_test_method(test_rwi_ranges_kept, test_rwi_ranges_kept.__name__)
+    registry.add_test_method(test_rwi_none, test_rwi_none.__name__)
     registry.add_test_method(test_rwi_sized, test_rwi_sized.__name__)
     registry.add_test_method(test_rwi_view_is_the_range, test_rwi_view_is_the_range.__name__)

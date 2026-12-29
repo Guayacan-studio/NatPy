@@ -248,6 +248,9 @@ void test_windows_toolchains() {
     refused(config, "it needs --windows-toolchain msvc or clang-cl");
     config.windows_toolchain = "msvc";
     accepted(config);
+    config.emit = "static";  // named after the project when nothing else names it
+    accepted(config);
+    config.emit = "binary";
     config.cxx = "C:/vs/cl.exe";
     accepted(config);
     config.cxx = "g++";

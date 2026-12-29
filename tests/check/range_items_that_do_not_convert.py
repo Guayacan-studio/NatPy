@@ -13,6 +13,10 @@ def maybe(r: range | None, xs: list[str], flag: bool) -> None:
     a: Iterable[object] | None = r if flag else xs  # ERR a 'range | None' does not convert to '_Iterable[object] | None': narrow it with 'is not None' first
 
 
+def maybe_both(r: range | None, ys: list[str] | None) -> None:
+    print(r or ys)  # ERR a 'range | None' does not convert to '_Sized | None': narrow it with 'is not None' first
+
+
 def __main__() -> int:
     texts(range(3))  # ERR cannot convert 'range' to '_Iterable[str]': its items are 'int'
     lists(range(3))  # ERR cannot convert 'range' to '_Iterable[list[int]]': its items are 'int'

@@ -254,7 +254,7 @@ ConversionChain conversion_steps(const ResolvedType& from, const ResolvedType& t
         chain.set(ConversionKind::Unwrap, have);
     }
     // A `range` goes on as the sequence it is (builtins.md §3a).
-    if (is_range(have.id) && !have.is_generator && is_handle(to) && !is_object(to.id)) {
+    if (is_range(have.id) && is_handle(to) && !is_object(to.id)) {
         have.id = TypeId{"builtins", "_RangeSequence", {}};
         have.category = TypeCategory::Reference;
         chain.set(ConversionKind::Tuple, have);

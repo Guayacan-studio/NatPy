@@ -167,6 +167,11 @@ def msvc_libraries(args) -> None:
     check(not with_arg(commands, "/Yc") and not with_arg(commands, "/Yu") and with_arg(commands, "/GL"),
           f"no PCH in an LTCG library: {commands}")
 
+    static = ["--cxx", cl, "--ar", ar, "--no-stdlib", "--emit", "static", "--lib-name", "own"]
+    archive = with_arg(scene.run(*static, "--rebuild-pch", sources=plain), "own.lib")
+    check(len(archive) == 1 and "natpy-out/natpy_pch_gc.h.obj" in archive[0],
+          f"a static library is named as MSVC's and holds the PCH's object: {archive}")
+
     # Shared: a DLL with its import library and, from a debug build, its program database.
     shared = [*library, "--linkage", "shared", "--no-stdlib", "--no-gc"]
     for debug in ([], ["-g"]):
@@ -433,6 +438,9 @@ def bundles(args) -> None:
     named = [a if a != "c.a" else "deep/n.a" for a in static]
     scene.run(*named, "--extra-source", scene.file("glue.c", "int glue;"), "--link-input", scene.file("pre.o"),
               sources=consumer_source, expect="S7: archive ok")
+    fake_toolchain.install(scene.dir / "path", "ar")
+    commands = scene.run(*[a for a in static if a not in ("--ar", ar)], "--no-pch", sources=consumer_source)
+    check(with_arg(commands, "c.a"), "without --ar, the archiver on PATH")
     named = [a for a in static if a not in ("-o", "c.a")]
     commands = scene.run(*named, "--lib-name", "named", "--rebuild-pch", sources=consumer_source)
     check(with_arg(commands, "libnamed.a"), "--lib-name names the archive")
