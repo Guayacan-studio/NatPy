@@ -10,7 +10,7 @@
 #   fill-in, append, count (`-vvv`), long-option prefix abbreviation, the
 #   `--` marker, `parse_known_args` extras, `-h` / `--version` exit codes,
 #   and format_usage / format_help content.
-# exercises: 05-stdlib/modules.md's `argparse` row (Wave 4)
+# exercises: runtime/python/natpy_stdlib/argparse.py
 
 from __future__ import annotations
 import argparse

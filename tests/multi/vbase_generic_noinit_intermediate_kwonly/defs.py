@@ -1,7 +1,6 @@
-# Mirrors a real game's ModalPanel[TModalResult] -> IModalPanel -> Panel chain: an
-# all-kwonly-parameter real constructor (Base), a pass-through intermediate hop with NO
-# own __init__ at all (Marker -- also carries an extra method, like IModalPanel's
-# set_modal_internal, to rule out "empty class body" as what makes this work), and a
+# An all-kwonly-parameter real constructor (Base), a pass-through intermediate hop with NO
+# own __init__ at all (Marker -- also carries an extra method, to rule out "empty class
+# body" as what makes this work), and a
 # GENERIC most-derived class sitting right below the no-init hop whose own __init__
 # forwards every one of Base's kwonly params by name.
 from __future__ import annotations

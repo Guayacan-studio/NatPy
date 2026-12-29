@@ -8,7 +8,7 @@
 #   was declared list[Node], a real type-safety hole, so this is correctly left to fail with a
 #   clear diagnostic rather than silently widened or left to a raw C++ "different return type"
 #   compile error.
-# exercises: 03-semantics/generic-variance.md, 04-compiler-internals/known-gaps.md #5
+# exercises: 03-semantics/generic-variance.md
 # expect-error: is invariant
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ class ocrim__Parent:
         return [ocrim__Base()]
 
 
-# list[T] is invariant (known-gaps.md #5) -- this override is NOT a sound covariant narrowing,
+# list[T] is invariant -- this override is NOT a sound covariant narrowing,
 # unlike the Iterable[T] case in override_covariant_return.py.
 class ocrim__Child(ocrim__Parent):
     def items(self) -> list[ocrim__Node]:

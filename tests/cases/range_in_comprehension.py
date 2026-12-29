@@ -4,11 +4,10 @@
 #   path (`is_range_ctor_call`, emit_source.cpp's emit_for_range) that lowers to a real C++
 #   counting loop instead of dispatching through the general Iterable[T] protocol machinery;
 #   emit_comprehension_loops never applied that same fast path to its own generator clause, so
-#   `range(n)` there fell through to the general branch and failed to compile outright. Matches
-#   a real game's grid_panel.py bucket-prefill (`[list() for _ in range(n_rows)]`), which had been
-#   rewritten to an explicit `while k < n_rows: ...; k += 1` fill loop to avoid this. Covers list/
-#   set/dict comprehensions, both a discarded loop variable (the real-game shape) and one actually
-#   used in the comprehension body (the more general shape the fix has to handle too).
+#   `range(n)` there fell through to the general branch and failed to compile outright. Covers
+#   list/set/dict comprehensions, both a discarded loop variable (a bucket prefill,
+#   `[list() for _ in range(n_rows)]`) and one actually used in the comprehension body (the more
+#   general shape).
 from __future__ import annotations
 from test_registry import ITestRegistry
 

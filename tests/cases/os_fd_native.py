@@ -5,7 +5,7 @@
 #   O_BINARY` is an ImportError under the oracle on macOS/Linux. NatPy
 #   keeps it (0 on POSIX) as a portable flag. Everything else in the fd /
 #   process layer is now covered by the `os_*_wave3.py` kind=case fixtures.
-# exercises: 05-stdlib/modules.md's `os` row (Wave 3 expansion)
+# exercises: runtime/python/natpy_stdlib/os.py
 
 from __future__ import annotations
 from os import O_BINARY, O_RDONLY, O_WRONLY, O_CREAT, O_TRUNC

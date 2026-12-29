@@ -5,7 +5,7 @@
 #          corrupt-input-raises-`zlib.error` case) and zlib.compress (round trips
 #          at every level and wbits, validation; the compressed bytes themselves
 #          are miniz's, not CPython's, so they are never compared)
-# exercises: 05-stdlib/modules.md's `zlib` row, 04-compiler-internals/cpp-glue.md
+# exercises: runtime/python/natpy_stdlib/zlib.py, 04-compiler-internals/cpp-glue.md
 
 from __future__ import annotations
 import zlib

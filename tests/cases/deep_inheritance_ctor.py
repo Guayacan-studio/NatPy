@@ -1,6 +1,6 @@
 # natpy-test: kind=case expect=run
 # summary: deep (>= 3 level) concrete inheritance where an ancestor constructor has a required parameter -- the most-derived class's generated C++ ctor must initialize every non-default-constructible virtual base, threading super().__init__ args up the chain
-# exercises: classes-inheritance.md, docs/04-compiler-internals/known-gaps.md (deep-inheritance ctor forwarding)
+# exercises: classes-inheritance.md
 from __future__ import annotations
 from typing import cast
 from test_registry import ITestRegistry

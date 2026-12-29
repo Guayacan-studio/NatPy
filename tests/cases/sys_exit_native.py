@@ -4,7 +4,7 @@
 #   because CPython's SystemExit is BaseException-derived (NatPy's is
 #   Exception-derived) and because asserting a nonzero process exit status
 #   is not expressible in the oracle-differential harness.
-# exercises: 05-stdlib/modules.md's `sys` row (Wave 4); src/codegen/emit_bootstrap.cpp
+# exercises: runtime/python/natpy_stdlib/sys.py; src/codegen/emit_bootstrap.cpp
 
 from __future__ import annotations
 import sys

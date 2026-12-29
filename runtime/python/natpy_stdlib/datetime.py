@@ -3,8 +3,8 @@
 """datetime -- naive proleptic-Gregorian date/time value types.
 
 Three flat ``@value_type`` structs over a single 64-bit integer each -- no
-heap allocation, no refcount, no vtable (the real-game ``engine/timedelta.py``
-model, which in turn is .NET's ``DateTime`` tick scheme):
+heap allocation, no refcount, no vtable (the model of .NET's ``DateTime``
+tick scheme):
 
 * ``timedelta`` -- ``us``: a signed microsecond count.
 * ``date``     -- ``ordinal``: proleptic Gregorian day number, ``0001-01-01 == 1``

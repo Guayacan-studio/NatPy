@@ -1,8 +1,7 @@
 #pragma once
 
 // Portable "truncate an already-open file to `size` bytes" primitive,
-// needed by `io.py`'s `FileIO.truncate()` (05-stdlib/modules.md's `io`
-// row). Real OS-level truncation has no name that exists on every
+// needed by `io.py`'s `FileIO.truncate()`. Real OS-level truncation has no name that exists on every
 // platform this project targets: POSIX's `ftruncate` needs `<unistd.h>`
 // (not shipped by MSVC's CRT at all), MSVC/mingw's `_chsize_s` needs
 // `<io.h>` (not a POSIX header -- doesn't exist on Linux/macOS either).

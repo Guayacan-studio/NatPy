@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: struct.pack_into / iter_unpack / Struct, and bytearray buffers
 #   accepted by unpack/unpack_from
-# exercises: 05-stdlib/modules.md's `struct` row, natpy_stdlib/struct.py
+# exercises: runtime/python/natpy_stdlib/struct.py, natpy_stdlib/struct.py
 
 from __future__ import annotations
 import struct

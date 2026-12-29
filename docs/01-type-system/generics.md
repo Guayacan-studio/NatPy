@@ -197,7 +197,9 @@ them), each parameter must take
 the declared type as it is, and the result must be one the declared type holds; anything else is a compile error (`its 'f'
 takes 'str' for 'x', where the Protocol declares 'int'`). Parameters are matched by position. An `int` for a `float` and a
 `Dog` for an `Animal` or a `Dog | None` are taken as they are; boxing is not, so a method that takes `object` does not answer a declaration
-that says `int`. `def __lt__(self, other: object)` declares the order of a class with itself, whatever that takes.
+that says `int`. The result is converted to the declared type where the body calls (`natpy_declared`): an `int` is boxed for
+an `object`, a `Dog` becomes an `Animal | None`, a generator an `Iterator[int]`, a `list[Dog]` a view as `Sequence[Animal]`.
+`def __lt__(self, other: object)` declares the order of a class with itself, whatever that takes.
 
 Reaching for anything else is a source-level error naming the fix:
 
@@ -462,7 +464,7 @@ still checked opaquely against `T` (§3) — the members do not have to share a
 base, an interface, or any category: `float` (a primitive) and `Vec2` (a
 `@value_type` struct) and a reference class can all sit in one set, since
 what has to type-check is each *instantiation's* body against that member,
-exactly as C++ evaluates the template. That is what makes a real game's
+exactly as C++ evaluates the template. That is what makes an
 `a + (b - a) * t`-shaped interpolation over `TVal` work: each member brings
 its own `+`/`-`/`*`.
 

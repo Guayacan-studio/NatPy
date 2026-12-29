@@ -101,8 +101,8 @@ def tested[T: A](x: T, b: bool, s: Sub) -> None:
 def views(d: dict[str, int], s: set[str], pairs: set[tuple[str, int]]) -> None:
     print(nope.keys() == s)  # ERR name 'nope' is not defined
     print(d.keys() == nope)  # ERR name 'nope' is not defined
-    print(d.items() == pairs)  # ERR '==' of 'items()', which is an iterator here
-    print(s != d.keys())  # ERR '!=' of 'keys()', which is an iterator here
+    print(d.items() == pairs)
+    print(s != d.keys())
 
 
 # No view shows the items of the one as the other's, whose items may well be equal.

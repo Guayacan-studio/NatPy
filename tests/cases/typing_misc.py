@@ -294,8 +294,7 @@ IS_ENABLED: Final[bool] = True
 # C++ `constexpr` instead of the lazy per-module-init global every other
 # module var uses (type_mapping.h's constexpr_eligible_final_module_vars) --
 # `_MASK`'s own initializer here exercises exactly that: a reference to
-# `_BITS` plus `<<`/`-` arithmetic, mirroring a real game's
-# sparse_grid_data.py `_SPARSE_COORD_MASK = (1 << _SPARSE_COORD_BITS) - 1`.
+# `_BITS` plus `<<`/`-` arithmetic.
 _BITS: Final[int] = 4
 _MASK: Final[int] = (1 << _BITS) - 1
 
@@ -404,9 +403,7 @@ def test_comprehensions() -> None:
 # text via its own implicit converting constructor, same as any other scalar
 # literal default already relies on). A `Final[@value_type]` default
 # (`UNIT_VEC` above) is deliberately not covered here: it isn't
-# constexpr-eligible per `77d72aa` (its initializer is a constructor call,
-# not a literal), so it's out of this fix's scope -- see NATPY_MIGRATION.md's
-# a real game notes and this fix's own commit message for the scope rationale.
+# constexpr-eligible (its initializer is a constructor call, not a literal).
 def with_final_scalar_defaults(n: int = _MASK, ratio: float = PI, opt: int | None = _MASK) -> int:
     result = n
     if opt is not None:

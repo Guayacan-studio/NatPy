@@ -1,7 +1,6 @@
 #pragma once
 
-// Platform glue for `time.py` (docs/05-stdlib/modules.md -- landed early
-// for Wave 4's `logging`/`threading`).
+// Platform glue for `time.py`.
 //
 // The broken-down-time calls (`localtime`/`gmtime`) have no portable
 // re-entrant spelling: POSIX has `localtime_r`/`gmtime_r`, Microsoft's

@@ -185,7 +185,7 @@ struct FunctionSig {
     // @__noexcept__ / @__noexcept__(True) -> On, @__noexcept__(False) -> Off (noexcept-inference.md).
     NoexceptSpec noexcept_spec = NoexceptSpec::Default;
     bool noexcept_malformed = false;  // an argument other than one literal bool
-    // `@functools.lru_cache(maxsize=N)` / `@lru_cache` / `@cache` (docs/05-stdlib/modules.md's `functools` row):
+    // `@functools.lru_cache(maxsize=N)` / `@lru_cache` / `@cache` (runtime/python/natpy_stdlib/functools.py):
     // the function's results are memoized per argument tuple. `lru_cache_maxsize` is the entry count kept (least
     // recently used evicted first), -1 for an unbounded cache. `lru_cache_malformed` is set when an argument is
     // not a literal the compiler can read (an int >= 0 or None for maxsize, a literal False for typed).

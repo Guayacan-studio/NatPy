@@ -1,5 +1,5 @@
 # natpy-test: kind=case expect=run
-# summary: dict comprehension typing regression (a real game's SparseGridData.__init__/copy shape):
+# summary: dict comprehension typing regression:
 #   `{k: v for k in ...}` used as one branch of `x if y is not None else {}`, itself passed
 #   straight into a constructor argument. Exercises the same narrowed-ternary + dict-comprehension
 #   codegen path that regressed after 62da94f ("Support dict(iterable_of_pairs) construction")

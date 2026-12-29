@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: an `object | None`-typed local, narrowed by an `isinstance(x, T)`/`elif` chain
-#   (bool/str/int/float arms), stored into a `dict[str, object | None]` value slot -- mirrors
-#   a real game's real game/tiled/properties.py::parse_properties shape. A primitive
+#   (bool/str/int/float arms), stored into a `dict[str, object | None]` value slot -- the shape
+#   of parsing typed properties. A primitive
 #   `bool`/`int`/`float` arm needs the narrowed value boxed back into the dict's `object` slot
 #   (`box(unbox<T>(value))`), but `value`'s own C++ storage is still `NullableRef<object>` (the
 #   declared, un-substituted `object | None` local) -- `unbox<T>` only accepts a non-nullable

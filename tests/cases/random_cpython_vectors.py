@@ -4,7 +4,7 @@
 #          shuffle, both sample algorithms, choices (uniform, weights, cum_weights), randbytes for every length class,
 #          getstate()/setstate() in CPython's tuple layout (round trip, cached gauss, validation) and the extra
 #          distributions
-# exercises: 05-stdlib/modules.md `random` row, runtime/include/natpy_rt/random.h
+# exercises: runtime/python/natpy_stdlib/random.py, runtime/include/natpy_rt/random.h
 #
 # The literals below are what a live CPython 3.14 computes for these exact calls; the harness oracle re-runs the
 # file under CPython as well, so both sides must agree. `random()`/`getrandbits()` and everything built on them are

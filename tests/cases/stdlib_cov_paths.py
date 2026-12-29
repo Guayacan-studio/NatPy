@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: os.path and pathlib at their edges -- dots, roots, empty strings, HOME, relative paths that diverge, glob
 #   brackets, hidden entries and links, mkdir / touch / rename failures
-# exercises: 05-stdlib/modules.md's `os.path` and `pathlib` rows
+# exercises: runtime/python/natpy_stdlib/os/path.py, runtime/python/natpy_stdlib/pathlib.py
 
 from __future__ import annotations
 import os

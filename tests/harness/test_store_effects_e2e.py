@@ -30,6 +30,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import linker
 from bundle_e2e_common import reset_workdir
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -480,7 +481,7 @@ def main() -> int:
     for tag, flags in (("on", []), ("off", [flag])):
         exe = work / f"pinprog_{tag}"
         r = run(natpy_cmd(prog_dir, "pinprog", work / f"prog_out_{tag}", work / f"prog_cache_{tag}",
-                          flags + args.mode_flags.split() + ["-o", str(exe)], compile_only=False))
+                          flags + args.mode_flags.split() + linker.NATPY_FLAGS + ["-o", str(exe)], compile_only=False))
         if r.returncode != 0:
             failures.append(f"pinprog ({tag}) did not build:\n{(r.stdout + r.stderr)[-3000:]}")
             continue

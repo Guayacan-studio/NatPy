@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: stdlib parts only NatPy has or answers in its own way -- markers held as values, the re and
 #   unittest placeholders, names tempfile tries again, and arguments a static signature refuses
-# exercises: 05-stdlib/modules.md, 05-stdlib/scope-triage.md
+# exercises: 05-stdlib/scope-triage.md
 
 from __future__ import annotations
 import abc
@@ -17,8 +17,23 @@ import unittest
 import uuid
 from array import array
 from collections import OrderedDict
-from typing import Callable
+from collections.abc import ItemsView, Iterator, KeysView, Mapping, ValuesView
+from typing import Callable, cast
 from urllib.parse import urlencode, urlencode_pairs
+
+from natpy import value_type
+
+
+@value_type
+class Size:
+    n: int
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+
+def _boxed[T](x: T) -> object:
+    return x
 
 
 def _error(run: Callable[[], object | None]) -> str:
@@ -201,7 +216,47 @@ def test_locale_names() -> None:
         os.environ[key] = value
 
 
+def test_items_whose_value_has_no_hash() -> None:
+    items = {"a": Size(3)}.items()
+    assert [v.n for _, v in items] == [3] and len(items) == 1
+    pair = _boxed(("a", Size(3)))
+    raised = False
+    try:
+        hash(pair)
+    except TypeError as e:
+        raised = str(e) == "unhashable type in a tuple"
+    assert raised
+
+
+class Table(Mapping[str, int]):
+    data: dict[str, int]
+
+    def __init__(self, data: dict[str, int]) -> None:
+        self.data = data
+
+    def __getitem__(self, k: str) -> int:
+        return self.data[k]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.data)
+
+    def __len__(self) -> int:
+        return len(self.data)
+
+
+# The harness's `cast` under CPython takes no parameterized generic.
+def test_views_of_a_mapping() -> None:
+    m = Table({"a": 1})
+    ks = cast(KeysView[str], m.keys())
+    vs = cast(ValuesView[int], m.values())
+    pairs = cast(ItemsView[str, int], m.items())
+    assert len(ks) == 1 and len(vs) == 1 and len(pairs) == 1 and "a" in ks and "b" not in ks and 1 in vs and 2 not in vs
+    assert ("a", 1) in pairs and ("a", 2) not in pairs
+
+
 def __main__() -> int:
+    test_views_of_a_mapping()
+    test_items_whose_value_has_no_hash()
     test_markers_as_values()
     test_placeholders()
     test_names_tried_again()

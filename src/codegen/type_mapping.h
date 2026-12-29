@@ -484,8 +484,7 @@ std::vector<const natpy::sema::ResolvedParam*> collect_keyword_only_params(
 // Deterministic, collision-free name for the synthesized struct type.
 // - Free function `foo`: namespace-scope struct `foo__KwOnly`, emitted right
 //   next to `foo`'s own declaration -- collision-free because the module's
-//   own function registry is keyed purely by name (AGENTS.md/known-gaps.md
-//   #1), so two free functions never share a name within one module.
+//   own function registry is keyed purely by name (AGENTS.md), so two free functions never share a name within one module.
 // - Method `bar`: `bar__KwOnly`, but declared *nested inside its own class*
 //   (a public member struct), so C++'s own class-scope lookup keeps it
 //   collision-free across unrelated classes/methods with the same name --

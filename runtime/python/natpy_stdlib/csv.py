@@ -1,5 +1,4 @@
-"""csv -- comma-separated-value reading and writing (docs/05-stdlib/modules.md's
-`csv` row).
+"""csv -- comma-separated-value reading and writing.
 
 Ordinary stdlib Python, a port of CPython 3.14's `Modules/_csv.c` state
 machines -- the reader's character scanner and the writer's field joiner --

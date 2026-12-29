@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: wait(FIRST_COMPLETED) and as_completed(), with and without a timeout, called while no future is done yet:
 #          both have to sleep and look again when one finishes.
-# exercises: 05-stdlib/modules.md's `concurrent.futures` row; the waiting loops of concurrent/futures.py
+# exercises: runtime/python/natpy_stdlib/concurrent/futures.py; the waiting loops of concurrent/futures.py
 
 from __future__ import annotations
 

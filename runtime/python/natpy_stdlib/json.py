@@ -8,8 +8,7 @@ dispatched ``object`` (a native ``dict``/``list``/``str``/``int``/``float``/
 checks in the recursion use their explicit-argument form
 (``isinstance(x, list[object | None])``,
 ``isinstance(x, dict[str, object | None])``); a bare unparametrized
-``isinstance(x, list)`` against an ``object``-typed operand is a still-open
-compiler gap (`docs/04-compiler-internals/known-gaps.md`).
+``isinstance(x, list)`` against an ``object``-typed operand is rejected.
 
 ## Deviations from CPython
 
@@ -204,6 +203,7 @@ class JSONDecoder:
 
 _SEQUENCE: Final = 1
 _MAPPING: Final = 2
+_ORDERED_MAPPING: Final = 3
 
 
 def _collect_items(v: object, items: list[object | None]) -> int:
@@ -643,7 +643,7 @@ def _encode_into(value: object | None, opts: _EncodeOptions, out: _Output, depth
     if kind == _SEQUENCE:
         _encode_list(items, id(v), opts, out, depth)
         return
-    if kind == _MAPPING:
+    if kind == _MAPPING or kind == _ORDERED_MAPPING:
         _encode_entries(items, id(v), opts, out, depth)
         return
     # Not a natively-encodable type -- consult the custom encoder's

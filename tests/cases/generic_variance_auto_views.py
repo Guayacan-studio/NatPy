@@ -256,7 +256,7 @@ def test_value_type_dataclass_erasure_via_synthesized_view() -> None:
 
 # ---- 9. Identity-preserving pass-through: a value already at the target's exact
 #   instantiation must flow through unchanged -- no view constructed at all, `is`/`isinstance`
-#   stay intact (mirrors a real game's ElementCollection.refresh() bug). ----
+#   stay intact. ----
 
 
 class gvav__ObjectProducer(gvav__Producer[object]):

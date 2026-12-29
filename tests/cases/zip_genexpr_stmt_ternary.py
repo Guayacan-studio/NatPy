@@ -48,8 +48,7 @@ def test_for_loop_over_enumerate() -> None:
 
 def test_comprehension_over_zip() -> None:
     # `name` is left unresolved-generic by a bare (non-explicit) `zip()` call
-    # (a separate, still-open gap -- NATPY_MIGRATION.md's grid_panel.py entry),
-    # so this only exercises ops that work through the object-boxed fallback,
+    # (a separate gap), so this only exercises ops that work through the object-boxed fallback,
     # not a builtin like `len()` that requires a concrete static container type.
     names: list[str] = ["x", "y", "z"]
     weights: list[int] = [10, 20, 30]
@@ -87,13 +86,12 @@ class _Item:
         self.tag = tag
 
 
-# Mirrors a real game's controls/panels/panel.py::_is_same_sequence exactly
-# (list[object], `seq1 is seq2` fast path, `all(x == y for x, y in
-# zip(seq1, seq2))` tail) -- reference-type elements only, matching that
-# function's real callers (UI/data items, not boxed primitives): `object ==
+# An element-wise sequence comparison (list[object], `seq1 is seq2` fast path,
+# `all(x == y for x, y in zip(seq1, seq2))` tail) -- reference-type elements
+# only, not boxed primitives: `object ==
 # object` between two *boxed primitive* values (int/str/float) does not
 # dispatch to the runtime type's own `__eq__` yet (falls back to identity),
-# a separate, still-open gap unrelated to this fix -- see the PR discussion.
+# a separate gap.
 def _is_same_sequence(seq1: list[object], seq2: list[object]) -> bool:
     if seq1 is seq2:
         return True

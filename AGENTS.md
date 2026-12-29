@@ -274,7 +274,7 @@ The document map:
   the S5.8 pass: which fields / module variables a call may store, and the field and module-variable
   reads held through an owning copy because their own expression may release them.
 - [`docs/04-compiler-internals/known-gaps.md`](docs/04-compiler-internals/known-gaps.md) —
-  living list of current static-typing/codegen gaps, each with a failing
+  living list of what NatPy gets wrong and has no fix yet, each with a failing
   sample and its workaround (not normative).
 - [`docs/04-compiler-internals/cpp-glue.md`](docs/04-compiler-internals/cpp-glue.md) —
   the `@__cpp_include__`/`__emit_cpp__`/`@__inline__`/`@__noexcept__`/
@@ -298,7 +298,7 @@ The document map:
   version check, interface-only runs, `--no-stdlib`.
 - [`docs/05-stdlib/scope-triage.md`](docs/05-stdlib/scope-triage.md) — the
   per-type/per-module decision record against CPython's `stdtypes.html` and
-  `Lib/`.
+  `Lib/`, and the modules NatPy does not provide. A module's own docstring says what it covers and where it differs.
 - [`docs/05-stdlib/tuple.md`](docs/05-stdlib/tuple.md) — `tuple`'s
   stdlib-layer methods (`count`/`index`), written as ordinary stdlib Python
   over the core specified in
@@ -308,9 +308,6 @@ The document map:
   exception subclass hierarchy built on the eight runtime-library
   primitives, and the eleven `Sequence[T]`-based sequence-consuming
   functions.
-- [`docs/05-stdlib/modules.md`](docs/05-stdlib/modules.md) — working
-  document (not normative): the stdlib gap analysis that orders module work,
-  per-module status rows, and the modules NatPy does not provide (§12).
 
 ### Codegen reference
 - [`docs/99-codegen-reference/mapping-tables.md`](docs/99-codegen-reference/mapping-tables.md) —
@@ -731,6 +728,17 @@ files; this list exists so agents can spot them quickly:
   `-ffp-contract=off` in `ccflags` turns it off (operators-dunders.md §5, "Rounding")
 - **`sum` of floats is a plain running sum** -- `sum([0.1] * 10)` is `0.9999999999999999`, where CPython compensates it;
   `math.fsum` is exact (operators-dunders.md §5, "Rounding")
+- **`*args` is a `list`** -- `str(args)` prints `[1, 2]` and `args == (1, 2)` is a compile error; `tuple(args)` makes one, and
+  its items have one static type (functions-and-calls.md §8)
+- **A display of ints and floats in an unannotated variable is a `list[object]`** -- its ints print as ints, and arithmetic on
+  an item is a compile error; annotate it `list[float]` (nullability.md §4.1)
+- **A generator expression handed to a method is evaluated before the method starts** (`s.update(f(x) for x in xs)`)
+  (control-flow.md §4)
+- **A key's `__hash__`/`__eq__` must not change the dict or set it is looked up in** -- undefined behavior, where CPython starts the
+  lookup again (collections.md §6a)
+- **A stepped `range` whose stop is within one step of the 64-bit limits overflows its counter** (control-flow.md §3)
+- **`keys()`, `values()` and `items()` of a variable typed `Mapping` are `Iterable`s** -- only those of a `dict` or an
+  `OrderedDict` are known to be set-like views (collections.md §6)
 - **`range(a, b, 0)` is an empty range instead of raising `ValueError`** -- a `for` over it and a stored
   `range` value alike have `len` 0, no members and zero iterations, and nothing raises, so `range` loops
   keep their callers `noexcept`; validate the step yourself if you need CPython's error (control-flow.md §3)
@@ -808,7 +816,7 @@ files; this list exists so agents can spot them quickly:
 - **`array[T]` does not encode its typecode in the type** (`array[int]` covers every
   integer typecode, as in typeshed), so mixing typecodes in `+`/`extend`/slice stores is a
   runtime `TypeError`; `'l'`/`'L'` are `sizeof(long)` (8 on LP64, 4 on Windows) as in
-  CPython, and `'Q'` cannot hold values above `2**63 - 1` (05-stdlib/modules.md `array` row)
+  CPython, and `'Q'` cannot hold values above `2**63 - 1` (`runtime/python/natpy_stdlib/array.py`)
 - **`bytes`/`bytearray` have `buffer_info() -> tuple[int, int]`** (`array.array`'s signature: `(address, length)`),
   which CPython's bytes types lack, so native code can reach their packed storage without copying; the address
   is valid only while the object is alive and not resized (collections.md §8)

@@ -1,6 +1,6 @@
 # natpy-test: kind=case expect=run
 # summary: json.dumps/loads over real object (dict/list/str/int/float/bool/None), matching CPython's actual call shape and output byte-for-byte
-# exercises: 05-stdlib/modules.md's `json` row -- the module was rewritten from
+# exercises: runtime/python/natpy_stdlib/json.py -- the module was rewritten from
 #   a NatPy-only JSONValue tagged-union API to CPython's real object-based
 #   dumps/loads signature; see json.py's own module docstring for the (now
 #   narrow) set of remaining deviations this fixture works around.

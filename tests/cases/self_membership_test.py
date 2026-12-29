@@ -5,8 +5,8 @@
 #   PythonEquator scan, dict's contains_key/setitem/getitem, set's contains, the generic
 #   __contains__ fallback) needs it adopted first -- the same treatment `is`/`is not` already
 #   gets for a bare self/cls operand (isinstance_self_narrowing.py), extended to membership
-#   testing and dict subscripting. Found via a game port: `if child.parent and child.parent
-#   != self:` / a sibling method's `self in self._parent.children`-shaped guard.
+#   testing and dict subscripting, as in an `if child.parent and child.parent != self:` or a
+#   `self in self._parent.children`-shaped guard.
 # exercises: memory-model.md's downcasting resolution; operators-dunders.md §5b (membership)
 from __future__ import annotations
 from test_registry import ITestRegistry

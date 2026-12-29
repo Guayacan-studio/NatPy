@@ -1,9 +1,8 @@
 # natpy-test: kind=case expect=run
 # summary: a walrus (`:=`) target assigned inside a super().__init__() call
-#   argument (nested inside a list-literal argument, mirroring
-#   game/engine/controls/image.py's real `children=[Block(background=(img
-#   := ImageBrush(...)))]` shape) is read again afterward as an ordinary local
-#   in the rest of the constructor body.
+#   argument (nested inside a list-literal argument, as in
+#   `children=[Block(background=(img := Brush(...)))]`) is read again afterward
+#   as an ordinary local in the rest of the constructor body.
 # exercises: 03-semantics/control-flow.md (walrus/NamedExpr); classes-
 #   inheritance.md (super().__init__() lowering)
 

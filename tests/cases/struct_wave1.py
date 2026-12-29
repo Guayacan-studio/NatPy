@@ -1,6 +1,6 @@
 # natpy-test: kind=case expect=run
 # summary: struct.pack/unpack/unpack_from/calcsize over the format-char subset
-# exercises: 05-stdlib/modules.md's `struct` row, 04-compiler-internals/cpp-glue.md
+# exercises: runtime/python/natpy_stdlib/struct.py, 04-compiler-internals/cpp-glue.md
 
 from __future__ import annotations
 import struct
@@ -123,7 +123,7 @@ def test_fixed_string() -> None:
 # ---- unpack_from: an offset into a larger buffer, and the wire-framing shape ----
 
 def test_unpack_from() -> None:
-    # Mirrors game/engine/net/framing.py's actual wire-framing usage:
+    # Wire framing:
     # a 1-byte tag followed by a big-endian 4-byte length, read out of a
     # larger receive buffer at a nonzero offset.
     header: bytes = struct.pack(">BI", 7, 42)

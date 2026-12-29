@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: Windows paths: the text rules, which are tested on every platform against what ntpath of CPython 3.14 answers
 #   (with `/` separators), and on Windows itself the functions of os.path that follow them and the home directory
-# exercises: 05-stdlib/modules.md's `os.path` row
+# exercises: runtime/python/natpy_stdlib/os/path.py
 
 from __future__ import annotations
 import os

@@ -28,8 +28,7 @@ built on it: the parameters a construction of a class binds against, found
 as CPython finds `__init__` -- the nearest class of its chain declaring one,
 else the nearest dataclass's synthesized constructor over that field list.
 
-`copy.deepcopy(x) -> T` ([05-stdlib/modules.md](../05-stdlib/modules.md)'s
-`copy` row) reuses this same primitive for its `@dataclass`-instance case —
+`copy.deepcopy(x) -> T` (`runtime/python/natpy_stdlib/copy.py`) reuses this same primitive for its `@dataclass`-instance case —
 each field is recursively deep-copied and the instance rebuilt via the
 identical field-order walk `asdict`/`astuple`/`replace` use below, following
 the same leaf-compiler-intrinsic shape (`checker.cpp`'s `deepcopy_supported`,
@@ -251,8 +250,6 @@ dropping them; CPython follows the dynamic class. Narrow `x` with `isinstance` f
   four functions reuse.
 - [`../05-stdlib/scope-triage.md`](../05-stdlib/scope-triage.md) — the
   `dataclasses` row's classification summary.
-- [`../05-stdlib/modules.md`](../05-stdlib/modules.md) — the `dataclasses`
-  row in the stdlib module inventory.
 - `tests/cases/dataclasses_reflection.py` — differential-tested coverage
   over both a `@value_type` dataclass (including an inherited base field)
   and a plain reference-type `@dataclass`.

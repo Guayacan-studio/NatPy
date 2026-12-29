@@ -8,7 +8,7 @@
 #   genuinely differential here, not native-only, since real CPython's own
 #   `io` module supports the exact same classes/file operations, and both
 #   engines can read/write real files on disk during a test run.
-# exercises: 05-stdlib/modules.md's `io` row
+# exercises: runtime/python/natpy_stdlib/io.py
 
 from __future__ import annotations
 import os

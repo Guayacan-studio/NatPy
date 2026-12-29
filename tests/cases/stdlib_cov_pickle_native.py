@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: pickle -- what NatPy's subset refuses (cycles, unsupported values and protocols, class-building opcodes) and
 #   its error for each malformed stream, which CPython reports as assorted other exceptions
-# exercises: 05-stdlib/modules.md's `pickle` row
+# exercises: runtime/python/natpy_stdlib/pickle.py
 
 from __future__ import annotations
 import pickle

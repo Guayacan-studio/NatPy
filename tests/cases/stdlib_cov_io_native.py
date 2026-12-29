@@ -2,7 +2,7 @@
 # summary: io and zipfile where NatPy answers in its own way -- writing in the middle of text already read, the U mode,
 #   standard input read from a file put in its place, closing the standard streams, archives cut short, and base64
 #   padding inside the data as CPython 3.14.11 reads it (earlier ones stop there)
-# exercises: 05-stdlib/modules.md's `io` and `zipfile` rows
+# exercises: runtime/python/natpy_stdlib/io.py, runtime/python/natpy_stdlib/zipfile.py
 
 from __future__ import annotations
 import binascii

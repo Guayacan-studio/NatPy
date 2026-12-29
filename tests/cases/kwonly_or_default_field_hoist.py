@@ -7,9 +7,8 @@ from __future__ import annotations
 from test_registry import ITestRegistry
 
 
-# A plain reference type with no default constructor -- mirrors
-# game/engine/sdl3/sdl3_font.py's SDL3Font (a cpp-glue class with only a
-# raw-emitted constructor), but reproduces with an ordinary class too.
+# A plain reference type with no default constructor (a cpp-glue class with
+# only a raw-emitted constructor has the same shape).
 class Font:
     name: str
 
@@ -21,10 +20,9 @@ def default_font() -> Font:
     return Font("default")
 
 
-# `Widget.__init__` is entirely keyword-only -- mirroring
-# game/engine/controls/text_block.py's `TextBlock.__init__` -- and its
-# `font` field is assigned via the common "value or a computed default"
-# idiom (`self.__font = font or sys_sdl3_font(...)`). Before this fix, ANY
+# `Widget.__init__` is entirely keyword-only, and its `font` field is
+# assigned via the common "value or a computed default" idiom
+# (`self.__font = font or default_font(...)`). Before this fix, ANY
 # keyword-only parameter on the constructor made this hoist fall through to
 # "kept as a body statement", leaving `font` field to reach the constructor
 # body via an implicit (deleted) default-construct -- a hard compile error

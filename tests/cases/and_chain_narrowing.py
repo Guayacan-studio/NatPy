@@ -1,8 +1,8 @@
 # natpy-test: kind=case expect=run
 # summary: flow narrowing threads across a left-to-right `and`-chain within one compound `if`
 #   condition (mypy/pyright/TypeScript-style short-circuit narrowing) -- a 2-conjunct chain, a
-#   3-conjunct chain matching a real game's real `_last_measure_context` guard shape, and a chain
-#   with an intervening call between the `is not None` check and the narrowed member access
+#   3-conjunct chain shaped like a cached-measurement guard, and a chain with an intervening call
+#   between the `is not None` check and the narrowed member access
 # exercises: 02-type-system/memory-model.md, 03-semantics/control-flow.md
 
 from __future__ import annotations
@@ -34,9 +34,8 @@ class MeasureContext:
         self.invalid_measurement = invalid_measurement
         self.last_context = last_context
 
-    # The exact a real game `_last_measure_context` guard shape (NATPY_MIGRATION.md's documented
-    # and-chain-narrowing gap): a leading unrelated conjunct, then the `is not None` check, then
-    # a member access on the narrowed name -- all three conjuncts of one compound `if`.
+    # The cached-measurement guard shape: a leading unrelated conjunct, then the `is not None`
+    # check, then a member access on the narrowed name -- all three conjuncts of one compound `if`.
     def matches(self, other: Size) -> bool:
         last_context = self.last_context
         if (

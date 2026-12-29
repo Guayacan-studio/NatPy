@@ -1,5 +1,5 @@
 # natpy-test: kind=case expect=run
-# summary: the shapes a game's raises take -- under an `a != b and c != d` condition in a method, an isinstance-narrowed branch, a property getter after `is None`, concatenated / f-string / call-argument messages, `from err`, inside an except handler, a user subclass and a spread -- all lower out of line and behave as before (str, repr, args, __context__, __cause__, evaluation order)
+# summary: the shapes raises commonly take -- under an `a != b and c != d` condition in a method, an isinstance-narrowed branch, a property getter after `is None`, concatenated / f-string / call-argument messages, `from err`, inside an except handler, a user subclass and a spread -- all lower out of line and behave as before (str, repr, args, __context__, __cause__, evaluation order)
 # exercises: 02-runtime-library/exceptions.md, 99-codegen-reference/mapping-tables.md
 
 from __future__ import annotations

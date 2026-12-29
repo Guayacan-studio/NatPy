@@ -1,8 +1,8 @@
 # natpy-test: kind=case expect=run
 # summary: A `@value_type` class (stdlib `datetime.timedelta`, and a user `@value_type`
 #   dataclass) paired with a generic class's own opaque type parameter inside a
-#   `tuple[...]` nested in a `Sequence[...]`/`list[...]` field/param -- regression for
-#   a real game's keyframe_animation_base.py port: the ResolvedType-only path
+#   `tuple[...]` nested in a `Sequence[...]`/`list[...]` field/param (the shape of
+#   an animation's keyframes): the ResolvedType-only path
 #   (cpp_storage_type's nested-generic-arg helpers) used to lose the AnnotationContext
 #   for header-spliced generic-class bodies, so `guess_category_of` fell back to
 #   Reference and wrongly rendered `Ref<timedelta>`/`Ref<Vec2>` in a constructor
@@ -63,7 +63,7 @@ def test_box_value_type_dataclass() -> None:
 
 
 # ---- constrained_generic ----
-# The real a real game shape: a PEP 695 constrained type parameter, so the tuple's second
+# A PEP 695 constrained type parameter, so the tuple's second
 # element is either a primitive or a `@value_type` dataclass depending on instantiation.
 
 

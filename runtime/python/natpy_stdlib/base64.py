@@ -1,6 +1,6 @@
 # Portions derived from CPython 3.14 (Lib/base64.py), Copyright (c) 2001 Python Software Foundation;
 # All Rights Reserved. Used under the PSF License Agreement Version 2: see NOTICE.
-"""base64 -- RFC 4648 data encodings (docs/05-stdlib/modules.md's `base64` row).
+"""base64 -- RFC 4648 data encodings.
 
 CPython 3.14's `Lib/base64.py` over `binascii`, ported to ordinary NatPy
 Python: the Base64 family (``b64encode`` / ``b64decode`` with ``altchars``

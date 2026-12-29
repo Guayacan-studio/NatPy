@@ -837,8 +837,8 @@ bool is_recognized_external_module(const std::string& module) {
     // scope-triage.md's "no VM/no introspection" rubric, same reasoning as
     // `sys`/`os`). `copy` joins for the same reason `dataclasses` does:
     // `deepcopy` is a leaf compiler intrinsic recognized purely by its bare
-    // call-site name (sema/checker.cpp's type_of_call, docs/05-stdlib/
-    // modules.md's `copy` row) -- `from copy import deepcopy` has nothing
+    // call-site name (sema/checker.cpp's type_of_call, runtime/python/
+    // natpy_stdlib/copy.py) -- `from copy import deepcopy` has nothing
     // real to resolve.
     //
     // `typing`, `abc` and `collections` are NOT here: all three are real

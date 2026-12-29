@@ -1,6 +1,6 @@
 #pragma once
 
-// Glue for `locale.py` (docs/05-stdlib/modules.md's `locale` row): the C library's `setlocale` and, on Windows, the
+// Glue for `locale.py` (runtime/python/natpy_stdlib/locale.py): the C library's `setlocale` and, on Windows, the
 // user's default locale name -- declared by hand rather than through <windows.h>, whose macros (`min`, `max`, `small`,
 // ...) would leak into every translation unit that includes this header.
 

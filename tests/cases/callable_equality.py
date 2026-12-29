@@ -2,7 +2,7 @@
 # summary: `==`/`!=` on Callable[...] values compares identity -- a plain function by its function
 # pointer and a bound method by its (receiver, underlying method) pair, matching CPython's own
 # instancemethod equality; an unsubscribe-by-identity pattern (holder.fn == callback) works for both.
-# exercises: 03-semantics/operators-dunders.md, 04-compiler-internals/known-gaps.md
+# exercises: 03-semantics/operators-dunders.md
 
 from __future__ import annotations
 from test_registry import ITestRegistry

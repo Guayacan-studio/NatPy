@@ -8,7 +8,7 @@
 #   C++ base default-construction, and either way the base's real constructor required exactly
 #   one argument, so the derived class failed to compile with
 #   "candidate constructor not viable: requires single argument 'values', but no arguments were
-#   provided" -- reproduced first against a real game build (Group2D/GridGroup).
+#   provided".
 # exercises: docs/03-semantics/functions-and-calls.md §8 (variadic parameters); the varargs
 #   default-argument fix in emit_header.cpp's render_params (VarArg branch, mirroring the
 #   pre-existing KwArg branch just above it).

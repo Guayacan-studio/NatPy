@@ -2,7 +2,7 @@
 # summary: containers find an element by identity before its __eq__, deepcopy keeps sharing and cycles and refuses to
 #   slice a subclass, one generator given to two readers, exact int division, IntEnum subscripts, returned ternaries of
 #   None calls, orderings and equality with empty displays, lambdas called where they are written
-# exercises: 02-runtime-library/collections.md, 03-semantics/operators-dunders.md, 03-semantics/control-flow.md, 05-stdlib/modules.md
+# exercises: 02-runtime-library/collections.md, 03-semantics/operators-dunders.md, 03-semantics/control-flow.md, 05-stdlib/scope-triage.md
 from __future__ import annotations
 
 import copy

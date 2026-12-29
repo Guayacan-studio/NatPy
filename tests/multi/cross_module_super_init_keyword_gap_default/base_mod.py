@@ -1,8 +1,7 @@
 from __future__ import annotations
 from typing import Final
 
-# Mirrors a real game's Panel(FrameworkElement)/framework_element.py's own module-level
-# Final constant -- the base class's __init__ default lives in THIS module.
+# The base class's __init__ default lives in THIS module.
 _INT_H_MAX: Final[int] = 1073741823
 
 

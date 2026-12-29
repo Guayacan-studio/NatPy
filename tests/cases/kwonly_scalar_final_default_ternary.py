@@ -8,17 +8,16 @@ from __future__ import annotations
 from typing import Final
 from test_registry import ITestRegistry
 
-# mirrors game/engine/limits.py's INT_H_MAX exactly, `**` included: is_constexpr_literal_
-# initializer/render_constexpr_initializer (type_mapping.cpp) had no Pow case, so this specific
-# initializer shape was never constexpr-eligible and render_final_name_default silently fell
-# through to the `{}` default -- fine everywhere else `{}` is a valid initializer, but not as
-# a ternary operand (kwonly_present_expr/emit_kwonly_unpack_prologue, emit_source.cpp), which
-# is exactly what turns a keyword-only parameter's default into a hard compile error.
+# The `**` matters: without a Pow case in is_constexpr_literal_initializer/
+# render_constexpr_initializer (type_mapping.cpp) this initializer is not constexpr-eligible and
+# render_final_name_default falls through to the `{}` default -- fine everywhere else `{}` is a
+# valid initializer, but not as a ternary operand (kwonly_present_expr/
+# emit_kwonly_unpack_prologue, emit_source.cpp), which is exactly what turns a keyword-only
+# parameter's default into a hard compile error.
 _INT_H_MAX: Final[int] = 2**30 - 1
 
 
-# mirrors game/engine/controls/framework_element.py's FrameworkElement.__init__: several
-# keyword-only int params all defaulting to the same Final[int] constant, which is what makes
+# Several keyword-only int params all defaulting to the same Final[int] constant, which is what makes
 # the generated per-kwarg dispatch ternary need to re-emit that default expression more than
 # once.
 class Widget:

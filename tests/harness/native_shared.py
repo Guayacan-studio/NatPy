@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import linker
 from bundle_e2e_common import clang_cl_cxx, reset_workdir, run_binary
 from child_process import run_captured
 
@@ -108,7 +109,7 @@ def _gnu_commands(cxx: str, build: Build, out: Path, sources: Path, include_dirs
     clang = "clang" in version
     lto = "-flto=thin" if clang else "-flto"
     compile_flags = {"O0": ["-O0"], "O2": ["-O2"], "O3-lto": ["-O3", lto]}[build.base]
-    link_flags = [lto] if build.base == "O3-lto" else []
+    link_flags = linker.CXX_FLAGS + ([lto] if build.base == "O3-lto" else [])
     if build.base != "O0" and sys.platform in ("darwin", "win32"):
         # natpy's section GC applies to Apple ld and LLVM-mingw's lld (LinkerStyle, src/backend/section_gc.h).
         compile_flags += ["-ffunction-sections", "-fdata-sections"]

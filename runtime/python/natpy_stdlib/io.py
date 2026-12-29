@@ -1,5 +1,4 @@
-"""io -- binary and text streams, in-memory and file-backed
-(05-stdlib/modules.md's `io` row).
+"""io -- binary and text streams, in-memory and file-backed.
 
 ## Class hierarchy
 
@@ -58,7 +57,7 @@ delivers the new bytes on the next read once the cached lines are used up.
 `sys.stdin`/`stdout`/`stderr` pass an LF `newline`: the C library's own
 text-mode streams already translate, and translating twice would double it.
 
-`_StdStream` (Wave 4) is a second concrete `RawIOBase`: a non-owning
+`_StdStream` is a second concrete `RawIOBase`: a non-owning
 wrapper over one of the process's three standard C `FILE*` streams
 (`stdin`/`stdout`/`stderr`), used by `sys.py` to build
 `sys.stdout`/`sys.stderr`/`sys.stdin` as real `TextIOWrapper`s. It never

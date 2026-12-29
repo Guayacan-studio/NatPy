@@ -1,6 +1,6 @@
 # natpy-test: kind=error expect=error error-stage=check
 # summary: deepcopy/asdict/astuple/is_dataclass/replace/array called with an argument shape they do not support (extra memo/factory, missing or extra positional) are NatPy diagnostics by identity, in both the name and the module-attribute spelling
-# exercises: 05-stdlib/modules.md, sema/checker.cpp's type_of_stdlib_intrinsic
+# exercises: 05-stdlib/scope-triage.md, sema/checker.cpp's type_of_stdlib_intrinsic
 # expect-error: deepcopy() takes exactly 1 argument (2 given); the 'memo' argument is not supported
 # expect-error: asdict() takes exactly 1 argument (2 given); 'dict_factory' is not supported
 # expect-error: astuple() takes exactly 1 argument (2 given); 'tuple_factory' is not supported

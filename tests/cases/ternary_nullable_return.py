@@ -3,9 +3,7 @@
 #   NullableRef<T>-shaped function return type -- formerly known-gaps.md #6. Both branches of
 #   emit_ifexp's plain (non-narrowed) `?:` path now get wrapped into the function's own
 #   NullableRef<T> type explicitly, since C++ has no `?:` common-type rule pairing a bare
-#   `Ref<T>`/subclass operand against a raw `nullptr` operand. Matches a real game's
-#   presentation_host_node.py `content`/`top_modal` getters, which had been rewritten to an
-#   explicit `if len(c) > 0: return c[0]; return None` workaround to avoid this. Also exercises
+#   `Ref<T>`/subclass operand against a raw `nullptr` operand. Also exercises
 #   the strict-subclass-upcast shape (a `Modal | None`-returning ternary whose true branch is a
 #   `ConfirmModal`), since that upcast path shares codegen with the ordinary `return` statement.
 from __future__ import annotations

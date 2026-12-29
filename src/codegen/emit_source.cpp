@@ -3105,10 +3105,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     // running only the taken side for effect, skipping a
                     // bare `None`/pure-literal side entirely (mirroring the
                     // literal-expression-statement elision just above this
-                    // case for the non-ternary path). Found via
-                    // NATPY_MIGRATION.md's (a real game) zip()/genexpr audit:
+                    // case for the non-ternary path):
                     // `self.__children.extend(children) if children else
-                    // None` as a bare statement failed to compile.
+                    // None` is a valid bare statement.
                     if (emit_ternary_statement(out, node.children[0], indent)) break;
                     if (emit_extend_display(out, node.children[0], indent)) break;
                     if (emit_chain_statement(out, node.children[0], indent)) break;
@@ -7654,9 +7653,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
         if (const ParamMember member = param_member(node.children[0].type, attr); member != ParamMember::Field) {
             const std::string getter = "__natpy_get_" + attr + "()";
-            if (member == ParamMember::Property) return object_of(node.children[0], base) + "->" + getter;
+            if (member == ParamMember::Property) return as_declared(node, object_of(node.children[0], base) + "->" + getter);
             if (const natpy::sema::ResolvedTypeParam& tp = *type_param_decl(node.children[0].type); tp.bound.has_value()) {
-                return bare_reference_inner_type(*tp.bound, own_.dotted_name, &ctx_) + "::natpy_read_" + attr + "(" + base + ")";
+                return as_declared(node, bare_reference_inner_type(*tp.bound, own_.dotted_name, &ctx_) + "::natpy_read_" + attr + "(" + base + ")");
             }
             return "[](const auto& __o) { if constexpr (requires { __o->" + getter + "; }) return __o->" + getter +
                    "; else return __o->" + cpp_safe_identifier(attr) + "; }(" + base + ")";
@@ -8001,6 +8000,15 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                               std::any_of(operands.begin(), operands.end(),
                                           [&](const TypedNode& c) { return reaches_member_by_shape(c.type); });
         return by_shape ? "static_cast<double>(" + text + ")" : text;
+    }
+
+    // `call`, of a method or property found by its Protocol bound, as the type the bound declares, unless every class gives
+    // just that.
+    std::string as_declared(const TypedNode& node, const std::string& call) {
+        const bool exact = !node.type.has_value() || node.type->is_none_marker || is_core_type(node.type, "bool") ||
+                           is_core_type(node.type, "int") || is_class(node.type, "builtins", "str");
+        if (exact && !(node.type.has_value() && node.type->nullable)) return call;
+        return "NatPy::rt::natpy_declared<" + storage_of(node.type) + ">(" + call + ")";
     }
 
     std::string emit_binop(const TypedNode& node, const TypedNode* lhs_override = nullptr) {
@@ -10179,8 +10187,8 @@ private:
         return ci == nullptr || !ci->dataclass.present;
     }
 
-    // copy.deepcopy(x) -> T codegen (docs/05-stdlib/modules.md's `copy`
-    // row): recursively rebuilds an expression that deep-copies
+    // copy.deepcopy(x) -> T codegen (runtime/python/natpy_stdlib/copy.py):
+    // recursively rebuilds an expression that deep-copies
     // `expr_text` (an already-emitted C++ expression of static type
     // `type`), re-deriving the same recursive shape checker.cpp's
     // deepcopy_supported already validated, structurally, at emission time
@@ -10343,7 +10351,7 @@ private:
     }
 
     // `list(SomeEnum)`/`tuple(SomeEnum)`/`sorted(SomeEnum, ...)`/`reversed(SomeEnum)` (SomeEnum the
-    // CLASS itself, known-gaps.md #9): checker.cpp's type_of_call sets `enum_class_builtin_call`
+    // CLASS itself): checker.cpp's type_of_call sets `enum_class_builtin_call`
     // (plus `enum_class_builtin_type`, the enum's own TypeId) on exactly these four call shapes --
     // none of them can reach their ordinary codegen path (`list.__init__`'s Sequence[T] build-up
     // further down this file, `sorted`'s/`reversed`'s declared `_Iterable[T]` stdlib function,
@@ -10692,7 +10700,7 @@ private:
         }
 
         // deepcopy
-        // copy.deepcopy(x) -> T (05-stdlib/modules.md's `copy` row):
+        // copy.deepcopy(x) -> T (runtime/python/natpy_stdlib/copy.py):
         // dispatch into emit_deepcopy_value, which re-derives the
         // recursive-copy shape structurally from `x`'s own static
         // type, exactly the same "codegen re-derives the field
@@ -10779,7 +10787,7 @@ private:
             std::string fname = node.annotations.builtin_variant.value_or(func->string_field("id").value_or(""));
 
             // `list(SomeEnum)`/`tuple(SomeEnum)`/`sorted(SomeEnum, ...)`/`reversed(SomeEnum)`
-            // (SomeEnum the CLASS itself, known-gaps.md #9): checker.cpp's type_of_call sets
+            // (SomeEnum the CLASS itself): checker.cpp's type_of_call sets
             // `enum_class_builtin_call` on exactly these four call shapes -- see typed_ir.h's own
             // comment on that annotation for why none of these builtins' ordinary codegen paths
             // (all built below, further down in this very function) can accept a `type[C]`
@@ -11483,7 +11491,7 @@ private:
                 // in scope here) whose own `node.type->id.args` checker.cpp
                 // already retargeted from its immediate use site --
                 // retarget_bare_constructor_call/retarget_comprehension_elt_
-                // bare_constructor_call, known-gaps.md #7 -- e.g.
+                // bare_constructor_call -- e.g.
                 // `result.append(set())` where `result`'s own element type
                 // is `set[int]`. `set`/`frozenset` never reach the ordinary
                 // emit_constructor_call path (this whole function is a
@@ -11649,7 +11657,7 @@ private:
             // available here.
 
             // General call-site explicit generics (`f[T1,...](args)` /
-            // `obj.method[T1,...](args)`, known-gaps.md gap #3):
+            // `obj.method[T1,...](args)`):
             // checker.cpp's type_of_explicit_generic_call only ever sets
             // this annotation for a real user-defined generic free
             // function/method (never for the constructor-call shape just
@@ -11762,7 +11770,7 @@ private:
                 }
                 // A walrus (`:=`) embedded in one of this call's own
                 // arguments, whose target another of this same call's
-                // arguments reads back (a real game's button.py:
+                // arguments reads back (e.g.
                 // `super().__init__(padding=padding, children=[outline :=
                 // Panel(...)])`, read again by a later positional argument),
                 // is not safe left inline: unlike Python's own left-to-right
@@ -11903,7 +11911,7 @@ private:
                 const std::string call =
                     (bound ? receiver_text : emit_receiver_expr(node.children[0])) + "->" + attr + "(" +
                     (bound ? render_type_param_call_args(node, by_ast) : render_raw_args(node, by_ast)) + ")";
-                return attr.starts_with("__") ? as_declared_float(node, node.children, call) : call;
+                return bound ? as_declared(node, call) : call;
             }
             const ResolvedFunction* m = bound_signature(find_method_recursive(*ci, attr, ctx_), node);
             std::string cpp_name =
@@ -12386,7 +12394,7 @@ private:
                 << ind(2) << result << "->setitem(" << slot("__kv.first", key, key_t) << ", "
                 << slot("__kv.second", value, val_t) << ");\n" << ind(1) << "}\n";
         } else {
-            out << ind(1) << "auto __keys = " << map << "->keys();\n"
+            out << ind(1) << "auto __keys = " << map << "->keys()->__iter__();\n"
                 << ind(1) << "while (__keys->__next__()) {\n"
                 << ind(2) << "auto __k = __keys->__value__();\n"
                 << ind(2) << result << "->setitem(" << slot("__k", key, key_t) << ", "
@@ -12564,9 +12572,7 @@ private:
         }
 
         // `range(...)` used directly as this generator clause's own iterated expression: same
-        // fast path as emit_for_range (known-gaps.md #6 -- a comprehension's own `for` clause
-        // never got this check, so `range(n)` fell all the way through to the general
-        // protocol-dispatch branch below and failed to compile). Checked ahead of every other
+        // fast path as emit_for_range, since the general protocol-dispatch branch below cannot compile one. Checked ahead of every other
         // branch, same precedence as emit_for's own `emit_for_range` call. No `is_generator`
         // guard needed here (unlike the direct-member/generator-iter checks above): a bare
         // `range(...)` call node can never be `is_generator`-typed (that flag only ever appears
@@ -12885,12 +12891,13 @@ private:
     }
 
     // Whether a comprehension's loop calls `__iter__` on the value of `source`, where a class's own may have effects: not
-    // for an iterator, nor for what the loop reads by itself or a generator `__iter__`, which starts at the first item.
+    // for an iterator, nor for what the loop reads by itself, the view of a dict included, or a generator `__iter__`, which starts
+    // at the first item.
     bool iterates_by_protocol(const TypedNode& source) const {
         return !source.annotations.is_range_ctor_call && !source.annotations.iter_dunder_is_generator &&
                !is_generator(source.type) && !is_core_type(source.type, "tuple") &&
                !is_builtin(source.type, {"list", "dict", "set", "frozenset", "str", "type"}) &&
-               !is_builtin_iterator_type(source.type, ctx_);
+               !is_builtin_iterator_type(source.type, ctx_) && dict_view(source).empty();
     }
 
     // An argument that arguments_before_items evaluated into a local, which its one reader takes; any other as it is.

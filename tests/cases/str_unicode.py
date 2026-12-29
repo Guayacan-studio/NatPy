@@ -4,7 +4,7 @@
 #          samples (Latin-1/Extended, Greek with the final-sigma rule, Cyrillic, Armenian, Georgian, Cherokee,
 #          Deseret, digraphs, ligatures, special casing such as the sharp s) plus pinned checksums over every
 #          non-surrogate code point
-# exercises: 05-stdlib/modules.md's `str` row
+# exercises: 05-stdlib/scope-triage.md
 #
 # The literals are what CPython 3.14.0 computes (Unicode 16.0.0); the harness oracle re-runs the file under CPython too.
 

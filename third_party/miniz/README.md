@@ -7,7 +7,7 @@ unmodified except for this README and the CMake wiring in `CMakeLists.txt`.
 
 ## Why vendored (not a submodule, not fetched at build time)
 
-`docs/05-stdlib/modules.md`'s `zlib` row: NatPy's `zlib` module needs a
+`runtime/python/natpy_stdlib/zlib.py`: NatPy's `zlib` module needs a
 zlib-API-compatible DEFLATE implementation. No system `zlib` is used (no
 `find_package(ZLIB)`) so every CI worker (macOS/Linux/Windows) gets
 identical behavior without a new external system package dependency.

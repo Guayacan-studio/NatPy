@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: locale -- the LC_* categories, setlocale/getlocale in the "C" locale, getdefaultlocale from the
 #   environment, normalize of the encoding spelling and the fixed UTF-8 preferred encoding
-# exercises: 05-stdlib/modules.md's `locale` row
+# exercises: runtime/python/natpy_stdlib/locale.py
 
 from __future__ import annotations
 import locale

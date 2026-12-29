@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 
-# `Base`'s own `__init__` is keyword-only-only (mirrors a real-world UI `Panel`-style base
+# `Base`'s own `__init__` is keyword-only-only (a UI `Panel`-style base
 # whose entire constructor is `*`-only kwargs) -- the shape that exposed a regression where
 # `Mid`'s own kwonly params were bundled into a packed `__kw` struct parameter on the
 # `__vbase_arg_*` helper's DECLARATION (emit_header.cpp's collect_vbase_arg_helper_specs),

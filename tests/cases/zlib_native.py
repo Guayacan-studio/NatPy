@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: zlib.compress/decompress limits that differ from CPython -- gzip wrappers (wbits 16..31) and the
 #   auto-detect forms (32+) are `zlib.error` here, where CPython supports them
-# exercises: 05-stdlib/modules.md's `zlib` row
+# exercises: runtime/python/natpy_stdlib/zlib.py
 
 from __future__ import annotations
 import zlib

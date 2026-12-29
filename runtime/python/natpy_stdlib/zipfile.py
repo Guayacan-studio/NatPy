@@ -1,49 +1,34 @@
-"""zipfile -- read-only ZIP archive access, scoped to a real game's real use.
+"""zipfile -- read-only ZIP archive access, scoped to its common use.
 
-docs/05-stdlib/modules.md's `zipfile` row. Unlike most stdlib modules here,
-CPython's `zipfile` has no single C primitive to bind against -- it is
+Unlike most stdlib modules here, CPython's `zipfile` has no single C primitive to bind against -- it is
 built from scratch in ordinary NatPy Python, the same way as `struct.py`,
 over the two building blocks that already exist: `struct` (binary header
 packing/unpacking) and `zlib` (`crc32`/one-shot raw-DEFLATE `decompress`,
 `natpy_stdlib/zlib.py`, whose own docstring already anticipated this:
 "the format ZIP archive members actually store, so
-`zlib.decompress(member_bytes, -15)` is the shape `engine/zipfile.py`
+`zlib.decompress(member_bytes, -15)` is the shape a reader
 needs").
 
-Scope, deliberately narrow -- derived from a real game's actual (and only)
-consumer, `game/engine/datafile.py`, and from how its one real archive
-(`assets.pak`) is produced (`builder/utils.py::make_archive_with_password`,
-which runs on the *host* machine under real CPython, never through this
-module):
+Scope, deliberately narrow: a program reading an asset archive that was
+built ahead of time by another tool (under CPython, say).
 
-- **Read-only.** No `write`/`writestr`, no write-mode constructor --
-  `Loader._open` (a real game's only caller reachable through `DataFile`)
-  already rejects any non-`"r"` mode before it would ever reach here, so a
-  write path would be permanently dead code.
-- **`ZIP_STORED` and `ZIP_DEFLATED` only.** `make_archive_with_password`
-  hardcodes `ZIP_DEFLATED` (method 8) for every member; `ZIP_STORED` is
-  supported too since it is the trivial pass-through case, but
-  `ZIP_BZIP2`/`ZIP_LZMA` are not implemented -- no known producer ever
-  emits them.
-- **No zip64.** `make_archive_with_password` never emits a zip64
-  end-of-central-directory record or locator, so this module parses only
-  the plain (< 4 GiB, < 65535 entries, no archive comment) end-of-central-
-  directory record.
-- **Traditional ZipCrypto password decryption only** (`setpassword`),
-  matching `make_archive_with_password`'s own `_ZipCrypto` encryptor --
+- **Read-only.** No `write`/`writestr`, no write-mode constructor.
+- **`ZIP_STORED` and `ZIP_DEFLATED` only.** `ZIP_BZIP2`/`ZIP_LZMA` are not
+  implemented.
+- **No zip64.** This module parses only the plain (< 4 GiB, < 65535
+  entries, no archive comment) end-of-central-directory record, not the
+  zip64 record or locator.
+- **Traditional ZipCrypto password decryption only** (`setpassword`) --
   no AES.
 - **Filenames are always decoded as UTF-8**, regardless of the general-
-  purpose "language encoding" flag bit -- `make_archive_with_password`
-  never sets that bit, and every real member name it writes is a plain
-  ASCII relative path, which decodes identically under UTF-8 or cp437
-  anyway. A cp437 codec is not implemented.
+  purpose "language encoding" flag bit: an ASCII name decodes identically
+  under UTF-8 or cp437, and a cp437 codec is not implemented.
 - **Each member is decompressed in one shot** on `open()`, not streamed --
   `zlib.decompress` is one-shot only (no `decompressobj`/`.flush()`
-  protocol), which fits `assets.pak` members (individual game assets, not
-  multi-gigabyte streams). The returned file object is a real `RawIOBase`
-  (so a real game's own `BufferedReader`/`BufferedRandom`/`TextIOWrapper`
-  wrapping in `datafile.py` keeps working) backed by the fully-decompressed
-  bytes in memory, supporting `read`/`seek`/`tell`.
+  protocol), which fits individual assets, not multi-gigabyte streams. The
+  returned file object is a real `RawIOBase` (so a `BufferedReader`/
+  `BufferedRandom`/`TextIOWrapper` can wrap it) backed by the
+  fully-decompressed bytes in memory, supporting `read`/`seek`/`tell`.
 """
 from __future__ import annotations
 
@@ -100,8 +85,7 @@ class ZipInfo:
 
 
 # ============================================================
-# Traditional ZipCrypto decryption -- mirrors builder/utils.py's `_ZipCrypto`
-# encryptor (both sides of the same well-known, non-cryptographically-strong
+# Traditional ZipCrypto decryption (the well-known, non-cryptographically-strong
 # ZIP algorithm; see PKWARE's APPNOTE.TXT §6.1).
 # ============================================================
 

@@ -31,7 +31,7 @@ function's own docstring for the detail:
   sequence of iterables that is already in hand.
 - **No `@overload`-based arity dispatch.** `typing.overload` is a true no-op
   in NatPy (registration-time skip, no multi-arity binding) -- see
-  docs/05-stdlib/modules.md's `typing` row. `islice` reimplements CPython's
+  `typing.py`. `islice` reimplements CPython's
   own 2/3/4-positional-argument dispatch **by hand**, with plain defaulted
   parameters, rather than `@overload` -- observably identical to CPython for
   positional calls, None included.

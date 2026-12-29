@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: random.Random class invariants (independent streams, ranges, shuffle/sample multisets) plus the
 #   NatPy-only boundary of getrandbits
-# exercises: docs/05-stdlib/modules.md `random` row
+# exercises: runtime/python/natpy_stdlib/random.py
 #
 # `native-only` because `getrandbits(64)` raises `ValueError` here (NatPy's `int` is a signed 64-bit integer, so no
 # `k` above 63 can yield a guaranteed non-negative result) while CPython's arbitrary-precision `int` returns a

@@ -2,7 +2,7 @@
 # summary: itertools product/permutations/combinations/combinations_with_replacement/takewhile/dropwhile/
 #          filterfalse/compress/pairwise/batched/starmap/zip_longest/accumulate/chain_from_iterable against the CPython
 #          oracle: the order of results, empty inputs, r larger than the input, repeat, strict batches
-# exercises: 05-stdlib/modules.md's `itertools` row
+# exercises: runtime/python/natpy_stdlib/itertools.py
 #
 # The expected lists are what a live CPython computes. NatPy's spellings that differ from CPython's are tested in
 # `itertools_native.py`: `chain.from_iterable` is `chain_from_iterable`, and `accumulate` / `zip_longest` need their

@@ -1,8 +1,7 @@
 from __future__ import annotations
 from typing import Final
 
-# Mirrors a real game's FrameworkElement.__init__(max_width: int = _INT_H_MAX) --
-# framework_element.py's own module-level Final constant.
+# The module-level Final constant that `Base.__init__`'s `max_width` defaults to.
 _INT_H_MAX: Final[int] = 1073741823
 
 

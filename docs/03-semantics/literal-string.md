@@ -74,10 +74,10 @@ carried across statements the way mypy's own PEP 675 support does. A
 *parameter* declared `LiteralString`, and the expression bound to it at
 each call, are checked.
 
-This is a deliberate scope cut, not an oversight: the motivating caller
-(a real game's `localization.py::translate(msg: LiteralString, ...)`) never
-needs a `LiteralString`-typed local reassigned across control flow --
-every real call site passes a literal expression directly at the call.
+This is a deliberate scope cut, not an oversight: the motivating shape (a
+`translate(msg: LiteralString, ...)` function) never needs a
+`LiteralString`-typed local reassigned across control flow -- its call
+sites pass a literal expression directly at the call.
 Extending this to a full dataflow lattice (matching mypy's complete PEP
 675 implementation) is a larger, separate effort; revisit if a real
 caller needs it.

@@ -1,7 +1,6 @@
 # Portions derived from CPython 3.14 (Lib/pathlib/_local.py), Copyright (c) 2001 Python Software Foundation;
 # All Rights Reserved. Used under the PSF License Agreement Version 2: see NOTICE.
-"""pathlib -- object-oriented filesystem paths (docs/05-stdlib/modules.md's
-Wave 3 `pathlib` row).
+"""pathlib -- object-oriented filesystem paths.
 
 
 ``Path`` is a thin object-oriented wrapper over ``os.path``
@@ -34,8 +33,8 @@ path object (``__truediv__``, ``.parent``, ``.parents``, ``.with_name``,
 concrete subclass ``self`` actually is", so ``PurePosixPath``/
 ``PureWindowsPath`` deliberately keep the older, narrower scope (an opaque
 string-backed identifier: build it, compare it, ``str()`` it) while
-``Path`` gets the full CPython-realistic surface -- the only class real
-callers (``a real game``) actually need this from.
+``Path`` gets the full CPython-realistic surface -- the only class callers
+usually need it from.
 
 Deliberate deviations from CPython, all forced by what ``os``/``os.path``
 themselves can and can't do (see their own module docstrings):

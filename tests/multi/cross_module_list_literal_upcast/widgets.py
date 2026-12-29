@@ -1,7 +1,7 @@
 # The base type, its subtypes, and the `list[Base]`-taking API all live in a
-# DIFFERENT module from the call sites in main.py -- the shape a real game's UI
-# tree has (`Panel(children=[Button(...), TextBlock(...)])` across engine
-# modules), which used to need `[cast(UIElement, x), ...]` per element.
+# DIFFERENT module from the call sites in main.py -- the shape of a UI tree
+# (`Panel(children=[Button(...), Label(...)])`), which needs no `cast` per
+# element.
 from __future__ import annotations
 
 

@@ -9,8 +9,7 @@
 #   back to plain (nonexistent) field-access codegen: a real C++ build error ("no member named
 #   'extra' in 'Derived'") even though `Derived` genuinely declares that `@property`. An ordinary
 #   narrowed local (not `self`) never hit this, since it already goes through `scopes_` --
-#   confirmed here too (`describe_child`) as the working comparison case. Matches a real game's
-#   documented `me: IGameNode = self` alias workaround (NATPY_MIGRATION.md).
+#   confirmed here too (`describe_child`) as the working comparison case.
 from __future__ import annotations
 from test_registry import ITestRegistry
 

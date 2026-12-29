@@ -40,6 +40,8 @@
 namespace NatPy {
 namespace builtins {
 class str;
+template <typename T>
+class _Set;
 }
 namespace rt {
 
@@ -177,6 +179,27 @@ struct natpy_type_id_trait<std::unordered_set<K, H, E, A>> {
 };
 
 // ---- Compile-time layout ------------------------------------------------------------------------------------------
+
+// A class whose items `==` and json read: a builtin container, or a mapping or set of the user's own.
+template <typename T>
+T natpy_set_item(NatPy::builtins::_Set<T>* set);
+template <typename D>
+concept NatpyPutsItems = requires(D& x, NatpyItemSink& sink) { x.natpy_put_items(sink); };
+template <typename D>
+concept NatpyHasItems = NatpyPutsItems<D> || requires(D* x) { natpy_set_item(x); };
+// Whether a `D` puts its items: what a class written in C++ (`Own`) does by itself, any other through the protocol.
+template <typename D, bool Own>
+concept NatpyPutsItemsAs = (Own && requires(D& x, NatpyItemSink& sink) { x.natpy_own_items(sink); }) ||
+                           (!Own && NatpyHasItems<D>);
+template <typename D>
+NatpyItems natpy_items_into(D& x, NatpyItemSink& sink) {
+    if constexpr (NatpyPutsItems<D>) {
+        return x.natpy_put_items(sink);
+    } else {
+        for (auto it = x.__iter__(); it->__next__();) natpy_put_item(sink, it->__value__());
+        return NatpyItems::Set;
+    }
+}
 
 namespace ti_detail {
 
@@ -457,7 +480,8 @@ struct dyn_entries {
         else return natpy_eq_answer(d(self), other);
     }
     static constexpr bool eq_is_identity =
-        !own && !requires(D& x, const Ref<D>& o) { { natpy_call_eq(x, o) } -> std::convertible_to<bool>; };
+        !own && !requires(D& x, const Ref<D>& o) { { natpy_call_eq(x, o) } -> std::convertible_to<bool>; } &&
+        !NatpyHasItems<D>;
     static constexpr bool eq_takes_none = [] {
         if constexpr (own) return !is_number_box<D>();
         else return NatpyEqTakesNone<D>;
@@ -475,10 +499,9 @@ struct dyn_entries {
     static constexpr bool has_truthy = own || requires(D& x) { x.__bool__(); } || requires(D& x) { x.__len__(); };
     static NatpyItems items(void* self, NatpyItemSink& sink) {
         if constexpr (own) return d(self)->natpy_own_items(sink);
-        else return d(self)->natpy_put_items(sink);
+        else return natpy_items_into(*d(self), sink);
     }
-    static constexpr bool has_items = own ? requires(D& x, NatpyItemSink& sink) { x.natpy_own_items(sink); }
-                                          : requires(D& x, NatpyItemSink& sink) { x.natpy_put_items(sink); };
+    static constexpr bool has_items = NatpyPutsItemsAs<D, own>;
 };
 
 // `D`'s comparison dunders for NatpyDynOps::compare: each called with `other` as the class its parameter names.

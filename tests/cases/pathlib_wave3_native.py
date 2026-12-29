@@ -2,7 +2,7 @@
 # summary: pathlib deviation from CPython with no oracle-differential equivalent: PureWindowsPath behaves like
 #          PurePosixPath (no real ntpath in NatPy; real CPython's PureWindowsPath always uses backslashes,
 #          regardless of host OS)
-# exercises: 05-stdlib/modules.md's `pathlib` row
+# exercises: runtime/python/natpy_stdlib/pathlib.py
 
 from __future__ import annotations
 from pathlib import PureWindowsPath

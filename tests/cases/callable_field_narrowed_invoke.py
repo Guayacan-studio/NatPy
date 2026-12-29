@@ -2,10 +2,9 @@
 # summary: calling a narrowed `Callable[...] | None`-typed FIELD (not a local) directly inside
 #   the narrowed region -- `if self.__action: self.__action()`, and the `is not None` spelling --
 #   failed to compile: "type 'std::optional<std::function<void ()>>' does not provide a call
-#   operator". Two independent gaps, both required to make a real game's `Button.on_click`/
-#   `NumericUpDown`'s value setter restore the bare `if self.__action: self.__action()` form the
-#   PR reviewer asked for, instead of the `action = self.__action; if action is not None:
-#   action()` local-binding workaround:
+#   operator". Two independent gaps, both required for the bare
+#   `if self.__action: self.__action()` form to work without the `action = self.__action;
+#   if action is not None: action()` local binding:
 #   (1) checker.cpp's compute_narrowing only ever recognized a bare truthy narrowing test
 #   (`if x:`) for a plain `Name`, never an `Attribute` chain -- `if self.__attr:` narrowed
 #   nothing at all (no shadow declared), even though the equivalent `if self.__attr is not

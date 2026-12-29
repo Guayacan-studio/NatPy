@@ -17,7 +17,7 @@ static, monomorphized-template call model are implemented here:
 `lru_cache` and `cache` are compiler-recognized decorators (memoizing a function or an instance method of a
 non-generic reference class per argument tuple), declared below only so the imports resolve. `total_ordering`,
 `singledispatch`, `cached_property` and `partialmethod` are explicitly OUT OF SCOPE (decorator/descriptor/MRO-
-dependent; see modules.md/scope-triage.md) and are not implemented here. `wraps` is a compile-time marker
+dependent; see scope-triage.md) and are not implemented here. `wraps` is a compile-time marker
 (function-decorators.md §10), declared below only so `from functools import wraps` resolves.
 
 Usage note for `reduce` (tests in `tests/cases/functools_wave1.py`; `partial` is covered by

@@ -249,8 +249,8 @@ std::string render_class_template_params(const ClassInterface& ci, const Annotat
 // `ctx` must be threaded through (not nullptr) so the generic-args suffix's
 // own nested-arg rendering (type_mapping.cpp's guess_category_of) can look
 // up whether a subscripted generic argument is itself a `@value_type`
-// (`KeyFrameAnimationBase[Vector2F]`) -- without it, that argument defaults
-// to Reference and wrongly renders `Ref<Vector2F>`, instantiating a
+// (`Box[Vec2]`) -- without it, that argument defaults
+// to Reference and wrongly renders `Ref<Vec2>`, instantiating a
 // different (wrong) template specialization than the rest of the class's
 // own body, which resolves the same argument correctly via the AST-based path.
 std::string base_class_cpp_name(const ResolvedBase& b, const std::string& current_module,
@@ -3168,6 +3168,11 @@ void emit_enum_struct(std::ostringstream& out, const ClassInterface& ci, const A
         if (!is_static_like) out << " const";
         if (emits_noexcept(m)) out << " noexcept";
         out << ";\n";
+        // Two members, as the runtime compares the elements of a container.
+        if (m.name == "__eq__" && m.params.at(0).type.id.name != ci.name) {
+            out << "    bool operator==(const " << ci.name << "& other) const { return operator==(NatPy::rt::natpy_convert_elem<"
+                << cpp_storage_type(m.params[0].type, current_module, &ctx) << ">(other)); }\n";
+        }
     }
 
     // Member constants and `__members__` are plain, non-static fields of the
@@ -4265,8 +4270,7 @@ void emit_variance_view(std::ostringstream& out, const ClassInterface& ci, const
 
 // Same-module value-type class names that `ci`'s own field storage or any of its
 // methods' in-class default-argument declarations require to already be a complete
-// type (known-gaps.md, "Optional[value_type] parameter default on a METHOD hits a
-// header-ordering bug"): a plain field of another value type embeds it directly (C++
+// type: a plain field of another value type embeds it directly (C++
 // needs its size right there, not deferred), and a same-module value-type parameter
 // default on a method declared inside the class body (whether the bare type or
 // Optional[T], which renders as `std::optional<T> p = std::nullopt`) is only checked

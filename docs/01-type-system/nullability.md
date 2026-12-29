@@ -209,7 +209,9 @@ narrows `x` to the nearest common class of the members' individual meets: `Anima
 tested against `(int, float)` stays the `object` it is, so an int still prints as one, and counts as a
 `float` in arithmetic, a comparison or a `float` slot (`ResolvedType::is_number`). Only the
 members' common members are available inside the branch; to use a member-specific attribute,
-test the classes one at a time. Every member must be a class (a `*` entry is rejected); a member
+test the classes one at a time. For the same reason a display of ints and floats kept in a variable with no annotation is a
+`list[object]` (`x = [1.5, 2]` prints as CPython's does): arithmetic on its items is a compile error, and
+`x: list[float] = [1.5, 2]` makes them floats. Every member of the tuple must be a class (a `*` entry is rejected); a member
 with no meet with `x`'s type (for example a bare `list`) leaves `x` un-narrowed. The false
 branch narrows nothing.
 

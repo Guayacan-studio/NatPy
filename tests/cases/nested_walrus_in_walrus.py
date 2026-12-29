@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: a walrus (`:=`) target assigned inside a call argument, where that call is itself
 #   nested inside the argument of ANOTHER walrus-assigning call, both inside a
-#   super().__init__() argument -- matches a real game's button.py
+#   super().__init__() argument:
 #   `super().__init__(..., children=[outline := Panel(..., children=[selector_img :=
 #   Image(...)])])`. Each walrus target is read again afterward as an ordinary local in the
 #   rest of the constructor body, and must be the SAME object used inside the outer target's

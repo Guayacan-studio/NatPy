@@ -4,7 +4,7 @@
 #   real io.TextIOWrapper instances. Oracle-differential: both runs are on
 #   the same 64-bit OS, so every assertion below holds identically under a
 #   real python3.
-# exercises: 05-stdlib/modules.md's `sys` row (Wave 4)
+# exercises: runtime/python/natpy_stdlib/sys.py
 
 from __future__ import annotations
 import sys

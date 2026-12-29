@@ -40,7 +40,7 @@ class NestedOwner:
     picked_len: int
 
     def __init__(self, callback: Callable[[NestedOwner], Elem] | None = None) -> None:
-        # Deeper trigger matching the real-world shape: `self` passed to a Callable call
+        # Deeper trigger: `self` passed to a Callable call
         # nested inside a conditional expression, inside a list literal, inside another
         # (real, resolved-signature) function's own call argument. Stored as a primitive
         # (not a reference-typed field) to keep this fixture isolated to the self-boxing

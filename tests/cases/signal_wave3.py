@@ -2,7 +2,7 @@
 # summary: signal -- the six ISO C signal numbers (SIGABRT/SIGFPE/SIGILL/
 #          SIGINT/SIGSEGV/SIGTERM), the POSIX-and-Windows intersection.
 #          Real CPython `signal` attributes, so oracle-differential.
-# exercises: 05-stdlib/modules.md's `signal` row
+# exercises: runtime/python/natpy_stdlib/signal.py
 
 from __future__ import annotations
 from signal import SIGABRT, SIGFPE, SIGILL, SIGINT, SIGSEGV, SIGTERM

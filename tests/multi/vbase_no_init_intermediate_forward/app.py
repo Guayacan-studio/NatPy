@@ -4,12 +4,10 @@ from focus_mod import IFocusManager
 
 
 # Cross-module concrete subclass with its own __init__ making a BARE super().__init__()
-# call -- mirrors PresentationHostNode(IFocusManager) in
-# game/engine/nodes/presentation_host_node.py. This exercises the
-# no-own-__init__ intermediate hop (IFocusManager) together with a real subclass's own
-# constructor forwarding through it to GameNode2D's further virtual ancestor,
-# IGameNode2D -- the deep-chain walk fa6a688 fixed, now also covering a no-__init__ class
-# that is itself directly instantiated with real arguments.
+# call. This exercises the no-own-__init__ intermediate hop (IFocusManager) together with
+# a real subclass's own constructor forwarding through it to GameNode2D's further virtual
+# ancestor, IGameNode2D -- the deep-chain walk, also covering a no-__init__ class that is
+# itself directly instantiated with real arguments.
 class ConcreteFocusManager(IFocusManager):
     def __init__(self) -> None:
         super().__init__()

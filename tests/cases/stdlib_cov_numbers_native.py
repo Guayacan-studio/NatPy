@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: math over cython.float, math.round, the edges of a 64-bit int, and time and datetime where NatPy's own
 #   shapes differ from CPython's (struct_time's constructor, utcnow)
-# exercises: 05-stdlib/modules.md's `math`, `time` and `datetime` rows, 01-type-system/primitives.md
+# exercises: runtime/python/natpy_stdlib/math.py, runtime/python/natpy_stdlib/time.py, runtime/python/natpy_stdlib/datetime.py, 01-type-system/primitives.md
 
 from __future__ import annotations
 import math

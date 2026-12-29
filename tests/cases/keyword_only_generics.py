@@ -15,7 +15,7 @@
 #   call-site spelling exists for that struct's own template argument when
 #   the parameter is omitted) -- verified here to still produce correct
 #   results via the pre-existing "keyword-only params are just trailing
-#   default params" fallback lowering (known-gaps.md #5). Explicit call-site type
+#   default params" fallback lowering. Explicit call-site type
 #   instantiation (`f[T](...)`) combined with keyword-only args is covered
 #   separately in keyword_only_generics_explicit.py (kind=native-only --
 #   `f[T](...)` isn't valid against a real CPython function object).

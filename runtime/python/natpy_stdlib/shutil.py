@@ -1,4 +1,4 @@
-"""shutil -- high-level file operations (docs/05-stdlib/modules.md's `shutil` row).
+"""shutil -- high-level file operations.
 
 Copying, moving and removing files and directory trees, plus ``which``, in
 ordinary NatPy Python over `os` and `io`: ``copyfileobj``, ``copyfile``,

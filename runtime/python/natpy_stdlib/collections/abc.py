@@ -22,6 +22,9 @@ from builtins import (
     _MutableMapping as MutableMapping,
     _Set as Set,
     _MutableSet as MutableSet,
+    _KeysView as KeysView,
+    _ItemsView as ItemsView,
+    _ValuesView as ValuesView,
 )
 
 # `_Generator` (builtins.py) is deliberately not re-exported: NatPy's is a

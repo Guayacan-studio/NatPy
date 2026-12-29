@@ -1,6 +1,6 @@
 #pragma once
 
-// The byte-level half of `json.py` (docs/05-stdlib/modules.md): escaping and unescaping strings, and converting
+// The byte-level half of `json.py`: escaping and unescaping strings, and converting
 // numbers, straight between UTF-8 text and one buffer, with no `str` allocated per character or fragment. Everything
 // that is Python-shaped -- options, hooks, containers, error messages -- stays in `json.py`; nothing here names a
 // generated type.

@@ -4,7 +4,7 @@
 #   calls pinned against the Unix epoch (gmtime(0) is 1970-01-01 Thu).
 #   Oracle-differential: no wall-clock exact values are asserted; the
 #   epoch-relative facts are identical under a real python3.
-# exercises: 05-stdlib/modules.md's `time` row (landed early for Wave 4)
+# exercises: runtime/python/natpy_stdlib/time.py
 
 from __future__ import annotations
 import time

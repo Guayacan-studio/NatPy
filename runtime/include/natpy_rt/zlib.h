@@ -1,7 +1,7 @@
 #pragma once
 
 // Thin glue over vendored miniz (third_party/miniz/, see its README.md) --
-// the primitives `zlib.py` needs (docs/05-stdlib/modules.md's `zlib` row): the
+// the primitives `zlib.py` needs (runtime/python/natpy_stdlib/zlib.py): the
 // CRC-32 and Adler-32 checksums, and one-shot DEFLATE/zlib-stream compression and
 // decompression. This header stays thin/generic like the rest of natpy_rt/ (no
 // dependency on any generated stdlib class, per cpp-glue.md) -- `data`

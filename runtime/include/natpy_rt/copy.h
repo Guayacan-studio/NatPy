@@ -1,6 +1,6 @@
 #pragma once
 // What `copy.deepcopy` and the `dataclasses` functions check and remember about the objects they rebuild
-// (01-type-system/dataclasses.md §7, 05-stdlib/modules.md's `copy` row).
+// (01-type-system/dataclasses.md §7, runtime/python/natpy_stdlib/copy.py).
 
 #include <string>
 #include <unordered_map>

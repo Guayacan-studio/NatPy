@@ -1,4 +1,4 @@
-"""array -- packed, typed numeric buffers (05-stdlib/modules.md's `array` row).
+"""array -- packed, typed numeric buffers.
 
 Real CPython's ``array.array`` is a *single* class whose element C type is
 picked at runtime from a one-character typecode string (``'b'``, ``'B'``,

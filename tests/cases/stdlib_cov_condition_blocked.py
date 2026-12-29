@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: Condition.wait() and wait_for() without a timeout, called before anyone notifies: the thread sleeps, and
 #          wait_for() sleeps again when it wakes and its predicate is still false.
-# exercises: 05-stdlib/modules.md's `threading` row; docs/03-semantics/concurrency.md
+# exercises: runtime/python/natpy_stdlib/threading.py; docs/03-semantics/concurrency.md
 
 from __future__ import annotations
 

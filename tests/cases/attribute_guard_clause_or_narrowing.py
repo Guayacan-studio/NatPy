@@ -7,9 +7,8 @@
 #   compute_narrowing_if_false previously had no `BoolOp` handling at all (only `Compare`/
 #   `UnaryOp`), so this whole family of guard clauses never narrowed anything, even though the
 #   equivalent single-condition `if not self.__attr: return` (attribute_guard_clause_narrowing.py)
-#   already did. Reproduces a real game's image_brush.py::_prepare_image regression, which is
-#   shaped exactly like `resolve` below (`if not self.image or self.image.get_size() == (0, 0):
-#   return None`).
+#   already did. The shape is `resolve` below (`if not self.image or self.image.get_size() ==
+#   (0, 0): return None`).
 # exercises: nullability.md
 from __future__ import annotations
 from test_registry import ITestRegistry
@@ -35,7 +34,7 @@ class OrGuard:
     def __init__(self, image: Surface | None) -> None:
         self.__image = image
 
-    # The exact image_brush.py shape: `not self.__image` (a UnaryOp-Not truthy check this
+    # The shape: `not self.__image` (a UnaryOp-Not truthy check this
     # function already handles alone) `or`-ed with an unrelated Compare on the SAME attribute's
     # method result -- only the first disjunct's proof (self.__image is truthy/non-None once the
     # whole `or` is false) needs to survive into the rest of the function.

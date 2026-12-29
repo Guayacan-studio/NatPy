@@ -7,7 +7,7 @@
 #   written to a real file on disk and read back through this module --
 #   genuinely differential, since real CPython's zipfile can open the exact
 #   same bytes.
-# exercises: 05-stdlib/modules.md's `zipfile` row (new module)
+# exercises: runtime/python/natpy_stdlib/zipfile.py (new module)
 
 from __future__ import annotations
 import os
@@ -23,10 +23,9 @@ _ENCRYPTED_ZIP_PATH: str = "_zipfile_wave1_encrypted_" + _TEST_TAG + ".zip"
 _BOGUS_ZIP_PATH: str = "_zipfile_wave1_bogus_" + _TEST_TAG + ".zip"
 
 # A 3-member archive (STORED + DEFLATED + an empty STORED member), built by
-# a real `python3` session running the same header-writing algorithm as
-# `builder/utils.py::make_archive_with_password` (minus its encryption
-# step) and verified there to open correctly under real CPython's own
-# `zipfile.ZipFile`. Members: "hello.txt" (STORED, b"Hello, NatPy!"),
+# a real `python3` session that writes the headers itself, and verified there
+# to open correctly under real CPython's own `zipfile.ZipFile`. Members:
+# "hello.txt" (STORED, b"Hello, NatPy!"),
 # "data.bin" (DEFLATED, 900 repeated bytes), "empty.txt" (STORED, b"").
 PLAIN_ZIP: bytes = b'PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\xd6\x01\xd5\x80\r\x00\x00\x00\r\x00\x00\x00\t\x00\x00\x00hello.txtHello, NatPy!PK\x03\x04\x14\x00\x00\x00\x08\x00\x00\x00\x00\x00\xe6Jf\xb07\x00\x00\x00\x84\x03\x00\x00\x08\x00\x00\x00data.bin\x0b\xc9HU(,\xcdL\xceVH*\xca/\xcfSH\xcb\xafP\xc8*\xcd-(V\xc8/K-R(\x01J\xe7$VU*\xa4\xe4\xa7\xeb)\x84\x8c*\x1eU<\xaa\x98\xda\x8a\x01PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\t\x00\x00\x00empty.txtPK\x01\x02\x14\x00\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\xd6\x01\xd5\x80\r\x00\x00\x00\r\x00\x00\x00\t\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00hello.txtPK\x01\x02\x14\x00\x14\x00\x00\x00\x08\x00\x00\x00\x00\x00\xe6Jf\xb07\x00\x00\x00\x84\x03\x00\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x004\x00\x00\x00data.binPK\x01\x02\x14\x00\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\t\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x91\x00\x00\x00empty.txtPK\x05\x06\x00\x00\x00\x00\x03\x00\x03\x00\xa4\x00\x00\x00\xb8\x00\x00\x00\x00\x00'
 
@@ -36,9 +35,8 @@ PLAIN_ZIP: bytes = b'PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\xd6\x01\
 _DATA_BIN_CONTENT: bytes = b"The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. "
 
 # A 1-member archive, "secret.txt" -> b"top secret asset bytes", DEFLATED
-# and traditional-ZipCrypto-encrypted with password b"test-pw-123" --
-# mirrors `make_archive_with_password`'s exact on-disk shape (local file
-# header general-purpose flag bit 0 set, 12-byte encryption header
+# and traditional-ZipCrypto-encrypted with password b"test-pw-123" (local
+# file header general-purpose flag bit 0 set, 12-byte encryption header
 # prepended to the compressed payload). Also verified against real
 # CPython's `zipfile.ZipFile.setpassword`/`.read()` before being embedded
 # here as a literal.

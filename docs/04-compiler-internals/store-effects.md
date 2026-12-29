@@ -180,7 +180,7 @@ call is copied: a `std::function` copy, which copies the closure's captures
 its output: no `natpy_copy` is emitted for a read, a receiver, a borrowed argument or a callee (`pin_read`,
 `pin_callee` stay unset), and an evaluation-order hoist of a handle read borrows instead of copying, so the C++
 is what the compiler emitted before this pass for those reads. It exists for
-code whose hot paths cannot afford the copies (measured 1-2% of a frame in a real game) and that is known not to
+code whose hot paths cannot afford the copies (measured 1-2% of an object-heavy frame loop) and that is known not to
 hit the hazard.
 
 **It is unsafe by definition.** A program that depends on a pin gets the use-after-free of

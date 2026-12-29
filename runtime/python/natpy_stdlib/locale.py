@@ -1,4 +1,4 @@
-"""locale -- the process locale and the user's default (docs/05-stdlib/modules.md's `locale` row).
+"""locale -- the process locale and the user's default.
 
 The small, commonly used part of CPython's `locale`: the ``LC_*``
 categories, ``setlocale`` (the C library's), ``getlocale``,

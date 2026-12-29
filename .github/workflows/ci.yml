@@ -35,41 +35,38 @@ jobs:
       - run: python tools/coverage_gate.py self-test
       - run: python tests/harness/run_tests.py --oracle-only
 
-  # Each of these jobs also measures what its tests cover (coverage=1), and `coverage` below judges their union.
-  test:
-    name: Test (${{ matrix.name }})
+  # The battery of each platform, in parts that run at the same time on a machine each (test_part, testing.md §9). They
+  # also measure what the tests cover (coverage=1): `test` below joins a platform's parts, and `coverage` the platforms.
+  battery:
+    name: Battery (${{ matrix.platform.id }}, ${{ matrix.part }} of 3)
     needs: quick
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 350
-    continue-on-error: ${{ matrix.informative }}
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 180
+    continue-on-error: ${{ matrix.platform.informative }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Windows x64, LLVM-mingw
-            id: windows
+        part: [1, 2, 3]
+        platform:
+          - id: windows
             runner: windows-2025
             scons: target_platform=windows-desktop toolchain=mingw coverage=1
             cross: web_smoke
             informative: false
-          - name: macOS arm64, Apple Clang
-            id: macos
+          - id: macos
             runner: macos-15
             scons: target_platform=macos-desktop toolchain=clang coverage=1
             cross: stdlib_wheels stdlib_variants=ios-*-o0
-            # Judges its own platform too: this job is required to merge, whatever becomes of the union's.
-            coverage: true
             informative: false
           # Nothing is released for Linux yet, so a failure is reported without failing the run.
-          - name: Linux x64, Clang 19
-            id: linux
+          - id: linux
             runner: ubuntu-24.04
             scons: target_platform=linux-desktop coverage=1
             cross: ""
             informative: true
     env:
-      SCONS_ARGS: ${{ matrix.scons }}
-      CROSS: ${{ matrix.cross }}
+      SCONS_ARGS: ${{ matrix.platform.scons }}
+      CROSS: ${{ matrix.platform.cross }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,34 +86,91 @@ jobs:
         run: scons $SCONS_ARGS mode=testing
       - name: Test
         id: test
-        run: scons -k test $SCONS_ARGS mode=testing   # -k: one run shows every failure
+        run: |
+          # A machine that runs out of memory dies without a word, so its log says how much there was.
+          if [ "$RUNNER_OS" = Linux ]; then
+            while sleep 20; do
+              echo "memory: $(free -m | awk '/^Mem/ {print $7}') MiB left;" $(ps -eo rss=,comm= --sort=-rss | head -4)
+            done &
+          fi
+          scons -k test $SCONS_ARGS mode=testing test_part=${{ matrix.part }}/3   # -k: one run shows every failure
       # The targets this machine compiles for but cannot run in the fixture battery: iOS, and the browser under Node.
       - name: Cross targets
-        if: matrix.cross != ''
+        if: matrix.platform.cross != '' && matrix.part == 2
         run: |
           set -f                # stdlib_variants holds patterns for SCons, not for the shell
           rm -rf build/scons/testing-*/test-work
           scons $CROSS $SCONS_ARGS mode=testing
+      # `test` reads how this job ended from here: `needs` only tells how all the machines did together.
+      - name: Collect the result
+        if: ${{ !cancelled() && steps.test.outcome == 'success' }}
+        run: |
+          mkdir part
+          cp build/scons/testing-*-coverage/coverage/measurement.json part/
+          echo "${{ job.status }}" > part/result
       - if: ${{ !cancelled() && steps.test.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: measurement-${{ matrix.id }}
-          path: build/scons/testing-*-coverage/coverage/measurement.json
+          name: measurement-${{ matrix.platform.id }}-${{ matrix.part }}
+          path: part/
+          overwrite: true       # when a failed job runs again
           retention-days: 7
-      # After the cross targets, so that untested code hides no other failure.
-      - name: Coverage of this platform
-        if: ${{ !cancelled() && matrix.coverage && steps.test.outcome == 'success' }}
-        run: python tools/coverage_gate.py check build/scons/testing-*-coverage/coverage/measurement.json --out coverage
       - name: Disk left
         if: always()
         run: df -h .
 
+  # One job per platform, whose names the ruleset of main requires. It passes only on proof that every part passed: it
+  # also runs when the parts failed, were cancelled or were skipped, since a skipped job counts as passed.
+  test:
+    name: Test (${{ matrix.name }})
+    needs: battery
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: ${{ matrix.informative }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64, LLVM-mingw
+            id: windows
+            informative: false
+          - name: macOS arm64, Apple Clang
+            id: macos
+            # Judges its own platform too: this job is required to merge, whatever becomes of the union's.
+            coverage: true
+            informative: false
+          - name: Linux x64, Clang 19
+            id: linux
+            informative: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true      # SGCL's own numbers are in its repository
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: measurement-${{ matrix.id }}-*
+          path: parts
+      - name: Every part passed
+        run: |
+          failed=0
+          for part in 1 2 3; do
+            result=$(cat "parts/measurement-${{ matrix.id }}-$part/result" 2>/dev/null || echo "failed or did not run")
+            echo "part $part: $result"
+            [ "$result" = success ] || failed=1
+          done
+          exit $failed
+      - name: Coverage of this platform
+        if: matrix.coverage
+        run: python3 tools/coverage_gate.py check parts/*/measurement.json --out coverage
+
   # Fails a change that leaves more untested, over the platforms together, than tests/coverage/baseline.txt. A platform
-  # whose job failed left no measurement: the others are judged alone, and the summary says so.
+  # with a failed part is left out: the others are judged alone, and the log says so.
   coverage:
     name: Coverage
-    needs: test
-    if: ${{ !cancelled() && needs.test.result != 'skipped' }}
+    needs: battery
+    if: ${{ !cancelled() && needs.battery.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

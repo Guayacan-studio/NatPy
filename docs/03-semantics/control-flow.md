@@ -227,11 +227,11 @@ for k, v in d.items():
 ```
 
 ```cpp
-// dict.items() is Iterator[tuple[K, V]] -> §1's general/abstract protocol path.
+// dict.items() is an ItemsView[K, V] -> §1's general/abstract protocol path.
 // (A body that cannot change the dict reads its entries in place instead: refcount-elision.md, Phase 3h.)
 {
     auto&& __iter_src = d->items();
-    auto& __it = __iter_src;
+    auto __it = __iter_src->__iter__();
     while (__it->__next__()) {
         std::tuple<Ref<builtins::str>, int64_t> __item0 = __it->__value__();
         auto __unpack1 = __item0;
@@ -689,6 +689,11 @@ an empty `list(r)`, zero iterations through a `for` or a comprehension), and it 
 loop header guards the variable-step form (`step > 0 ? i < stop : step < 0 && i > stop`), so a zero
 step with `start > stop` cannot loop forever either.
 
+**Deliberate deviation: the step after the last item must fit an `int`.** `for i in range(9223372036854775800,
+9223372036854775807, 5)` overflows its counter where CPython stops after two items: a loop whose stop is within one step of
+the 64-bit limits is undefined behavior, as any `int` overflow of the counter would be. A step of 1 or -1 has no such stop.
+Testing for it would cost every stepped loop its simple form, which the vectorizer needs.
+
 This was a deliberate choice, not an
 oversight: `range(n)` is almost certainly the single most common loop
 shape in real Python code, and paying a coroutine-frame allocation plus a
@@ -819,7 +824,9 @@ bound to it) to a `list[T]`/`set[T]`/`dict[K, V]`/`tuple`/`str`/`bytes` slot is 
 compile error ("a generator expression ... is not assignable"), as it would be for
 a real generator. A variable bound to one, and an `Iterator[T]` slot given one, hold an iterator over that list, which is
 exhausted as CPython's is. An `Iterable[T]` parameter given one directly takes the list itself, so a function that iterates
-it twice gets the items again.
+it twice gets the items again. So does a method (`s.update(h for h in xs)`): the items are all made before it takes the first
+one, a deliberate deviation that only shows where making an item and taking one affect each other -- a list is cheaper than a
+coroutine.
 
 ### 4a. Comprehensions consumed by a call
 

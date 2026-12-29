@@ -5,10 +5,9 @@
 #   nothing to substitute it with. Invisible for a call whose result is only ever used inline
 #   (`assert first_of(nums) == 10`, generics.md's own test), but a hard C++ compile error
 #   ("unknown type name 'T'") the moment the result is bound to an unannotated local, including
-#   through an IfExp ternary's branch merge (a real game's grid_panel.py `_max_size` helper:
-#   `max((d.get_size(child.desired_size) for child in cells)) if cells else 0`, reverted to a
-#   manual loop as a stopgap before this fix). Fixed generally via
-#   checker.cpp::infer_generic_return_type, which infers each type param's concrete binding from
+#   through an IfExp ternary's branch merge
+#   (`max((d.get_size(child.desired_size) for child in cells)) if cells else 0`). Fixed
+#   generally via checker.cpp::infer_generic_return_type, which infers each type param's concrete binding from
 #   the call's own already-typed, already-bound arguments (mirroring the vararg element-type
 #   inference type_and_bind_args already did) and substitutes it into the return type -- not a
 #   narrow pattern-match on the ternary shape.

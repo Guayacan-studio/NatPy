@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: os.path and pathlib on Windows paths -- drives, UNC shares, backslash input, roots -- against what ntpath /
 #   PureWindowsPath compute, spelled with "/" (NatPy's one separator); a no-op on other platforms
-# exercises: 05-stdlib/modules.md's `os.path` and `pathlib` rows
+# exercises: runtime/python/natpy_stdlib/os/path.py, runtime/python/natpy_stdlib/pathlib.py
 #
 # The expected values are ntpath's / PureWindowsPath's results with "\\" turned into "/" (isabs follows ntpath too),
 # computed by CPython 3.14. Native-only because CPython on Windows returns backslashes.

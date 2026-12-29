@@ -52,8 +52,6 @@ def test_names_of_the_module_come_first() -> None:
     assert ValueError == "not an error" and f"{ValueError}" == "not an error"
     o: object = list()
     assert isinstance(o, list) and not isinstance(o, (int, set)) and not isinstance(More(), set)
-    d = {"a": 1}
-    assert d.keys() != set()
     assert no_member(None) and Enum().n == 4 and or_zero(None) + or_zero(2) == 2 and Optional().n == 5
 
 

@@ -11,7 +11,7 @@
 #   same class to catch member-initializer-list ordering bugs. Not
 #   CPython-importable (cython.* has no real-Python meaning), same as
 #   cython_vector_data.py.
-# exercises: 01-type-system/primitives.md, 04-compiler-internals/known-gaps.md
+# exercises: 01-type-system/primitives.md
 
 import cython
 from cython.libc.stdint import uint8_t

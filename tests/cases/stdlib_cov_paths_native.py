@@ -1,7 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: the home directory when the environment names none (CPython asks the password database), and mkdir under a
 #   root that does not exist and which's extensions, which only Windows has
-# exercises: 05-stdlib/modules.md's `os.path` and `pathlib` rows
+# exercises: runtime/python/natpy_stdlib/os/path.py, runtime/python/natpy_stdlib/pathlib.py
 
 from __future__ import annotations
 import os

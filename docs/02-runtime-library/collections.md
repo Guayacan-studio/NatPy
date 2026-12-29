@@ -60,7 +60,7 @@ spelling (only local variables are exercised anywhere today); this is a
 documented, narrow gap, not an oversight. `bytes` and `bytearray` are siblings under one private
 base (`_ByteSeq(Sequence[int])`) that owns the storage and every read-only method (§8).
 
-`array[T]` (05-stdlib/modules.md's `array` row) is a separate generic class
+`array[T]` (`runtime/python/natpy_stdlib/array.py`) is a separate generic class
 (a `MutableSequence[T]`) that also backs its raw storage with a plain
 `std::vector<uint8_t>` (the same type, declared the same class-body
 `__emit_cpp__` way) rather than composing an actual `bytearray` instance --
@@ -470,7 +470,7 @@ virtual classes: `Sequence[T]`/`MutableSequence[T]`, `Mapping[K, V]`/
 `defaultdict`, `UserList` and `UserDict` follow the same rule
 ([scope-triage.md](../05-stdlib/scope-triage.md)).
 
-`array.array` ([stdlib modules.md](../05-stdlib/modules.md)) is final for the same reason: its element
+`array.array` (`runtime/python/natpy_stdlib/array.py`) is final for the same reason: its element
 store `a[i] = v` is the native non-virtual `setitem`, so subclassing it is the same compile-time error.
 
 A container's operations that CPython implements without calling another
@@ -597,6 +597,25 @@ struct PythonEquator {
 };
 ```
 
+### `keys()`, `values()` and `items()`
+
+Of a `dict` or an `OrderedDict` they give live views (`_dict_keys[K, V]`, a `KeysView[K]`, and its siblings): one can be
+kept, read again, measured with `len` and asked with `in`, and shows later changes. The views of the keys and the items are
+`collections.abc.Set`s: `==`, `<=`, `&`, `|`, `-`, `^` and `isdisjoint` take another set or view, and the algebra gives a
+`set`. None is an iterator (`next(iter(d.keys()))`).
+
+`Mapping.keys()`, `.values()` and `.items()` are declared `-> Iterable[...]`, so that a class may override them with a
+view, an iterator or a generator; what a `Mapping[K, V]` variable gives is therefore only iterated. The checker binds a
+call on a `dict` or an `OrderedDict` to `_natpy_keys` and its siblings, which name the view.
+
+### Equality across classes
+
+`dict == dict` of one type compares entries, in any order; `OrderedDict == OrderedDict` compares them in order. A class of the
+user's own that derives from `Mapping` or `Set` and declares no `__eq__` compares by its items as CPython's mixins do, which
+calls its `__iter__` and `__getitem__`. Two containers held as `object`, whatever their element types, compare the same way:
+each hands its items to a sink (`natpy_put_items`) and `natpy_container_objects_eq` compares them. (Statically typed ones:
+[operators-dunders.md §8](../03-semantics/operators-dunders.md).)
+
 ### Instantiating complex dictionaries
 
 ```python
@@ -645,6 +664,10 @@ scanned in place (`natpy_pure_eq_v`).
 
 An empty `dict` or `set` may answer without hashing the operand (libc++ does), so a user `__hash__` that raises
 may go unnoticed there.
+
+**Deliberate deviation: a key's `__hash__` and `__eq__` must not change the dict or set it is looked up in.** CPython
+notices and starts the lookup again; NatPy's goes on in storage that may be gone, undefined behavior, since noticing would
+cost every lookup of a class's keys. Lists are read live, so an `__eq__` may change the list being searched.
 
 `str` is the one container CPython restricts: `x in "abc"` requires a `str` operand and
 raises `TypeError` otherwise, so NatPy rejects a statically non-`str` operand outright.

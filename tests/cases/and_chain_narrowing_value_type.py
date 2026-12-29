@@ -3,9 +3,8 @@
 #   (unchecked `->` regardless of narrowing state) -- it hits a hard C++ compile error for a
 #   `@value_type`'s std::optional<T> representation, which has no `->`/`.` passthrough at all,
 #   because the codegen shadow decl (maybe_emit_narrowing) only ever ran for the if-BODY, never
-#   for a LATER conjunct's own attribute access within the same compound `if` condition. Mirrors
-#   a real game's real framework_element.py `measure()` guard (a `MeasureContext | None` field,
-#   `MeasureContext` a real `@value_type`).
+#   for a LATER conjunct's own attribute access within the same compound `if` condition. The shape
+#   is a `measure()` guard over a nullable `@value_type` field.
 # exercises: 02-type-system/memory-model.md, 03-semantics/control-flow.md
 
 from __future__ import annotations
@@ -29,7 +28,7 @@ class Ctx:
         self.invalid = invalid
         self.last = last
 
-    # The exact a real game `measure()` guard shape: a leading unrelated conjunct, then the
+    # The `measure()` guard shape: a leading unrelated conjunct, then the
     # `is not None` check, then a member access on the narrowed name -- all three conjuncts of
     # one compound `if`, and `last` (via `last_context`) is a nullable `@value_type`.
     def check(self, current: Size) -> bool:

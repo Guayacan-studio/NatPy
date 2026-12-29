@@ -127,7 +127,7 @@ compiler-recognized dunder: `builtins.PathLike` (re-exported as
 `str` and `os.DirEntry` implement it, and `os.fspath(x)` is a plain stdlib
 function (`return x.__fspath__()`) -- no dunder dispatch wiring in the
 compiler at all, the same shape as `Iterator.__value__`. See
-[05-stdlib/modules.md](../05-stdlib/modules.md)'s `os` row.
+`runtime/python/natpy_stdlib/os.py`.
 
 ## 3. Type conversion
 

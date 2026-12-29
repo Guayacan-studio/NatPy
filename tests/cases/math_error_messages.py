@@ -5,12 +5,12 @@
 #   infinity), the ones that kept "math domain error" (pow, fmod, remainder) and "math range error" (exp, exp2,
 #   expm1, sinh, cosh, pow, ldexp), and the fixed texts of isqrt, factorial, comb, perm, floor/ceil/trunc, fma,
 #   fsum, dist, nextafter, isclose and log's base 1
-# exercises: 05-stdlib/modules.md's `math` row
+# exercises: runtime/python/natpy_stdlib/math.py
 #
 # The expected strings are what CPython 3.14 prints; the harness oracle re-runs the file under CPython as well.
 # Not here: `log`/`log2`/`log10` of an `int` <= 0, which CPython words "expected a positive input" (no value, the
 # int may be any size) -- NatPy converts the int to `float` at the call, so its message carries the value
-# (modules.md's `math` row).
+# (natpy_stdlib/math.py).
 
 from __future__ import annotations
 import math

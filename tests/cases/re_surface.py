@@ -2,7 +2,7 @@
 # summary: re's surface that needs no matching engine, against the CPython oracle: escape() (the exact character
 #          set of CPython 3.7+), the flag constants' values, and re.Pattern / re.Match / re.error usable as names in
 #          annotations
-# exercises: 05-stdlib/modules.md's `re` row
+# exercises: runtime/python/natpy_stdlib/re.py
 #
 # There is no matching engine (see re_native.py for what calling one does); everything here is computed by CPython.
 

@@ -6,7 +6,7 @@
 #   this module's own dumps->loads round trip, decoding real-CPython-
 #   produced protocol 2 byte vectors, dump/load over io.BytesIO, and
 #   explicit rejection of REDUCE/tuple/non-str-dict-key streams.
-# exercises: 05-stdlib/modules.md's `pickle` row, 04-compiler-internals/cpp-glue.md
+# exercises: runtime/python/natpy_stdlib/pickle.py, 04-compiler-internals/cpp-glue.md
 
 from __future__ import annotations
 from typing import cast

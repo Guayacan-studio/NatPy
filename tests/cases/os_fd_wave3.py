@@ -3,7 +3,7 @@
 #          and errno->OSError classification (FileNotFoundError on a missing
 #          path, OSError on an already-closed fd), every assertion a
 #          byte-for-byte match against real-CPython `os` behavior.
-# exercises: 05-stdlib/modules.md's `os` row (Wave 3 expansion)
+# exercises: runtime/python/natpy_stdlib/os.py
 
 from __future__ import annotations
 import os

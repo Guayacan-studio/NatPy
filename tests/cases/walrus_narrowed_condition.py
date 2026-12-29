@@ -5,10 +5,9 @@
 #   argument") or, for a target reassigning an already-declared name, produced ill-typed C++
 #   (the target stayed at its un-narrowed nullable storage type inside the guarded body,
 #   because checker.cpp's compute_narrowing only ever recognized a bare `Name`/`isinstance()`
-#   test, never a `NamedExpr`, so no narrowing shadow was ever computed for it). Found via a
-#   game port: `if (quadrant := self._resolve_quadrant(...)) is not None:
-#   used_nodes.add(quadrant)`-shaped code. Exercises every mutator that takes a narrowed
-#   argument (set.add, list.append, dict[]=), a reference-category target (not just a
+#   test, never a `NamedExpr`, so no narrowing shadow was ever computed for it). The shape is
+#   `if (node := self._resolve(...)) is not None: used_nodes.add(node)`. Exercises
+#   every mutator that takes a narrowed argument (set.add, list.append, dict[]=), a reference-category target (not just a
 #   primitive), a target that reassigns an already-declared outer local, the guard-clause
 #   ("is None: return", then reading the target afterward) form, and the `while` statement's own
 #   analogue of the reassigns-a-predeclared-local shape (checker.cpp's check_if/check_assert

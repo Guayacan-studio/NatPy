@@ -30,7 +30,7 @@ class _GridAP(StrEnum):
 
 class Grid:
     # A class-body `type` alias crosses the bundle boundary (.ntpi format 26): read from a classmethod here and as
-    # `Grid.AP.member` by the consumer. The enum alias is the shape a real game's attached properties use.
+    # `Grid.AP.member` by the consumer. The enum alias is the shape attached properties use.
     type AP = _GridAP
 
     @classmethod

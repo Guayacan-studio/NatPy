@@ -49,13 +49,13 @@ class Store(MutableMapping[str, int]):
             yield k
 
     def keys(self) -> Iterator[str]:
-        return self._data.keys()
+        return iter(self._data.keys())
 
     def items(self) -> Iterator[tuple[str, int]]:
-        return self._data.items()
+        return iter(self._data.items())
 
     def values(self) -> Iterator[int]:
-        return self._data.values()
+        return iter(self._data.values())
 
 
 def fill(m: MutableMapping[str, int]) -> int:

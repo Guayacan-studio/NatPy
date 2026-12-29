@@ -3,7 +3,7 @@
 #          environ (get/[]/in/[]=/del/keys/iter/len) / chdir failure
 #          classification / getpid, every assertion against real-CPython
 #          `os` behavior (differential).
-# exercises: 05-stdlib/modules.md's `os` row (Wave 3), 05-stdlib/scope-triage.md
+# exercises: runtime/python/natpy_stdlib/os.py, 05-stdlib/scope-triage.md
 
 from __future__ import annotations
 import os

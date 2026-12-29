@@ -21,6 +21,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import linker
 from child_process import run_captured
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -66,7 +67,7 @@ def selected_part(args, parts: int) -> int | None:
 
 
 def toolchain_flag(args, with_mode: bool = True) -> list[str]:
-    """--windows-toolchain/--cxx/--ar (and the build mode's flags), forwarded to every natpy invocation."""
+    """--windows-toolchain/--cxx/--ar, the linker (and the build mode's flags), forwarded to every natpy invocation."""
     r = list(args.mode_flags.split()) if with_mode and args.mode_flags else []
     if args.windows_toolchain:
         r.extend(["--windows-toolchain", args.windows_toolchain])
@@ -74,7 +75,7 @@ def toolchain_flag(args, with_mode: bool = True) -> list[str]:
         r.extend(["--cxx", args.cxx])
     if args.ar:
         r.extend(["--ar", args.ar])
-    return r
+    return r + linker.NATPY_FLAGS
 
 
 def run_cmd(cmd: list[str], tag: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:

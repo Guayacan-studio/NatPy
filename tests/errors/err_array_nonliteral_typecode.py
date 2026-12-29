@@ -2,7 +2,7 @@
 # summary: array()'s typecode must be a string literal -- a dynamic/variable
 #   first argument is rejected at compile time (the element width is a
 #   compile-time property, not a runtime one)
-# exercises: 05-stdlib/modules.md's `array` row, sema/checker.cpp's
+# exercises: runtime/python/natpy_stdlib/array.py, sema/checker.cpp's
 #   `array(...)` literal-typecode dispatch
 # expect-error: array() requires a string-literal typecode as its first argument
 from __future__ import annotations

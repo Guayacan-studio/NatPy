@@ -1,5 +1,5 @@
 # natpy-test: kind=case expect=run
-# summary: the hot shapes of a game's soft-shape batch in one class, so the codegen features interact -- `array`
+# summary: the hot shapes of a geometry batch in one class, so the codegen features interact -- `array`
 #   element stores (native `setitem`), homogeneous constexpr `Final` tuple tables read by runtime index in
 #   `range(len(T))` loops, a deferred-nullable loop local with method calls dereferenced in place, and
 #   literal / concatenated / f-string / `from` raise forms in the same methods (values, exceptions and

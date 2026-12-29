@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: statistics against the CPython oracle: mean/fmean/geometric_mean/harmonic_mean/median(+low/high/grouped)/
 #          mode/multimode/pvariance/variance/pstdev/stdev/quantiles/covariance/correlation and StatisticsError
-# exercises: 05-stdlib/modules.md's `statistics` row
+# exercises: runtime/python/natpy_stdlib/statistics.py
 #
 # The expected values are what a live CPython computes. NatPy sums with math.fsum where CPython sums exactly as
 # fractions, so results are compared to 1e-12 relative rather than bit for bit.

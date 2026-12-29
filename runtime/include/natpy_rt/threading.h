@@ -1,6 +1,6 @@
 #pragma once
 
-// C++ glue backing `natpy_stdlib/threading.py` (05-stdlib/modules.md Wave 6).
+// C++ glue backing `natpy_stdlib/threading.py`.
 //
 // NatPy's threading model is **native OS threads** -- see
 // docs/03-semantics/concurrency.md for the full design record (why native

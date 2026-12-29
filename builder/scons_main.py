@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1220,6 +1221,13 @@ def main() -> None:
         # test_stdlib_bundle_e2e consumes this build's own stdlib bundle rather than building another one.
         harness_argv += ["--stdlib-bundle", str(directories.stdlib_bundles_dir / stdlib_support.stdlib_bundle_dirname(
             natpy_version, stdlib_support.stdlib_flavor_with_linkage(stdlib_flavor, "static")))]
+    # `test_part=K/N`: one of the N parts of the battery, for as many machines (testing.md §9). The last one has the C++
+    # unit tests.
+    test_part = ARGUMENTS.get("test_part", "1/1")
+    if re.fullmatch(r"[1-9]\d*/[1-9]\d*", test_part) is None:
+        raise SystemExit(f"test_part must be K/N, not {test_part!r}")
+    harness_argv += ["--part", test_part]
+    has_unit_tests = len(set(test_part.split("/"))) == 1
     coverage_compile_cache = directories.build_root / "compile-cache"
     if request.coverage:
         # A compile cache or a build state left by an earlier run would skip work of natpy that the profile has to see.
@@ -1283,7 +1291,11 @@ def main() -> None:
     env.Clean(test_shared_cmd, str(directories.build_root / "test-work-shared"))
 
     # --- 3b: the hand-written C++ unit tests --------------------------------
+    # The tests' linker (tests/harness/linker.py).
+    test_link_flags = (["-fuse-ld=lld"] if request.host_platform == HostPlatform.LINUX
+                       and request.toolchain == ToolchainKind.CLANG and shutil.which("ld.lld") else [])
     unit_test_env = natpy_env.Clone()
+    unit_test_env.Append(LINKFLAGS=test_link_flags)
     unit_test_obj_dir = directories.obj_dir / "unit_tests"
 
     # A source shared by several tests is compiled once: every test links the same object node.
@@ -1368,6 +1380,7 @@ def main() -> None:
             target=str(directories.output_dir / name),
             source=objects + natpy_objects[1:] + windows_resources + cpython_ast_lib,
             LIBS=link_libs,
+            LINKFLAGS=link_env["LINKFLAGS"] + test_link_flags,
         )
 
     driver_bundles_test = _link_against_natpy("driver_bundles_test")
@@ -1414,6 +1427,7 @@ def main() -> None:
     # The runtime compiles here with the RTTI setting emitted code gets (compile_rtti, runtime-type-info.md §8):
     # off except where libc++ compares exception typeinfo by address (the macOS host).
     for rt_env in (runtime_test_env_gc, runtime_test_env_no_gc):
+        rt_env.Append(LINKFLAGS=test_link_flags)
         if request.toolchain == ToolchainKind.MSVC:
             rt_env["CXXFLAGS"] = [f for f in rt_env["CXXFLAGS"] if f != "/GR"] + ["/GR-"]
         elif request.target_platform != request.target_platform.MACOS_DESKTOP:
@@ -1526,7 +1540,7 @@ def main() -> None:
     cpp_test_runs.append(wheel_support_test_cmd)
 
     env.Alias("test_cpp", cpp_test_runs)
-    test_cmd = env.Alias("test", [test_harness_cmd] + cpp_test_runs)
+    test_cmd = env.Alias("test", [test_harness_cmd] + (cpp_test_runs if has_unit_tests else []))
 
     # --- 3c: coverage (coverage=1) -------------------------------------------
     if request.coverage:
@@ -1536,7 +1550,7 @@ def main() -> None:
 
         def _measure_coverage(target, source, env):  # noqa: ANN001, ARG001
             return run_cmd([*coverage_gate, "measure", "--build", str(directories.build_root), "--cxx", cxx,
-                            "--out", measurement], cwd=repo_root, check=False, env=dict(env["ENV"])).returncode
+                            "--part", test_part, "--out", measurement], cwd=repo_root, check=False, env=dict(env["ENV"])).returncode
 
         def _coverage_gate_action(arguments: list[str]):
             def _run_coverage_gate(target, source, env):  # noqa: ANN001, ARG001

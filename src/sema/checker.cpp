@@ -202,10 +202,10 @@ bool parse_format_template(const std::string& s, int depth, std::vector<ParsedFo
 // (`self.__cache`, `cls.foo.bar`) -- generalizes narrowed_names (previously Name-only, via
 // get_id) so `self.__attr is not None`/`assert self.__attr is not None` can narrow a SECOND,
 // structurally-identical read of `self.__attr` within the same narrowed region, not just a
-// local it was first copied into (the widely-used a real game workaround: `cache = self.__cache;
-// if cache is not None: ...`). Returns nullopt for anything else (a call, subscript, or a chain
-// not rooted in a Name) -- every caller already treats an empty/absent key as "no narrowing
-// recognized here", the same best-effort contract every other narrowing shape follows.
+// local it was first copied into (`cache = self.__cache; if cache is not None: ...`). Returns
+// nullopt for anything else (a call, subscript, or a chain not rooted in a Name) -- every caller
+// already treats an empty/absent key as "no narrowing recognized here", the same best-effort
+// contract every other narrowing shape follows.
 std::optional<std::string> narrowing_key_for_expr(const AstNode& node) {
     if (node.kind() == "Name") return get_id(node);
     if (node.kind() == "Attribute") {
@@ -1964,7 +1964,7 @@ private:
         return std::nullopt;
     }
 
-    // `copy.deepcopy(x) -> T` (05-stdlib/modules.md's `copy` row,
+    // `copy.deepcopy(x) -> T` (runtime/python/natpy_stdlib/copy.py,
     // 01-type-system/dataclasses.md's field-order primitive): decides,
     // purely from `type`'s *static* shape, whether deepcopy's codegen
     // (emit_source.cpp's emit_deepcopy_value, kept in lockstep with this
@@ -2296,6 +2296,15 @@ private:
             if (awaits_type_args(a)) return true;
         }
         return false;
+    }
+
+    // What an `empty` operand takes its type from beside one of type `other`: `set()` beside a `d.keys()`, a `Set[K]`, is
+    // the `set[K]`.
+    ResolvedType compared_as(const ResolvedType& other, const ResolvedType& empty) {
+        ResolvedType want = without_none(other);
+        if (!is_set_class(empty.id)) return want;
+        want.id = find_base_instantiation(want.id, "builtins", "_Set").value_or(want.id);
+        return want;
     }
 
     static bool is_empty_tuple(const ResolvedType& t) { return is_fixed_tuple_type(t) && !t.is_generator && t.id.args.empty(); }
@@ -2873,10 +2882,9 @@ private:
         // retarget_empty_container_literal's simpler, unconditional rule (also the only one of
         // the two that understands a two-arg `dict[K, V]` target; the non-empty per-element walk
         // below stays list/set-only, a plain-dict-literal counterpart is a separate, unaddressed
-        // gap). Fixes e.g. `GridData([])` binding a bare empty `[]` argument to a
-        // `list[list[int]]` parameter (a real game's grid_data.py `copy()`), which previously left
-        // the argument as the generic `list[object]` fallback with nothing here to retarget it,
-        // since every existing call site below only ever reaches a NON-empty literal.
+        // gap). Without it a bare empty `[]` argument bound to a `list[list[int]]` parameter
+        // (`GridData([])`) would stay the generic `list[object]` fallback, since every call site
+        // below only ever reaches a NON-empty literal.
         if (node.children.empty()) {
             retarget_empty_container_literal(node, want);
             return;
@@ -3143,8 +3151,7 @@ private:
 
     // Counterpart of retarget_container_literal for a bare, no-explicit-
     // type-argument generic-container constructor CALL (`list()`/`set()`/
-    // `frozenset()`/`dict()`) rather than a `[...]`/`{...}` literal
-    // (known-gaps.md #7): checker.cpp's type_of_constructor_call_for_tid
+    // `frozenset()`/`dict()`) rather than a `[...]`/`{...}` literal: checker.cpp's type_of_constructor_call_for_tid
     // only ever fills in a bare constructor call's own element-type args
     // from a *bound argument's* resolved type (`list(some_typed_iterable)`)
     // -- a zero-argument call like plain `list()` has no such argument to
@@ -5057,7 +5064,7 @@ private:
     }
 
     // The general call-site explicit-generics mechanism (`f[T1,...](args)` /
-    // `obj.method[T1,...](args)`, known-gaps.md gap #3): `fn` is the real
+    // `obj.method[T1,...](args)`): `fn` is the real
     // callee's ResolvedFunction (already identified as a free function or a
     // method by the caller), `slice_node` is the Subscript's raw `slice`
     // AST (a single type expression, or a `Tuple` of several for 2+ type
@@ -5140,9 +5147,9 @@ private:
     // virtual call (declared `-> object | None` on the abstract `property` base -- classes-
     // inheritance.md §7 -- since the wrapped getter's own value type is erased at that interface)
     // returned/assigned into a non-nullable-declared target previously passed `--check` silently and
-    // only surfaced as a cryptic C++ conversion error from `NullableRef<T>` to `Ref<T>` (confirmed via
-    // a real build against `property_ref`-shaped source: `MyClass.age`-typed `property` field's
-    // `.__get__()` returned from a `-> object`-declared method). Defaulted to nullopt so existing call
+    // only surfaced as a cryptic C++ conversion error from `NullableRef<T>` to `Ref<T>` (a
+    // `property`-typed field holding `MyClass.age`, whose
+    // `.__get__()` is returned from a `-> object`-declared method). Defaulted to nullopt so existing call
     // sites that only ever checked the None-literal case keep their exact prior behavior.
     // An erased `IntEnum`/`StrEnum` slot accepts only that exact enum
     // (value-vs-reference.md §7). The conversion is one-way: an `IntEnum`
@@ -7432,8 +7439,7 @@ private:
                     maybe_mark_box(value_node, *return_type_stack_.back());
                     // `return list()` / `return [list() for _ in range(n)]`
                     // against a `-> list[list[T]]`-shaped declared return
-                    // type -- known-gaps.md #7's own `build_buckets_*`
-                    // repro shape returns straight from these two forms.
+                    // type.
                     retarget_value_to_target(value_node, *return_type_stack_.back());
                 }
                 node.children.push_back(std::move(value_node));
@@ -8356,7 +8362,6 @@ private:
                 // `xs: list[Base] = [Left(), Right()]` builds the literal as
                 // `list[Base]` directly -- see retarget_container_literal.
                 // `xs: list[list[int]] = list()` / `... = [list() for ...]`
-                // -- known-gaps.md #7's bare-constructor-call counterpart.
                 retarget_value_to_target(value_node, *ann_type);
             }
             node.children.push_back(std::move(value_node));
@@ -8809,7 +8814,7 @@ private:
     // sites threaded through emit_source.cpp. Marks `value_node` with the
     // view-wrapping conversion codegen must realize when applicable; a value
     // whose type doesn't relate to the target at all is left untouched --
-    // exactly today's (known-gaps.md #5) behavior of falling through to
+    // exactly today's behavior of falling through to
     // whatever the C++ backend makes of it.
     //
     // The soundness question itself -- is ANY conversion from this value's
@@ -8822,7 +8827,7 @@ private:
     //     diagnostic (describe_variance_mismatch names the specific
     //     offending slot), UNLESS `have`/`want` are structurally unrelated
     //     altogether (no nominal path from one to the other's class), which
-    //     stays the existing silent fall-through (known-gaps.md #5) rather
+    //     stays the existing silent fall-through rather
     //     than a false positive on two classes that were never going to be
     //     compared in the first place.
     //   - sound but requiring real runtime work: only realized as an actual
@@ -8844,7 +8849,7 @@ private:
     // Deliberately keyed off the *target's own declared class* (`want`), not
     // the value's: the value doesn't have to be an instance of that exact
     // generic class at all, only implement it somewhere in its base chain --
-    // a real game's own motivating case (a `list[TD]` value flowing into an
+    // the motivating case (a `list[TD]` value flowing into an
     // `Iterable[object]`-declared return type) reaches `_Iterable[TD]` only
     // through `list`'s indirect `_Sequence`/`_Reversible`/`_Collection`
     // ancestry, and `list` itself stays exactly as invariant as it always
@@ -8882,7 +8887,7 @@ private:
         // (retarget_container_literal / retarget_comprehension, called
         // right after maybe_mark_box at every one of this function's own call sites) -- sound,
         // since a brand-new literal/comprehension has no other aliases a callee could corrupt
-        // (known-gaps.md #5's own note), and strictly better than a wrapper view (no indirection
+        // Strictly better than a wrapper view (no indirection
         // at all, and no risk of the two mechanisms disagreeing: retargeting changes the
         // literal's own concrete element type in place, which would leave a view wrap computed
         // here stale). Must run first, since retargeting itself hasn't executed yet at this call
@@ -8961,15 +8966,15 @@ private:
         // unrelated class (generics.md §6's "opaque parameter" case) -- but plan_conversion's own
         // bare-`object` case already licenses the one sound shape (erasing that open parameter
         // all the way to `object`, sound for *every* concrete substitution it could ever take,
-        // a real game's own motivating `ItemGenerator[TW, TD].data` shape), so there is no need for
-        // a separate free-type-param special case here the way there used to be: find_base_
+        // e.g. a generic class's property returning its `list[TD]`), so there is no need for
+        // a separate free-type-param special case here: find_base_
         // instantiation below still finds `have`'s own (possibly type-param-carrying) base
         // instantiation of `want`'s class just fine, since `have`'s own top-level class name is
         // always concrete even when one of its arguments isn't.
         std::optional<TypeId> matching = find_base_instantiation(have, want.module, want.name);
         if (!matching.has_value()) {
             // `have` has no nominal path to `want`'s class at all. Ordinarily that's just
-            // "unrelated" (known-gaps.md #5's own fall-through). The common structural-Iterable
+            // "unrelated". The common structural-Iterable
             // shape (a bare `__iter__() -> Iterator[T]`, no `Iterable[T]` base -- one of the ABCs
             // real CPython recognizes structurally, via any object with `__iter__`) no longer
             // reaches this branch at all for that shape: interface.cpp's
@@ -10930,9 +10935,16 @@ private:
         if (!iter_node.type.has_value() || iter_node.type->is_generator) return;
         const ResolvedType& t = *iter_node.type;
         if (t.id.module.empty()) return;
-        if (t.id.module == "builtins" && (!t.id.args.empty() || t.id.name == "str" || t.id.name == "range")) return;
+        // Codegen reads the element of any other builtin as its first type argument; an `_ItemsView[K, V]` gives pairs.
+        const bool pairs = t.id.args.size() == 2 && !t.id.args[0].is_type_param;
+        if (t.id.module == "builtins" && !pairs && (!t.id.args.empty() || t.id.name == "str" || t.id.name == "range")) return;
         const ClassInterface* ci = find_class_interface(t.id);
         if (ci == nullptr) return;
+        if (t.id.module == "builtins" && pairs) {
+            const ResolvedType element = element_type_via_iter_dunder(t).value_or(t);
+            if (element.id != t.id.args[0]) iter_node.annotations.iteration_element_type = element;
+            return;
+        }
         std::optional<ResolvedFunction> m = find_chain_substituted_method(t, "__iter__");
         if (!m.has_value()) return;
         iter_node.annotations.iteration_element_type = element_type_via_iter_dunder(t);
@@ -12303,17 +12315,13 @@ private:
             node.type = builtin_slice_type();
         } else if (k == "ListComp" || k == "SetComp" || k == "GeneratorExp") {
             // A generator expression has no lazy-iterator codegen in this
-            // compiler (control-flow.md's `yield`/generator scope note) --
-            // same "build an eager list instead" rule NATPY_MIGRATION.md
-            // (a real game) already documents for a bare `yield` generator
-            // function. Reusing ListComp's own typing/codegen unmodified
-            // (same AST shape: `generators` + `elt`) makes a genexpr behave
-            // exactly like `[elt for ...]` -- eager, but correct -- instead
-            // of silently falling through to TypedNodeKind::Other/`0`
-            // (previously a genuine silent miscompile: no diagnostic, no
-            // codegen, `all(x == y for x, y in zip(a, b))` emitted a bare
-            // `all(0)`). Whichever *caller* consumes the resulting `list[T]`
-            // (e.g. `all(...)`/`any(...)`, which both accept `_Iterable[T]`)
+            // compiler (control-flow.md's `yield`/generator scope note): it
+            // builds an eager list instead. Reusing ListComp's own
+            // typing/codegen unmodified (same AST shape: `generators` +
+            // `elt`) makes a genexpr behave exactly like `[elt for ...]` --
+            // eager, but correct -- instead of silently falling through to
+            // TypedNodeKind::Other/`0`. Whichever *caller* consumes the
+            // resulting `list[T]` (e.g. `all(...)`/`any(...)`, which both accept `_Iterable[T]`)
             // decides whether the eagerness is observable; nothing about a
             // genexpr's own typing requires true laziness to be correct here.
             node.kind = (k == "SetComp") ? TypedNodeKind::SetComp : TypedNodeKind::ListComp;
@@ -12790,7 +12798,7 @@ private:
     // Returns the enum class's own TypeId if `arg_ast` is a bare `Name` referring to a real
     // Enum/IntEnum/StrEnum class directly (a `type[C]`-typed expression, not an instance) -- the
     // exact shape element_type_of_iterable already recognizes for `for`/comprehension (value-vs-
-    // reference.md §7, known-gaps.md #9's `list`/`tuple`/`sorted`/`reversed` counterpart). Peeked
+    // reference.md §7, the `list`/`tuple`/`sorted`/`reversed` counterpart). Peeked
     // via the pure, side-effect-free type_of_name (mirrors reversed()'s own pre-existing peek-
     // before-committing pattern in type_of_call below) so a caller can try this first and fall back
     // to its own ordinary argument-typing path unchanged when it returns nullopt.
@@ -14417,7 +14425,7 @@ private:
     // reference-class identity-comparison common-ancestor requirement),
     // writing how the pair is decided into `pair`.
     // Factored out of type_of_compare so a chained comparison
-    // (`a < b < c`, known-gaps.md -- now fixed) can call this once per
+    // (`a < b < c`) can call this once per
     // adjacent pair instead of only ever checking the first.
     // Two containers of native scalars that hold no value in common (primitives.md §2.6): different
     // container kinds (`list[uint8_t]` against a `set`), or a native element type against a
@@ -15121,28 +15129,6 @@ private:
     // semantics: `a < b < c` means `a < b and b < c`, each operand
     // evaluated once). `node.annotations.compare_pairs[i]` holds how
     // pair i is decided and its operands' conversions, which emit_compare applies per pair.
-    // The method of a `d.keys()` or `d.items()`, an iterator here, which equals nothing but itself; "" for anything else.
-    static std::string view_method(const TypedNode& n) {
-        const AstNode* f = n.kind == TypedNodeKind::Call ? n.ast->child("func") : nullptr;
-        if (f == nullptr || f->kind() != "Attribute" || !n.type.has_value() || n.type->id.name != "_Iterator") return "";
-        // A function of a module or of a class has no receiver among its operands.
-        if (n.children.empty() || n.children[0].ast != &f->node("value") || n.children[0].type->id.module != "builtins") return "";
-        const std::string method = f->string_field("attr").value_or("");
-        return method == "keys" || method == "items" ? method : "";
-    }
-    // `s == d.keys()`, `a.keys() == b.keys()`: CPython compares the views as sets.
-    void reject_view_against_set(const TypedNode& l, const TypedNode& r, const std::string& opkind, const SourceSpan& span) {
-        for (const auto& [view, other] : {std::pair<const TypedNode*, const TypedNode*>{&l, &r}, {&r, &l}}) {
-            const std::string method = view_method(*view);
-            if (method.empty() || !other->type.has_value() || (!is_set_class(other->type->id) && view_method(*other).empty())) continue;
-            diagnostics_.emplace_back(Severity::Error, Stage::Check,
-                                      "'" + python_symbol_for_compare(opkind) + "' of '" + method +
-                                          "()', which is an iterator here: compare 'set(d." + method + "())'",
-                                      span);
-            return;
-        }
-    }
-
     std::optional<ResolvedType> type_of_compare(const AstNode& expr, TypedNode& node) {
         const AstNode& left = expr.node("left");
         const std::vector<AstValue>& ops = expr.list("ops");
@@ -15156,7 +15142,6 @@ private:
         std::optional<ResolvedType> valued;  // what the only comparison gives, when it is no bool
         for (size_t i = 0; i < ops.size(); ++i) {
             std::string opkind = ops[i].as_node().kind();
-            if (opkind == "Eq" || opkind == "NotEq") reject_view_against_set(node.children[i], comparators[i], opkind, expr.span());
             if (opkind == "In" || opkind == "NotIn") {
                 read_as_primitive(comparators[i]);
                 type_as_callable_value(comparators[i]);  // a function holds nothing
@@ -15302,8 +15287,8 @@ private:
                     settle_empty_display(left_side);
                     settle_empty_display(right_side);
                 }
-                if (awaits_type_args(left_side.type->id)) retarget_value_to_target(left_side, without_none(*right_side.type));
-                if (awaits_type_args(right_side.type->id)) retarget_value_to_target(right_side, without_none(*left_side.type));
+                if (awaits_type_args(left_side.type->id)) retarget_value_to_target(left_side, compared_as(*right_side.type, *left_side.type));
+                if (awaits_type_args(right_side.type->id)) retarget_value_to_target(right_side, compared_as(*left_side.type, *right_side.type));
                 // `sized == []`: a base of the display's class does not say.
                 const TypeId left = left_side.type->id;
                 const TypeId right = right_side.type->id;
@@ -15422,8 +15407,7 @@ private:
     // param to `object` unconditionally would miscompile
     // `set[T].union`/`intersection`/`difference`/`symmetric_difference`'s
     // own `*args: set[T] | None` calling each other, and `__or__`/`__and__`/
-    // etc. calling those, the same way known-gaps.md #4 describes for a
-    // truly out-of-scope leftover.
+    // etc. calling those, as a truly out-of-scope leftover would.
     bool completing_bodies_ = false;  // each body's own type parameters are then in scope again, and no others are left in it
     bool contains_out_of_scope_type_param(const TypeId& id) {
         if (completing_bodies_) return false;
@@ -16227,9 +16211,9 @@ private:
     // `LiteralString`-typed parameter's call-binding site (type_and_bind_args below).
     // Deliberately NOT a dataflow-wide analysis: it inspects only the argument
     // expression's own AST shape, never a referenced local's last-assigned value --
-    // a real game's real usage (the motivating caller) never needs a `LiteralString`-typed
-    // local carried across reassignment/control flow, only a literal expression at the
-    // call site itself, so that scope cut is deliberate (see literal-string.md).
+    // the motivating usage never needs a `LiteralString`-typed local carried across
+    // reassignment/control flow, only a literal expression at the call site itself, so
+    // that scope cut is deliberate (see literal-string.md).
     bool is_literal_string_expr(const AstNode& expr) {
         const std::string& k = expr.kind();
         if (k == "Constant") {
@@ -18143,7 +18127,7 @@ private:
             return type_of_constructor_call_for_tid(array_tid, "array", expr, node, pos_ast, kw_args);
         }
         if (fname == "deepcopy") {
-            // copy.deepcopy(x) -> T (05-stdlib/modules.md's `copy` row):
+            // copy.deepcopy(x) -> T (runtime/python/natpy_stdlib/copy.py):
             // a leaf compiler intrinsic recognized by bare call-site
             // name, exactly like `asdict`/`astuple`/`replace` above --
             // NatPy has no runtime-polymorphic dispatch over an
@@ -18314,7 +18298,7 @@ private:
         return expr.kind() == "Name" || (expr.kind() == "Attribute" && is_name_path(expr.node("value")));
     }
 
-    // `f.cache_info()` and `f.cache_clear()` (05-stdlib/modules.md); nullopt for any other call.
+    // `f.cache_info()` and `f.cache_clear()`; nullopt for any other call.
     std::optional<std::optional<ResolvedType>> type_of_lru_cache_call(const AstNode& func, const AstNode& call,
                                                                       TypedNode& node) {
         const std::string attr = func.kind() == "Attribute" ? func.string_field("attr").value_or("") : "";
@@ -19159,8 +19143,7 @@ private:
                 return make_primitive("int");
             }
             if (!builtin_shadowed && fname == "sorted" && !pos_ast.empty()) {
-                // `sorted(SomeEnum, key=..., reverse=...)` (SomeEnum the CLASS itself, known-gaps.md
-                // #9): the declared stdlib `sorted[T, U](items: _Iterable[T], key=..., reverse=...)`
+                // `sorted(SomeEnum, key=..., reverse=...)` (SomeEnum the CLASS itself): the declared stdlib `sorted[T, U](items: _Iterable[T], key=..., reverse=...)`
                 // (natpy_stdlib/builtins.py) can't bind a `type[C]` argument against its
                 // `_Iterable[T]` parameter -- the enum's `type_npy7` descriptor has no real
                 // `__iter__` -- so this one call shape is recognized directly here, ahead of the
@@ -19259,7 +19242,7 @@ private:
                         is_callable_type(elem) ? type_callable_slot_arg(*pos_ast[1], *elem) : type_expr(*pos_ast[1]);
                     // Same None-widening rule as a ternary's own branch merge
                     // (merge_ifexp_branch_types) -- `next(it, None)` is by far the most common
-                    // shape (a real game's grid_panel.py), and reusing it also means a non-None
+                    // shape, and reusing it also means a non-None
                     // default whose type doesn't match the element type is diagnosed the same
                     // "no common-ancestor unification" way max/min's multi-arg form is, rather
                     // than silently picking one side.
@@ -19286,7 +19269,7 @@ private:
                 return elem;
             }
             if (!builtin_shadowed && fname == "reversed" && pos_ast.size() == 1 && pos_ast[0]->kind() == "Name") {
-                // `reversed(SomeEnum)` (SomeEnum the CLASS itself, known-gaps.md #9): checked ahead
+                // `reversed(SomeEnum)` (SomeEnum the CLASS itself): checked ahead
                 // of the `is_user_class` dunder-dispatch peek just below, which never fires for this
                 // shape anyway (a bare class reference's peeked type is `type[C]`, module
                 // "builtins" -- not a "user class" by that check's own module test) -- meaning
@@ -19894,8 +19877,7 @@ private:
                 // `id.args.size()` for any non-literal-display tuple-typed
                 // RHS; a bare "tuple" reads as a 0-element tuple there and
                 // every 2-target unpack of a divmod() call was rejected as
-                // "2 target(s) but 0 value(s)", regardless of operand type
-                // (known-gaps.md's timedelta entry).
+                // "2 target(s) but 0 value(s)", regardless of operand type.
                 TypedNode a0 = type_number_operand(*pos_ast[0]);
                 TypedNode a1 = type_number_operand(*pos_ast[1]);
                 for (const TypedNode* a : {&a0, &a1}) {
@@ -19961,7 +19943,7 @@ private:
             if (!builtin_shadowed && fname == "object" && pos_ast.empty() && kw_args.empty()) {
                 return make_reference("object");
             }
-            // `tuple(SomeEnum)` (SomeEnum the CLASS itself, known-gaps.md #9): `tuple` has no
+            // `tuple(SomeEnum)` (SomeEnum the CLASS itself): `tuple` has no
             // general `tuple(iterable)` constructor form at all in this compiler (a tuple's
             // element types aren't tracked on its ResolvedType -- see the comment above
             // `make_reference("tuple")`'s divmod() use just above -- so there is no existing
@@ -20066,7 +20048,7 @@ private:
             // simply never typed *twice*), so there's no double-side-effect
             // concern.
             if (container_tid.has_value() && fname == "list" && pos_ast.size() == 1) {
-                // `list(SomeEnum)` (SomeEnum the CLASS itself, known-gaps.md #9): checked ahead of
+                // `list(SomeEnum)` (SomeEnum the CLASS itself): checked ahead of
                 // the range special case and the ordinary constructor-call path below, exactly like
                 // that range check's own placement -- neither `list.__init__`'s `Sequence[T]`
                 // parameter nor a `range` argument's own dedicated handling applies to a
@@ -20474,7 +20456,7 @@ private:
             }
 
             // General call-site explicit generics (`f[T1,...](args)` /
-            // `obj.method[T1,...](args)`, known-gaps.md gap #3): an
+            // `obj.method[T1,...](args)`): an
             // arbitrary user-defined generic free function or method,
             // distinguished from the two special-cased shapes just above
             // (a generic *class* constructor call, already returned from
@@ -20957,9 +20939,15 @@ private:
                 lookup_attr = "_natpy_pop_required";
                 node.annotations.method_name_override = lookup_attr;
             }
+            const bool on_dict = base_type.has_value() && base_type->id.args.size() == 2 && base_type->id.module == "builtins" &&
+                                 (base_type->id.name == "dict" || base_type->id.name == "_OrderedDict");
+            // The views of a builtin dict, whose own methods say no more than `Iterable`.
+            if (on_dict && (attr == "keys" || attr == "values" || attr == "items")) {
+                lookup_attr = "_natpy_" + attr;
+                node.annotations.method_name_override = lookup_attr;
+            }
             // `get` of a builtin dict looks its key up once, and one whose default is no None gives a `V`.
-            if (attr == "get" && kw_args.empty() && base_type.has_value() && base_type->id.module == "builtins" &&
-                (base_type->id.name == "dict" || base_type->id.name == "_OrderedDict") && base_type->id.args.size() == 2) {
+            if (attr == "get" && kw_args.empty() && on_dict) {
                 if (pos_ast.size() == 1 && pos_ast[0]->kind() != "Starred") lookup_attr = "_natpy_get";
                 if (pos_ast.size() == 2 && !base_type->id.args[1].nullable && gives_a_value(*pos_ast[1])) {
                     lookup_attr = "_natpy_get_or";

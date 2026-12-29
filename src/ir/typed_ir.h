@@ -537,7 +537,7 @@ struct TypedAnnotations {
     bool is_list_from_range_call = false;
 
     // `list(SomeEnum)`/`tuple(SomeEnum)`/`sorted(SomeEnum, ...)`/`reversed(SomeEnum)` -- SomeEnum
-    // the CLASS itself (a `type[SomeEnum]`-typed argument), not an instance (known-gaps.md #9):
+    // the CLASS itself (a `type[SomeEnum]`-typed argument), not an instance:
     // the `list`/`tuple`/`sorted`/`reversed` counterpart to emit_for_enum_class/
     // emit_comprehension_loops's own `for`/comprehension enum-class special case (value-vs-
     // reference.md §7). None of these builtins' ordinary argument-typing paths can accept a
@@ -679,7 +679,7 @@ struct TypedAnnotations {
     // `std::function<R(...)>` wrapping the bound method rather than the
     // plain `base.attr`/`base->attr` field-access fallback.
     bool bound_method_value = false;
-    // `f.cache_info()` / `f.cache_clear()` of an `@lru_cache` function or method (05-stdlib/modules.md): the module, or
+    // `f.cache_info()` / `f.cache_clear()` of an `@lru_cache` function or method: the module, or
     // the class, that declares it, and its name.
     struct LruCacheCall {
         natpy::sema::TypeId owner;

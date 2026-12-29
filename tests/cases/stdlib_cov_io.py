@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: io -- lines of every kind of stream with sizes and hints, use after close, seeks and truncations that fail or
 #   go past the end, a text stream's position in the middle of a line, and the standard streams
-# exercises: 05-stdlib/modules.md's `io` row
+# exercises: runtime/python/natpy_stdlib/io.py
 
 from __future__ import annotations
 import io

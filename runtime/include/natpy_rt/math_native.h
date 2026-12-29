@@ -1,6 +1,6 @@
 #pragma once
 
-// The Euclidean norm of `math.hypot` / `math.dist` (docs/05-stdlib/modules.md's `math` row): a port of CPython 3.14's
+// The Euclidean norm of `math.hypot` / `math.dist` (runtime/python/natpy_stdlib/math.py): a port of CPython 3.14's
 // `vector_norm` (Modules/mathmodule.c), so the result is bit-identical to CPython's. Coordinates are scaled by a power
 // of two so no square overflows or underflows, squared and summed in double-double arithmetic (Dekker's error-free
 // product through `fma`, Neumaier's compensated sum), rooted, and corrected by one differential step; the result is

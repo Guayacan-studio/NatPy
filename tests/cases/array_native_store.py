@@ -3,7 +3,7 @@
 #   range edges (exact OverflowError text), negative and out-of-range indices, 'f' rounding, bool and
 #   SupportsIndex keys, augmented assignment, slice stores (still `__setitem__`), and stores through
 #   MutableSequence[int] parameters (still the virtual dunder)
-# exercises: 05-stdlib/modules.md's `array` row, 02-runtime-library/collections.md §4a,
+# exercises: runtime/python/natpy_stdlib/array.py, 02-runtime-library/collections.md §4a,
 #   sema/checker.cpp's native index key for a store, codegen's emit_subscript_assign
 
 from __future__ import annotations

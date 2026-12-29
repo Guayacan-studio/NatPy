@@ -308,6 +308,28 @@ def as_measurement(files: dict[str, tuple[dict[int, str], dict[tuple[int, int], 
         for name, (lines, conditions) in sorted(files.items()) if lines}}
 
 
+def join_parts(measurements: list[dict]) -> dict:
+    """What one platform saw, from what each part of its battery saw. A state only says that something was seen, so the
+    parts together saw what any of them did. A condition read from the text of code that no program of a part compiled
+    (`g`) is none where another part has counters for the line and no branch there: Clang decided it."""
+    files: dict[str, tuple[dict[int, str], dict[tuple[int, int], list]]] = {}
+    for measurement in measurements:
+        for name, seen in measurement["files"].items():
+            lines, conditions = files.setdefault(name, ({}, {}))
+            for n, state in seen["lines"].items():
+                lines[int(n)] = max(lines.get(int(n), "-"), state)
+            for place, (state, shown) in seen["conditions"].items():
+                line, at = place.split(":")
+                known = conditions.setdefault((int(line), int(at)), [state, shown])
+                known[0] = join_sides(known[0], state)
+    for name, (_, conditions) in files.items():
+        seen_by = [m["files"][name] for m in measurements if name in m["files"]]
+        for line, at in [place for place, (state, _) in conditions.items() if state == "g"]:
+            if any(seen["lines"].get(str(line), "-") != "-" and f"{line}:{at}" not in seen["conditions"] for seen in seen_by):
+                del conditions[(line, at)]
+    return {**as_measurement(files), "platform": measurements[0]["platform"]}
+
+
 def measure_programs(programs: list[tuple[Path, list[Path]]], repo: Path, prefixes: tuple[str, ...],
                      compiler: str = "clang++") -> dict:
     """What test programs saw of a C++ library that is all in headers: every file under `prefixes`, included or not."""

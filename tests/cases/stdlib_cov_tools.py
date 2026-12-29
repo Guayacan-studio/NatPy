@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: itertools, string.templatelib, concurrent.futures, tempfile, locale and traceback at their edges --
 #   refused counts, empty inputs, unnamed files, locale variables that are empty and the default streams
-# exercises: 05-stdlib/modules.md's `itertools`, `concurrent.futures`, `tempfile`, `locale` and `traceback` rows
+# exercises: runtime/python/natpy_stdlib/itertools.py, runtime/python/natpy_stdlib/concurrent/futures.py, runtime/python/natpy_stdlib/tempfile.py, runtime/python/natpy_stdlib/locale.py, runtime/python/natpy_stdlib/traceback.py
 
 from __future__ import annotations
 import itertools

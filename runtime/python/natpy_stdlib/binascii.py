@@ -1,7 +1,6 @@
 # Portions derived from CPython 3.14 (Modules/binascii.c), Copyright (c) 2001 Python Software Foundation;
 # All Rights Reserved. Used under the PSF License Agreement Version 2: see NOTICE.
-"""binascii -- conversions between binary data and ASCII (docs/05-stdlib/modules.md's
-`binascii` row).
+"""binascii -- conversions between binary data and ASCII.
 
 The subset `base64` and hex-digest code need, ported from CPython 3.14.6's
 `Modules/binascii.c` (lenient decoding of data after complete padding differs from 3.14.0's) in ordinary NatPy Python (no C++ glue): ``a2b_base64`` /

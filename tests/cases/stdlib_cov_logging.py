@@ -2,7 +2,7 @@
 # summary: logging -- message and Formatter `%` conversions, every record field, levels by number and by name, the
 #   logger tree built child first, filters, handlers added twice and removed, FileHandler's modes and delay, adapters,
 #   basicConfig's targets and lastResort
-# exercises: 05-stdlib/modules.md's `logging` row
+# exercises: runtime/python/natpy_stdlib/logging.py
 
 from __future__ import annotations
 import io

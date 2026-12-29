@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: argparse's grammar at its edges -- which tokens are options, negative numbers, abbreviations, clusters of
 #   short options, `--` among positionals, how many arguments each positional gets, and the text of every error
-# exercises: 05-stdlib/modules.md's `argparse` row
+# exercises: runtime/python/natpy_stdlib/argparse.py
 
 from __future__ import annotations
 import argparse

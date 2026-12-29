@@ -1,6 +1,5 @@
 # natpy-test: kind=case expect=run
-# summary: dict[K, V].clear() -- previously missing entirely (NATPY_MIGRATION.md's "Containers /
-#   stdlib" documented rebinding `{}` as the workaround). Mirrors list[T].clear()'s existing
+# summary: dict[K, V].clear() -- mirrors list[T].clear()'s
 #   __emit_cpp__("this->_storage.clear();") shape.
 from __future__ import annotations
 from test_registry import ITestRegistry

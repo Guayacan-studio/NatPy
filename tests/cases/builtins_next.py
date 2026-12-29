@@ -5,11 +5,11 @@
 #   a bare `next(...)` call fell through checker.cpp's type_of_call entirely, typed as nothing,
 #   and emitted as a raw (nonexistent) C++ function call -- `next(autos, nullptr) || ...` failed
 #   to compile, and the enclosing `or`'s own fallback typing silently produced `bool`, corrupting
-#   the whole expression's type (a real game's grid_panel.py `_arrange_dimension`:
-#   `treat_as_star = None if has_stars else (next(autos, None) or definitions[-1])`, reverted to
-#   manual loops as a stopgap before this fix). Fixed by recognizing `next()` directly in
-#   checker.cpp's type_of_call (mirroring max/min's own argc-dispatch precedent) over any
-#   argument element_type_of_iterable can resolve -- a real `_Iterator[T]`/`_Iterable[T]` or a
+#   the whole expression's type (as in
+#   `treat_as_star = None if has_stars else (next(autos, None) or definitions[-1])`). Fixed by
+#   recognizing `next()` directly in checker.cpp's type_of_call (mirroring max/min's own
+#   argc-dispatch precedent) over any argument
+#   element_type_of_iterable can resolve -- a real `_Iterator[T]`/`_Iterable[T]` or a
 #   plain `list[T]` (a genexpr's own eager-list compilation) alike, since `list[T]` itself
 #   declares `__iter__() -> _Iterator[T]` -- and lowering it in emit_source.cpp into a
 #   `__iter__()`+`__next__()`+`__value__()` IIFE that returns the default (2-arg form, itself
@@ -33,7 +33,7 @@ class Item:
 
 
 def find_star_or_last(items: list[Item], target_type: int) -> Item | None:
-    # The real a real game shape: a genexpr (eagerly compiled to `list[T]`) filtered by a
+    # A genexpr (eagerly compiled to `list[T]`) filtered by a
     # predicate, then `next(..., None) or <fallback>`.
     matches = (d for d in reversed(items) if d.get_type() == target_type)
     return next(matches, None) or items[-1]
@@ -51,9 +51,8 @@ def gen_values() -> Iterator[int]:
 
 
 def next_of_bare_generator_call() -> int:
-    # `next()` called directly on a generator-function call result, never bound to a local first
-    # (a real game's NATPY_MIGRATION.md localization.py notes): the argument's raw C++ type is the
-    # bare coroutine handle `NatPy::rt::GeneratorImpl<T>` (generator.h), which has no
+    # `next()` called directly on a generator-function call result, never bound to a local first:
+    # the argument's raw C++ type is the bare coroutine handle `NatPy::rt::GeneratorImpl<T>` (generator.h), which has no
     # `__iter__()`/`__next__()`/`__value__()` members at all -- the general `next()` lowering's
     # `(it_expr)->__iter__()` doesn't even compile against it.
     return next(gen_values())
@@ -83,7 +82,7 @@ def next_of_generator_local_raises_when_exhausted() -> bool:
 
 
 def next_of_generator_local_then_for_loop() -> list[int]:
-    # The real motivating shape from a real game's csv-header-skip workaround: one manual next()
+    # The shape of skipping a csv header: one manual next()
     # call to consume the first item, then a `for` loop drains the rest of the same generator.
     it = gen_values()
     first = next(it)

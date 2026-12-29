@@ -2,7 +2,7 @@
 # summary: os (Wave 3, Group C) -- stat/lstat, scandir + DirEntry.is_dir/
 #          is_file/stat, and walk (top-down + bottom-up), every assertion
 #          against real-CPython `os` behavior (differential).
-# exercises: 05-stdlib/modules.md's `os` row (Wave 3)
+# exercises: runtime/python/natpy_stdlib/os.py
 
 from __future__ import annotations
 import os

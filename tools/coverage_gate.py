@@ -578,10 +578,19 @@ class Judged:
 
 
 def _read(project: Project, paths: list[Path]) -> Judged:
-    measurements: dict[str, dict] = {}
+    parts: dict[str, dict[int, dict]] = {}
     for path in paths:
         data = json.loads(path.read_text(encoding="utf-8"))
-        measurements[data["platform"]] = {n: f for n, f in data["files"].items() if project.component_of(n)}
+        parts.setdefault(data["platform"], {})[data.get("part", [1, 1])[0]] = data
+    measurements: dict[str, dict] = {}
+    for name, seen in parts.items():
+        count = next(iter(seen.values())).get("part", [1, 1])[1]
+        if len(seen) < count:
+            # What a missing part covers would read as code that nothing tests.
+            print(f"{name}: {len(seen)} of the {count} parts of its battery left a measurement, so it is not judged")
+            continue
+        joined = coverage_measure.join_parts(list(seen.values())) if count > 1 else seen[1]
+        measurements[name] = {n: f for n, f in joined["files"].items() if project.component_of(n)}
     baseline = read_baseline(project.directory)
     order = [p for p in [*project.platforms, *measurements] if p in measurements or p in baseline.platforms]
     order = list(dict.fromkeys(order))
@@ -616,6 +625,9 @@ def check(project: Project, paths: list[Path], out: Path) -> int:
         print("error: no platform left a measurement, so there is nothing to judge; look at the jobs that make them")
         return 2
     run = _read(project, paths)
+    if not run.present:
+        print("error: no platform left a whole measurement, so there is nothing to judge; look at the jobs that make them")
+        return 2
     # Written before any verdict: a run that fails leaves the files that would make it pass.
     write_baseline(out, project, _updated(project, run))
     (out / REPORT_FILE).write_text(full_report(run.measured, run.present), encoding="utf-8")
@@ -883,6 +895,26 @@ def self_test() -> None:
         out = root / "out"
         expect([quietly(check, project, m, out) for m in ([mac, win], [mac], [win], [])] == [0, 0, 0, 2],
                "the same tree passes with every set of platforms")
+        # A platform whose battery ran in two parts, one that saw the lines and one that saw nothing but one side.
+        halves = []
+        for k, (some_lines, some_conditions) in enumerate((
+                (lines, {at: ["0", shown] for at, (_, shown) in conditions.items()}),
+                ({n: "0" if state == "1" else state for n, state in lines.items()}, conditions)), start=1):
+            half = measurement("mac", some_lines, some_conditions)
+            half.write_text(json.dumps({**json.loads(half.read_text(encoding="utf-8")), "part": [k, 2]}), encoding="utf-8")
+            halves.append(half.rename(root / f"mac-{k}.json"))
+        mac = measurement("mac", lines, conditions)
+        expect(quietly(check, project, [*halves, win], out) == 0 and quietly(check, project, halves, out) == 0,
+               "the parts of a battery are together the whole")
+        expect(quietly(check, project, [halves[0], win], out) == 0 and quietly(check, project, [halves[1]], out) == 2,
+               "a platform without all its parts is not judged")
+        seen = {"platform": "mac", "files": {"a.h": {"lines": {"3": "1"}, "conditions": {}}}}
+        unseen = {"platform": "mac", "files": {"a.h": {"lines": {"3": "0", "4": "0"},
+                                                       "conditions": {"3:9": ["g", "N > 1"], "4:9": ["g", "x"]}}}}
+        expect(list(coverage_measure.join_parts([unseen, seen])["files"]["a.h"]["conditions"]) == ["4:9"],
+               "a condition that Clang decided where another part compiled it is none")
+        expect([coverage_measure.join_sides(*pair) for pair in ("tf", "t0", "g0", "-g", "bt", "ff")]
+               == ["b", "t", "0", "g", "b", "f"], "two observations of a condition")
         worse = measurement("win", {**lines, 16: "0"}, conditions).rename(root / "worse.json")
         expect(quietly(check, project, [mac, worse], out) == 1 and quietly(check, project, [mac], out) == 0, "a real rise")
         windows()
@@ -920,6 +952,7 @@ def main() -> int:
                          help="or: a test program and the directory of its raw profiles (repeatable)")
     command.add_argument("--headers", action="append", default=[], help="with --program: a directory of headers to measure")
     command.add_argument("--cxx", default="clang++", help="the compiler that built them")
+    command.add_argument("--part", default="1/1", metavar="K/N", help="the part of the battery that ran (testing.md §9)")
     command.add_argument("--out", type=Path, required=True)
     for name in ("check", "update"):
         command = commands.add_parser(name)
@@ -943,6 +976,7 @@ def main() -> int:
         else:
             programs = [(Path(p), sorted(Path(d).glob("*.profraw"))) for p, d in (a.split("=", 1) for a in args.program)]
             result = coverage_measure.measure_programs(programs, root, tuple(args.headers), args.cxx)
+        result["part"] = [int(n) for n in args.part.split("/")]
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(result), encoding="utf-8")
         return 0

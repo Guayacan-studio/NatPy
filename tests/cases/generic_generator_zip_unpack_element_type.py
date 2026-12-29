@@ -115,7 +115,7 @@ class ColumnDefinition(IDefinitionBase):
         return self.actual
 
 
-# grid_panel.py's `_arrange_dimension` shape exactly: an interface-typed `Sequence` zipped
+# A grid layout's shape: an interface-typed `Sequence` zipped
 # against a list-of-lists, destructured, with methods called on the interface-typed target.
 def arrange_dimension(children: list[list[Child]], definitions: Sequence[IDefinitionBase]) -> int:
     offset = 0

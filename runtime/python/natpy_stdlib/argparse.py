@@ -2,8 +2,7 @@
 # All Rights Reserved. Used under the PSF License Agreement Version 2: see NOTICE.
 """argparse -- command-line parsing, a deliberately narrow static subset.
 
-`docs/05-stdlib/modules.md`'s `argparse` row asks for a **(c)**
-reimplementation covering "only positional/optional string+bool flags ...
+NatPy provides a reimplementation covering "only positional/optional string+bool flags ...
 not full argparse parity (subparsers, nargs, custom types, etc.)". This
 module goes a little further than bare bool flags -- it covers the
 option/positional grammar `main_test_runner.py`-shaped callers actually

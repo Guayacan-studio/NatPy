@@ -9,9 +9,8 @@ from typing import Optional
 from test_registry import ITestRegistry
 
 
-# A plain reference type with no default constructor -- mirrors
-# game/engine/controls/panels/panel.py's `ElementCollection`, constructed from
-# `self` and an optional keyword-only-sourced generator.
+# A plain reference type with no default constructor, constructed from `self`
+# and an optional keyword-only-sourced value.
 class Bucket:
     owner_label: str
     seed: int
@@ -28,8 +27,7 @@ class Bucket:
 # fix, any RHS shape other than a bare keyword-only name (or `name or fallback`) made the
 # hoist fall through to "kept as a body statement", leaving a no-default-ctor field like
 # `items` to reach the constructor body via an implicit (deleted) default-construct -- a
-# hard compile error identical to a real game's `panel.cpp:154: call to deleted constructor
-# of 'NatPy::rt::Ref<ElementCollection>'`.
+# hard compile error ("call to deleted constructor of 'NatPy::rt::Ref<...>'").
 class Owner:
     label: str
     items: Bucket

@@ -1,7 +1,6 @@
 """threading -- native OS threads and their synchronization primitives.
 
-NatPy's threading model is **native OS threads** (05-stdlib/modules.md's
-`threading` row; full design record in
+NatPy's threading model is **native OS threads** (full design record in
 [docs/03-semantics/concurrency.md](../../../docs/03-semantics/concurrency.md)):
 
 - `threading.Thread`  lowers to a real `std::thread`.
@@ -29,7 +28,7 @@ uses for its `_engine`), with the operations themselves in
   with a `Lock`. Conversely, CPU-bound threaded NatPy code actually
   scales across cores, which CPython's cannot.
 - **No `args` / `kwargs` on `Thread`.** NatPy has no heterogeneous
-  `*args` static shape (known-gaps.md gap 1). Bind arguments with a
+  `*args` static shape (functions-and-calls.md §8). Bind arguments with a
   zero-arg closure instead -- idiomatic, and sound under NatPy's
   by-value closure capture (control-flow.md §2):
   `Thread(target=lambda: work(x, y))`.

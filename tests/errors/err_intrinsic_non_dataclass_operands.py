@@ -1,6 +1,6 @@
 # natpy-test: kind=error expect=error error-stage=check
 # summary: asdict/astuple/replace of a non-dataclass value, replace with an unknown field, and deepcopy of an unsupported type are NatPy diagnostics
-# exercises: 05-stdlib/modules.md, sema/checker.cpp's type_of_stdlib_intrinsic
+# exercises: 05-stdlib/scope-triage.md, sema/checker.cpp's type_of_stdlib_intrinsic
 # expect-error: asdict() argument must be a @dataclass instance
 # expect-error: astuple() argument must be a @dataclass instance
 # expect-error: replace() argument must be a @dataclass instance
