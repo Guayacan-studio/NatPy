@@ -17,7 +17,8 @@ import unittest
 import uuid
 from array import array
 from collections import OrderedDict
-from typing import Callable
+from collections.abc import ItemsView, Iterator, KeysView, Mapping, ValuesView
+from typing import Callable, cast
 from urllib.parse import urlencode, urlencode_pairs
 
 from natpy import value_type
@@ -227,7 +228,34 @@ def test_items_whose_value_has_no_hash() -> None:
     assert raised
 
 
+class Table(Mapping[str, int]):
+    data: dict[str, int]
+
+    def __init__(self, data: dict[str, int]) -> None:
+        self.data = data
+
+    def __getitem__(self, k: str) -> int:
+        return self.data[k]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.data)
+
+    def __len__(self) -> int:
+        return len(self.data)
+
+
+# The harness's `cast` under CPython takes no parameterized generic.
+def test_views_of_a_mapping() -> None:
+    m = Table({"a": 1})
+    ks = cast(KeysView[str], m.keys())
+    vs = cast(ValuesView[int], m.values())
+    pairs = cast(ItemsView[str, int], m.items())
+    assert len(ks) == 1 and len(vs) == 1 and len(pairs) == 1 and "a" in ks and "b" not in ks and 1 in vs and 2 not in vs
+    assert ("a", 1) in pairs and ("a", 2) not in pairs
+
+
 def __main__() -> int:
+    test_views_of_a_mapping()
     test_items_whose_value_has_no_hash()
     test_markers_as_values()
     test_placeholders()
