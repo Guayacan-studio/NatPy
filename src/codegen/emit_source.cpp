@@ -12394,7 +12394,7 @@ private:
                 << ind(2) << result << "->setitem(" << slot("__kv.first", key, key_t) << ", "
                 << slot("__kv.second", value, val_t) << ");\n" << ind(1) << "}\n";
         } else {
-            out << ind(1) << "auto __keys = " << map << "->keys();\n"
+            out << ind(1) << "auto __keys = " << map << "->keys()->__iter__();\n"
                 << ind(1) << "while (__keys->__next__()) {\n"
                 << ind(2) << "auto __k = __keys->__value__();\n"
                 << ind(2) << result << "->setitem(" << slot("__k", key, key_t) << ", "
