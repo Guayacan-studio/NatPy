@@ -604,7 +604,7 @@ lto = true
 # -----------------------------------------------------------------------------------------------
 # The shared twins (docs/04-compiler-internals/shared-libraries.md): each flavor again with `linkage = "shared"`, whose
 # flavor id and payload carry `-shared`; on iOS a shared library is a framework. The PlayStation, Switch and Android
-# templates have none (shared-libraries.md §5).
+# templates have none (shared-libraries.md §4).
 # -----------------------------------------------------------------------------------------------
 [tool.natpy.variants.windows-gnu-o0-shared]
 inherits = "windows-gnu-o0"

@@ -1126,28 +1126,6 @@ values -- as escaping the frame (the closure usually outlives it), so a referenc
 as `partial(param.method, ...)` keeps the owning `Ref<T>` convention instead of becoming a borrowed
 `T*`.
 
-## Summary of related sections
-
-- **`__call__` callable objects**: lowers to C++ `operator()`; see §7 above.
-- **Variadic and marker parameters**: `*args` → `List<T>`, `**kwargs` →
-  `Dict<str, V>`; `/` (positional-only) is unsupported; `*` (keyword-only)
-  is supported via the synthesized presence-bitmask struct bundle — see §8
-  above.
-- **Mutable/reference-typed default hoisting**: hoisted to a once-per-def
-  `static` cell; see §6 above.
-- **Compiler-intrinsic builtins passed as values** (`key=len`, `map(int,
-  xs)`): lowered to an adapter lambda over the target `Callable` slot's
-  argument type — see §10 above.
-- **`functools.partial(f, a, kw=c)`**: lowered to a closure over the remaining positional
-  parameters, bound values evaluated once — see §12 above.
-- **`@overload`**: static first-match binding, one C++ overload per stub
-  compiled from the implementation's body — see §11 above; a native overload
-  may have a body of its own, and overloads that are the same C++ types get
-  C++ names of their own — §11a.
-- **Multi-dimensional subscript** (`matrix[x, y]`) is a subscript-expression
-  concern, not a general call concern — see
-  [operators-dunders.md §6](operators-dunders.md).
-
 ## See also
 
 - [value-vs-reference.md §4](../01-type-system/value-vs-reference.md) — the

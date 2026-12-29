@@ -225,8 +225,8 @@ for the full contract.
 
 - [overview.md](overview.md) — the "NatPy-Python first" design principle
   this stdlib layer exists to support.
-- [scope-triage.md](scope-triage.md) — the per-type/per-module decision
-  record for what lives in this layer.
+- [scope-triage.md](scope-triage.md) — what of CPython's builtins and `Lib/`
+  this layer provides.
 - [builtins.md](builtins.md) — the module §5's implicit-import mechanism
   puts in scope everywhere.
 - [`../04-compiler-internals/cpp-glue.md`](../04-compiler-internals/cpp-glue.md) —

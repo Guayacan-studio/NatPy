@@ -8,8 +8,7 @@
 > (`count`, `index`) are stdlib-layer functions written against this core
 > — see [../05-stdlib/tuple.md](../05-stdlib/tuple.md) — exactly
 > the split already established for `str` (core in
- > [strings.md](strings.md) §1–§5, methods in
- > [../05-stdlib/scope-triage.md](../05-stdlib/scope-triage.md) via
+ > [strings.md](strings.md) §1–§5, methods in stdlib Python via
  > [../04-compiler-internals/cpp-glue.md](../04-compiler-internals/cpp-glue.md)).
 
 ## 1. Why not stdlib Python
@@ -237,9 +236,7 @@ part of this core document — once the sequence surface in §4 exists, they
 are ordinary NatPy-stdlib Python functions written against it. This is the
 same split `str` already has: core indexing/length/iteration here in
 `02-runtime-library/`, methods in the stdlib layer. See
-[../05-stdlib/tuple.md](../05-stdlib/tuple.md) for that methods-layer
-content and [../05-stdlib/scope-triage.md](../05-stdlib/scope-triage.md)
-for its (c)-classification.
+[../05-stdlib/tuple.md](../05-stdlib/tuple.md) for that methods layer.
 
 ## 6. Variable-length homogeneous tuples: `tuple[T, ...]`
 
@@ -344,9 +341,6 @@ Code that does both reads the fields by attribute and unpacks through `astuple`.
   `tuple` methods (`count`/`index`) built on this core.
 - [../05-stdlib/overview.md](../05-stdlib/overview.md) — the rubric this
   document argues `tuple`'s core clears.
-- [../05-stdlib/scope-triage.md](../05-stdlib/scope-triage.md) — where
-  `tuple`'s methods and its `frozenset` dependent are
-  classified.
 - [../01-type-system/value-vs-reference.md](../01-type-system/value-vs-reference.md) —
   the `@value_type` conventions this design mirrors.
 - [collections.md](collections.md) — the `PythonHasher`/`PythonEquator`

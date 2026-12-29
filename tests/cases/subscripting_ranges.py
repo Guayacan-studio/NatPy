@@ -1,6 +1,6 @@
 # natpy-test: kind=case expect=run
 # summary: custom __getitem__/__setitem__ subscripting (incl. multi-dim) and range-based for-loops over value types
-# exercises: operators-dunders.md, 05-stdlib/scope-triage.md range row
+# exercises: operators-dunders.md, 05-stdlib/builtins.md
 
 from __future__ import annotations
 from test_registry import ITestRegistry

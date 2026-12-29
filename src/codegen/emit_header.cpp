@@ -4243,7 +4243,7 @@ void emit_variance_view(std::ostringstream& out, const ClassInterface& ci, const
     // `NatPy::rt::all_slots_convertible_v` (runtime/include/natpy_rt/detail/
     // variance.h) below, the soundness guard that rejects a wrong-direction
     // or otherwise unrealizable `wrap<To...>` request at the template level
-    // (generic-variance.md §7) instead of silently building a bogus view.
+    // (generic-variance.md §6.3) instead of silently building a bogus view.
     out << "    static constexpr NatPy::rt::VarianceKind slots[] = {";
     for (size_t i = 0; i < n; ++i) {
         out << (i == 0 ? "" : ", ") << "NatPy::rt::VarianceKind::"

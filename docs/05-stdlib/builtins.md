@@ -100,9 +100,7 @@ directly).
 `ValueError` is a special case worth calling out: NatPy source may `raise
 ValueError(...)` directly (not just subclass it) even though it's a runtime
 primitive, not a `builtins.py` class — this has its own codegen path
-(checker.cpp/emit_source.cpp); see
-[scope-triage.md](scope-triage.md)'s sequence-consuming-builtins row for the
-implementation note. The same path works for any of the eight, checked
+(checker.cpp/emit_source.cpp). The same path works for any of the eight, checked
 *after* a module's own same-named class/import so a user's own `class
 ValueError:` is never confused with the runtime builtin — the "identity, not
 spelling" rule also used for `Iterable`/`Sequence`/`Mapping`/`Iterator` (see
@@ -139,9 +137,8 @@ Behavioral notes:
   dispatch, dunder-methods.md §8 — and otherwise falls back to eagerly
   materializing a reversed `list[T]` and returning its iterator). Only
   `sorted` is genuinely eager, matching CPython's own `sorted()`, which
-  really does return a materialized `list`. This mirrors
-  `dict.keys()`/`.values()`/`.items()` ([scope-triage.md](scope-triage.md)),
-  themselves real `yield`-based generators (lazy, zero-copy).
+  really does return a materialized `list`. See [collections.md §6](../02-runtime-library/collections.md) for `dict.keys()`, `.values()` and `.items()`, which are
+  lazy views.
 - **`sorted` takes `key=`/`reverse=`**, matching CPython's
   `sorted(iterable, key=None, reverse=False)` semantics (CPython itself makes
   both keyword-only — `sorted(iterable, /, *, key=None, reverse=False)` — so
@@ -343,8 +340,7 @@ together, and a stability check).
 ## 3a. `range`
 
 `range` is a real, flat `@value_type` dataclass in `builtins.py` — three
-`int` fields (`start`, `stop`, `step`), no list/dict backing at all
-(scope-triage.md's `range` row). It has three ordinary NatPy-stdlib Python
+`int` fields (`start`, `stop`, `step`), no list/dict backing at all. It has three ordinary NatPy-stdlib Python
 methods:
 
 ```python
@@ -562,7 +558,7 @@ introspective single-arg `type(x)` is distinct from the *constructive* 3-arg
 `bytes.decode` and `bytes(text, encoding)` (strings.md §8), and `_int_ops`, the
 static methods the checker maps `n.to_bytes(...)`, `int.from_bytes(...)`,
 `n.bit_length()` and `n.bit_count()` onto (`int` is a bare scalar with no class of
-its own; scope-triage.md, numeric types).
+its own).
 
 ## 4. What's NOT in `builtins.py`
 
@@ -623,43 +619,16 @@ elsewhere, per the rubric in
     `Callable[...]`-typed value, or a class declaring `__call__`, is `true`;
     any other concrete class is `false`) and also folds to a literal
     `true`/`false` — a statically `object`-typed argument is a compile
-    error (no generic runtime "has `__call__`" probe exists). A bare
-    top-level function name used as a value only synthesizes a `Callable`
-    type when bound against a declared `Callable[...]`-typed parameter
-    (e.g. `map(fn, ...)`'s first argument) — used directly as a
-    freestanding expression like `callable(some_function)`, it has no
-    resolved type yet and hits the same "not decidable" diagnostic; a
-    known, narrow gap, not a design decision.
+    error (no generic runtime "has `__call__`" probe exists). A function is `true`.
 - **`hex`/`oct`/`bin`/`ascii`** are ordinary NatPy-stdlib Python
   (`builtins.py`), not intrinsics — `hex`/`oct`/`bin` are digit-table-lookup
   loops over `int` (the same shape as `bytearray.hex()`); `ascii(x)` calls
   the `repr()` intrinsic (works over any type) and then escapes every
   non-ASCII codepoint using `ord()`/`chr()`.
 
-## 5. What's still missing from CPython's `builtins`
+## 5. What is not provided
 
-Not re-litigated here — see [scope-triage.md](scope-triage.md) for the full
-per-name reasoning where it already exists. Names from CPython's real
-`builtins` module with no NatPy equivalent yet, as a pointer list:
-
-- `getattr` / `setattr` / `hasattr` / `vars` / `dir` — dynamic
-  attribute/introspection access, in tension with the "no duck typing, no
-  dynamic type synthesis" exclusions
-  [scope-triage.md](scope-triage.md) already applies elsewhere (`enum`,
-  `namedtuple`, `collections.abc`'s `ABCMeta`).
-- `compile` / `eval` / `exec` — no VM, nothing to introspect against
-  ([scope-triage.md](scope-triage.md)'s "Code Objects" exclusion).
-- `open` / `input` — real OS/filesystem and stdin interaction; not yet
-  triaged as its own scope-triage.md row (the closest existing entry is the
-  `os` package's own deferred exclusion).
-- `globals` / `locals` — dynamic runtime introspection, same category
-  as `getattr`/`dir` above. (`type()`'s single-arg introspective form and `id()`
-  are implemented — see [§3b](#3b-property-_propertyi-v-s-and-type) and §4 —
-  but `globals`/`locals` remain excluded.)
-- `complex` — excluded, no signal of need ([scope-triage.md](scope-triage.md)).
-- `NotImplemented` / `Ellipsis` — excluded
-  ([scope-triage.md](scope-triage.md); `NotImplemented`'s role is already
-  replaced by NatPy's compile-time dunder-mismatch error).
+[scope-triage.md](scope-triage.md) lists the CPython builtins that are a compile error in NatPy, and why.
 
 ## Open design questions
 
@@ -675,9 +644,7 @@ per-name reasoning where it already exists. Names from CPython's real
 - [overview.md](overview.md) — the "NatPy-Python first, C++ primitive only
   when justified" rubric §4 applies to explain what's excluded from this
   file.
-- [scope-triage.md](scope-triage.md) — the sequence-consuming-builtins row
-  (implementation notes and incidental compiler fixes) and the per-name
-  triage for names listed in §5 above.
+- [scope-triage.md](scope-triage.md) — what of CPython's builtins and `Lib/` NatPy provides.
 - [module-resolution.md](module-resolution.md) — the stdlib-as-library-bundle
   mechanism; does not yet cover the §1 implicit-import mechanism
   (see the gap note there).

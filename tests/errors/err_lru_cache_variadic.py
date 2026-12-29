@@ -1,7 +1,7 @@
 # natpy-test: kind=error expect=error
 # summary: a memoized function keys its cache on positional-or-keyword parameters, so a `*args` parameter
 #   is a clear diagnostic rather than a miscompile.
-# exercises: 05-stdlib/scope-triage.md (`functools` row)
+# exercises: 05-stdlib/scope-triage.md
 # expect-error: @lru_cache on 'total'
 from __future__ import annotations
 

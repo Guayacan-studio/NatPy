@@ -55,34 +55,27 @@ A genuine justification looks like one of:
   `union`/`intersection`/`difference`/`symmetric_difference`/`isdisjoint`/
    `issubset`/`issuperset` and the `| & - ^` operators) is expressible as
    ordinary loops over that core and stays in this stdlib layer, written as
-   ordinary stdlib Python — see [tuple.md](tuple.md) and
-  [scope-triage.md](scope-triage.md). `frozenset` gets the same core
-  treatment as `set` for consistency (not separately requested, but sharing
-  the identical justification) — see
-  [scope-triage.md](scope-triage.md).
+   ordinary stdlib Python — see [tuple.md](tuple.md). `frozenset` gets the same core
+  treatment as `set`, for the same reason.
 - **The operation is a numeric/bit-level primitive with no reasonable
   Python-level implementation** (e.g. IEEE-754 bit reinterpretation for
   `float.hex()`, or transcendental functions like `sqrt`/`sin`/`cos` for
   `math`). These are modeled as a small, bounded set of compiler-recognized
   *intrinsic functions* — leaf calls, not new types or collection machinery,
-  in the same spirit as today's `len` / `print` / `cast`. See
-  [scope-triage.md](scope-triage.md) §Numeric.
+  in the same spirit as today's `len` / `print` / `cast`.
 - **The type is a value type with no natural list/dict decomposition** —
   in practice this doesn't come up beyond `tuple` above; `range` is a
   counterexample that looks like it might qualify but does not (it is a flat
-  `start`/`stop`/`step` struct, no collection backing needed at all — see
-  scope-triage.md).
+  `start`/`stop`/`step` struct, no collection backing needed at all).
 
 Anything that doesn't clear this bar — `OrderedDict`, `bytes`/`bytearray`,
-`Counter`, `ChainMap`, `deque`, `functools.reduce` / `partial`, the finite-input tier of `itertools`, `copy`, `fractions`,
-`statistics`, `textwrap` — is designed as ordinary NatPy Python over
+`functools.reduce`, `itertools`, `statistics` — is written as ordinary NatPy Python over
 `list[T]` / `dict[K,V]` / `str`. See [scope-triage.md](scope-triage.md) for
-the full per-type/per-module decision record.
+what is provided and what is not.
 
 A worked example of staying on the Python-first side of this rubric even
 under pressure to add C++: `sorted`/`enumerate`/`zip`/`map`/`filter`/`sum`/
-`min`/`max`/`any`/`all`/`reversed` (scope-triage.md's sequence-consuming-
-builtins row) needed to work across more than one concrete container kind
+`min`/`max`/`any`/`all`/`reversed` ([builtins.md §3](builtins.md)) needed to work across more than one concrete container kind
 under a single name, which could have been "justified" as a case for new
 per-container C++ overloads. It wasn't: the one change actually needed —
 `begin()`/`end()` free functions for the already-real `Sequence<T>`
@@ -108,9 +101,9 @@ starting point. Where it depends on dynamic class synthesis or descriptor
 magic (`enum`, `namedtuple`, `total_ordering`, `singledispatch`), the CPython
 source is unusable as a template — the target behavior is re-derived from
 the documented contract and re-implemented as a static NatPy construct
-(or explicitly excluded — see scope-triage.md's exclusion list).
+(or left out: see [scope-triage.md](scope-triage.md)).
 
-This principle governs every entry in scope-triage.md, and is the direct
+This principle is the direct
 answer to "what actually makes sense for this compiler" rather than "what
 does CPython happen to ship."
 
@@ -138,8 +131,7 @@ does CPython happen to ship."
   see [../02-runtime-library/strings.md §5](../02-runtime-library/strings.md),
   [../02-runtime-library/tuple.md](../02-runtime-library/tuple.md), and
   [../02-runtime-library/collections.md §7](../02-runtime-library/collections.md)
-  for the three core-side halves, and [tuple.md](tuple.md) /
-  [scope-triage.md](scope-triage.md) for the stdlib-side halves.
+  for the three core-side halves, and [tuple.md](tuple.md) for a stdlib-side half.
 
 ## 5. Versioning note
 
@@ -171,8 +163,8 @@ or even re-parses the stdlib. See
 
 - [module-resolution.md](module-resolution.md) — the stdlib-as-library-bundle
   mechanism.
-- [scope-triage.md](scope-triage.md) — the per-type/per-module decision
-  record.
+- [scope-triage.md](scope-triage.md) — what of CPython's builtins and
+  `Lib/` is provided.
 - [tuple.md](tuple.md) — `tuple`'s stdlib-layer methods.
 - [../02-runtime-library/tuple.md](../02-runtime-library/tuple.md) —
   `tuple`'s core, a runtime-library addition on the same footing as

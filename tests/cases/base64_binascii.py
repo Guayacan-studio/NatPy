@@ -2,7 +2,7 @@
 # summary: base64 (b64/urlsafe/b32/b32hex/b16/encodebytes) and binascii (a2b_base64/b2a_base64/hexlify/unhexlify/
 #          crc32) against the CPython oracle: the RFC 4648 vectors, binary payloads of every length class, alphabet
 #          options (altchars, casefold, map01), strict and lenient decoding with CPython's exact error messages
-# exercises: 05-stdlib/scope-triage.md's `base64` and `binascii` rows
+# exercises: 05-stdlib/scope-triage.md
 #
 # The literals are what a live CPython computes; the harness oracle re-runs the file under CPython as well.
 

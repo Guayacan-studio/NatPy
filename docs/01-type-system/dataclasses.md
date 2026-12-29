@@ -2,9 +2,7 @@
 
 > Specifies the four `dataclasses` module functions beyond `@dataclass`
 > itself (whose own compile-time recognition and codegen are specified in
-> [value-vs-reference.md §2](value-vs-reference.md)). Written once here
-> rather than four times in [`05-stdlib/scope-triage.md`](../05-stdlib/scope-triage.md),
-> per that document's own recommendation.
+> [value-vs-reference.md §2](value-vs-reference.md)).
 
 ## 1. The shared field-order primitive
 
@@ -248,8 +246,6 @@ dropping them; CPython follows the dynamic class. Narrow `x` with `isinstance` f
   `@value_type` itself: layout, field-order inheritance, the
   `collect_dataclass_fields`/`collect_value_type_fields` primitive these
   four functions reuse.
-- [`../05-stdlib/scope-triage.md`](../05-stdlib/scope-triage.md) — the
-  `dataclasses` row's classification summary.
 - `tests/cases/dataclasses_reflection.py` — differential-tested coverage
   over both a `@value_type` dataclass (including an inherited base field)
   and a plain reference-type `@dataclass`.

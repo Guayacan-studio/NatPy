@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Chain variant of test_library_bundle_e2e.py: a library that consumes
 another library, and a final consumer that registers both together
-(docs/04-compiler-internals/library-bundles.md §10's "producer that is
-simultaneously a consumer" / "two bundles at once" implementation-status
-entries).
+(docs/04-compiler-internals/library-bundles.md §5.2).
 
 Three stages, none sharing a module search root with either of the others:
 

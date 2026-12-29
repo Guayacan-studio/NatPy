@@ -2,8 +2,9 @@
 
 SCons builds the `natpy` compiler, the stdlib bundle (for both the GC and
 no-GC memory-model backends), the test suite (fixture harness + C++ unit
-tests) and the distributable package. Only macOS arm64 (Apple Clang) is
-verified end to end; see "Verification status".
+tests) and the distributable package. CI builds and tests macOS arm64 (Apple
+Clang), Windows x64 (LLVM-mingw) and Linux x64 (Clang); the MSVC build and the
+signed macOS package run in no CI job.
 
 ## Why SCons
 
@@ -681,51 +682,3 @@ payloads first, the umbrella last.
   pin and an entry in that list.
 - Secret scanning with push protection, Dependabot alerts, CodeQL's default setup and private vulnerability reporting
   (`SECURITY.md`) are on.
-
-## Verification status
-
-Verified on macOS arm64 with Apple Clang: `scons -j8` and `natpy --help`;
-`scons test_cpp`; `scons test_harness`; the unsigned `scons package`
-(including `universal=1`, whose `bin/natpy` and stdlib archives report
-`x86_64 arm64` under `lipo -info`, and a mounted `.dmg` whose bundled
-`natpy` compiles and runs a one-file program from outside the repo); and the
-config.cpp stamping scoping (a version change recompiles `config.o` only).
-
-Verified on Windows x64 with MSVC (`toolchain=msvc
-target_platform=windows-desktop mode=testing`): SCons graph construction with
-the Visual Studio 2026 environment from its `vcvarsall.bat`; the `natpy.exe` build and link (including the CPython
-AST bridge with `dynload_win.c` and `pathcch`/`bcrypt`); `natpy --version`
-carrying the stamped `NATPY_VERSION`, so the `/D` quoting works; the `stdlib`
-alias for both backends merged into one `o0` bundle; the `test_cpp` runtime
-unit tests for both backends; and `scons test_harness` (390 runs over 338
-fixtures, 0 failed, about 15 minutes).
-
-Verified on Windows x64 for the wheels: `python builder/wheel_support.py` (also
-through `scons natpy_wheel_support_test`); the graph of `package wheel=1
-stdlib_wheels stdlib_umbrella_wheel` with `scons -n` for mingw, and the
-`universal=1` flags for a macOS request; a compiler wheel built from a staged
-copy of a really built `natpy.exe` installs with `uv pip install` into a fresh
-virtual environment, where `Scripts/natpy.exe --version` runs and `include/`
-and `lib/natpy/stdlib/` land over the environment's root; the recursive DLL
-scan against an llvm-mingw executable with both `llvm-objdump` and GNU
-`objdump`; and the Groovy syntax of the CI pipelines plus a run of their
-helper functions against stubbed steps.
-
-Not verified:
-
-- `scons package wheel=1 stdlib_wheels stdlib_umbrella_wheel` in
-  `mode=retail`, the macOS platform tag on a real fat executable, and
-  `uv publish --check-url` against a live registry. The same
-  pipeline is verified in `mode=testing` on Windows LLVM-mingw (including the
-  `o3-lto` stdlib variant): its compiler wheel, installed with uv into a venv
-  together with the stdlib payloads, builds a program outside the repository
-  without `NATPY_PREFIX`, and `uv publish` was exercised only against a local
-  registry; the live publishing flow is first exercised by the first tag.
-- `mode=local_debug` and `mode=retail` on MSVC (`/Z7`+`/DEBUG`, `/O2`+`/GL`+
-  `/LTCG`), and whether the `mode=retail` Windows zip runs standalone.
-- Linux in CI: on Linux arm64 in a container (Debian, clang 19, libstdc++, GNU ld) the fixture battery
-  passes against both stdlib linkages, with `test_cpp` and every end-to-end script; the x86_64 CI job is
-  informative until it has a record, and `package` defines no Linux format.
-- The signed/notarized macOS path (needs a Developer ID certificate and a
-  notary API key; no CI job has them), and a
-  clean (non-dirty) resolved version against a real tagged checkout.

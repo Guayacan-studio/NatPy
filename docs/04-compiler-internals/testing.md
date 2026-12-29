@@ -402,31 +402,13 @@ python tests/harness/run_tests.py --natpy build/natpy --max-stage check
 python tests/harness/run_tests.py --natpy build/natpy --cxx clang++
 ```
 
-## 6. Using the battery to drive development
+## 6. Adding to the battery
 
-The suite is ordered by pipeline stage so it lights up progressively — this is
-the intended TDD loop:
+A language feature lands with its fixtures in the same change, and a change of the spec greps `exercises:` for the
+fixtures it must update. `--max-stage` stops every fixture at an earlier stage (`parse`, `graph`, `check`, `emit`,
+`build`), for a change whose later stages do not work yet.
 
-1. **Parser online (S1):** every fixture reaches `parse`. Run
-   `--max-stage parse`; all `case` fixtures pass, syntax-error fixtures (if
-   any) caught.
-2. **Front end (S2–S3):** the `multi/` graph tests — especially
-   `import_cycle` — start passing at `--max-stage graph`; outline-affecting
-   error fixtures caught.
-3. **Semantics (S4–S5):** raise to `--max-stage check`. Now the bulk of
-   `errors/` (nullability, argument binding, value-type rules) and every
-   `expect=check` case must pass. This is the milestone where NatPy is a
-   working type checker.
-4. **Codegen (S6):** `--max-stage emit`; every `case` emits C++.
-5. **Backend (S7):** `--max-stage build`, then `run` — the emitted C++
-   compiles under each CI toolchain and runnable fixtures match their stdout.
-
-CI ([project-layout.md §5](project-layout.md)) runs the whole battery at the
-current `--max-stage` on all three platforms. A new language feature lands with
-its fixture(s) in the same change; a spec change greps `exercises:` to find the
-fixtures it must update.
-
-## 6a. Random programs compared with CPython
+## 7. Random programs compared with CPython
 
 The fixtures hold what someone thought of writing. `tests/fuzz/fuzz_programs.py` writes programs nobody thought of:
 `program_generator.py` builds random modules that are well typed by construction (classes with inheritance and operators,
@@ -452,31 +434,6 @@ in a `float` or `int` slot, which NatPy converts, and CPython runs them as `floa
 int that needs more than 64 bits, and the case is left out. A new finding is one of three things: a bug, fixed with a
 fixture of its own (`tests/cases/fuzz_programs_findings.py` groups them); a mistake of the generator; or a semantic not
 worth its cost at run time, which is then documented as a deviation and kept out of the generator.
-
-## 7. What the battery covers
-
-Single-module `cases/` pin one feature each: inheritance and virtual dispatch,
-interfaces and upcasting, `@value_type` layout and inheritance, nullability and
-control-flow narrowing, nullable value types (`std::optional`), lists
-(append / iterate / slice / negative index), dicts, strings (content equality,
-concatenation), exceptions, value-type and reflected operators, division
-semantics, function defaults and keyword binding, static/class methods,
-closures (by-value capture; mutate-after-capture is a rejection case, see
-`errors/`), boxing/`cast`, dataclass equality (`eq=True`/`eq=False`),
-custom subscripting, augmented assignment, local type inference (from
-parameterized constructors and literals), and mixed value/reference layouts.
-
-`errors/` pin one rejection each: `None` into a non-nullable reference, a
-`Ref<T>` parameter defaulted to `None`, value-type inheritance and
-method-override violations, the three call-binding errors (unknown keyword,
-missing required, too many positional), operator type mismatch, `==` on an
-`eq=False` type, and an unannotated parameter (the case inference cannot save)
-under strict typing.
-
-`multi/` pin cross-module behaviour: basic `import`, `from … import … as`
-aliasing, cross-module inheritance and value types, deep transitive chains, a
-diamond (DAG) import, nested package layout, and — as a negative — an import
-cycle that S3 must reject.
 
 ## 8. Library bundle round trip
 

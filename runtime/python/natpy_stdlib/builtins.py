@@ -1,8 +1,7 @@
 """builtins.
 
 NatPy's `builtins` module, implicitly imported into every other module's
-top-level scope (see docs/05-stdlib/scope-triage.md's Numeric/exceptions
-entries and S2.5 implicit-import synthesis). A module may
+top-level scope (docs/05-stdlib/builtins.md, S2.5 implicit-import synthesis). A module may
 shadow any name declared here with its own top-level `def`/`class`/
 assignment of the same name -- ordinary shadowing, no special rule needed.
 

@@ -2,7 +2,7 @@
 # summary: `@lru_cache` / `@lru_cache(maxsize=N)` / `@cache` memoize a function or an instance method per
 #   argument tuple (a method's receiver is part of the key), evict the least recently used entry once
 #   `maxsize` are held, never cache an exception, and let the body call the cached function recursively.
-# exercises: 05-stdlib/scope-triage.md (`functools` row), docs/05-stdlib/scope-triage.md (`functools.lru_cache`)
+# exercises: 05-stdlib/scope-triage.md
 
 from __future__ import annotations
 

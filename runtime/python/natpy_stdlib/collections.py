@@ -5,8 +5,8 @@
 re-exported below under its public name, so `from collections import
 OrderedDict` resolves to the same class on both engines.
 
-`Counter`, `defaultdict`, `deque`, `UserList`, `UserDict` remain unimplemented
-(blocked on compiler support for field-in-__init__ resolution -- see AGENTS.md).
+`Counter`, `defaultdict`, `deque`, `UserList`, `UserDict` are not implemented yet
+(docs/05-stdlib/scope-triage.md).
 The collection ABCs live in `collections.abc`.
 """
 from __future__ import annotations

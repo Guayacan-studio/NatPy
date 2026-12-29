@@ -101,7 +101,7 @@ and the compiler.
 |---|---|
 | [overview.md](05-stdlib/overview.md) | Why NatPy has a self-hosted Python stdlib layer distinct from the hand-written C++ runtime library, and the rubric for when a new type needs a compiler-native exception. |
 | [module-resolution.md](05-stdlib/module-resolution.md) | The stdlib as a `.natpylib` library bundle: the implicit lowest-priority library root, where it is found (search directories, a virtual environment, the fixed directory), flavor selection and the version check, interface-only runs and `--no-stdlib`. |
-| [scope-triage.md](05-stdlib/scope-triage.md) | The per-type/per-module decision record covering CPython's `stdtypes.html` and `Lib/` surface: what's already done, what needs a compiler-native extension, what's implementable as stdlib Python, and what's explicitly excluded. |
+| [scope-triage.md](05-stdlib/scope-triage.md) | What of CPython's builtins and `Lib/` NatPy provides, what it leaves out and why, and what to use instead. |
 | [tuple.md](05-stdlib/tuple.md) | `tuple`'s stdlib-layer methods (`count`/`index`), written as ordinary stdlib Python over the core specified in [02-runtime-library/tuple.md](02-runtime-library/tuple.md). |
 | [builtins.md](05-stdlib/builtins.md) | The `builtins` module: the implicit-import mechanism (S2.5), the self-hosted exception subclass hierarchy, and the eleven `Sequence[T]`-based sequence-consuming functions (`sorted`/`enumerate`/`zip`/`map`/`filter`/`sum`/`min`/`max`/`any`/`all`/`reversed`). |
 

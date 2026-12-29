@@ -1,7 +1,7 @@
 #pragma once
 
-// Stringification for `print()`/`str()`/`repr()` (05-stdlib/scope-triage.md
-// Tier B: a small, bounded set of compiler-recognized intrinsics -- the
+// Stringification for `print()`/`str()`/`repr()` (05-stdlib/builtins.md
+// §4: a small, bounded set of compiler-recognized intrinsics -- the
 // checker/codegen side lives in sema/checker.cpp and codegen/emit_source.cpp,
 // literal-name-recognized the same way `len`/`isinstance` are; this header
 // is the one piece of genuinely necessary C++ (formatting an arbitrary,

@@ -279,7 +279,10 @@ a struct takes `.` where a handle takes `->`.
 
 A protocol is a contract, not a class: it emits no instances (`Sortable()` is
 a compile error). A class may name it as a base, and one that has the members of a `@runtime_checkable` protocol is given
-it ([runtime-type-info.md §5b](runtime-type-info.md)). Codegen turns an operator-shaped
+it ([runtime-type-info.md §5b](runtime-type-info.md)). A variable, parameter or element whose type is a protocol
+(`d: Drawable`, `list[Drawable]`) holds instances of the classes that have it as a base in one of those two ways: a class
+that only has the members of a protocol without `@runtime_checkable` is a compile error there, where mypy accepts it.
+Codegen turns an operator-shaped
 protocol bound into a C++ requires-expression as a backstop —
 `requires(const T& a, const T& b) { { a < b }; }` — behind NatPy's own check,
 which is the primary diagnostic. The right operand is another `T` where the dunder takes an `object` or the protocol, and

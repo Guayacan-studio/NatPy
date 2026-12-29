@@ -1,7 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: array, struct, binascii, base64, html and urllib.parse at their edges -- refused arguments, digits just
 #   outside a range, padding of every length, pad bytes and byte orders, and URLs without the parts others have
-# exercises: 05-stdlib/scope-triage.md's `array`, `struct`, `binascii`, `base64`, `html` and `urllib.parse` rows
+# exercises: 05-stdlib/scope-triage.md
 
 from __future__ import annotations
 import base64
