@@ -86,7 +86,14 @@ jobs:
         run: scons $SCONS_ARGS mode=testing
       - name: Test
         id: test
-        run: scons -k test $SCONS_ARGS mode=testing test_part=${{ matrix.part }}/3   # -k: one run shows every failure
+        run: |
+          # A machine that runs out of memory dies without a word, so its log says how much there was.
+          if [ "$RUNNER_OS" = Linux ]; then
+            while sleep 20; do
+              echo "memory: $(free -m | awk '/^Mem/ {print $7}') MiB left;" $(ps -eo rss=,comm= --sort=-rss | head -4)
+            done &
+          fi
+          scons -k test $SCONS_ARGS mode=testing test_part=${{ matrix.part }}/3   # -k: one run shows every failure
       # The targets this machine compiles for but cannot run in the fixture battery: iOS, and the browser under Node.
       - name: Cross targets
         if: matrix.platform.cross != '' && matrix.part == 2
