@@ -64,7 +64,7 @@ Config build_config(const ParsedArgs& args, backend::HostPlatform host) {
   config.inputs = args.inputs;
   config.lib_paths = args.lib_paths;
   config.target = args.target;
-  config.linkage = args.emit == "shared" ? "shared" : args.linkage;
+  config.linkage = args.emit == "shared" && !self_contained_shared_library(args.target) ? "shared" : args.linkage;
   config.embed_source = args.embed_source;
   config.no_deploy = args.no_deploy;
   config.lib_name = args.lib_name;

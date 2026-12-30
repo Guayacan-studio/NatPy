@@ -98,6 +98,12 @@ void test_names_and_linkage() {
     config = shared_library();
     config.target = "switch";
     refused(config, "shared linkage is not designed for target 'switch'");
+    config.target = "android-arm64-v8a";
+    refused(config, "NatPy libraries link statically for target 'android-arm64-v8a'");
+    config.linkage = "static";
+    accepted(config);
+    config.lib_name = "a-b";
+    refused(config, "must be an identifier");
 
     // -o names a framework exactly on an iOS-family target.
     config = shared_library();

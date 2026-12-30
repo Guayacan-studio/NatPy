@@ -68,6 +68,12 @@ target = "windows-x86_64-gnu"
 target = "macos-universal"
 ccflags = ["-arch", "x86_64", "-arch", "arm64", "-mmacosx-version-min=13.3"]
 
+# Linux x86_64 with Clang and the distribution's libstdc++ (the compiler is autodetected, or passed by `scons
+# stdlib_wheels`). The archives need the glibc and libstdc++ of the release's build machine or newer ones
+# (docs/04-compiler-internals/wheel-distribution.md section 6.3).
+[tool.natpy.recipes.linux]
+target = "linux-x86_64"
+
 # iOS (arm64): built on the macOS agent against the iPhoneOS and iPhoneSimulator SDKs of Xcode. `scons stdlib_wheels` fills
 # `IOS_SDK` and `IOS_SIMULATOR_SDK` from `xcrun --sdk <sdk> --show-sdk-path`; the default path below is for a hand-run
 # `natpy --project` on a machine whose Xcode is at /Applications/Xcode.app. The deployment target matches the macOS floor
@@ -162,6 +168,31 @@ ldflags = ["-fwasm-exceptions"]
 lto-cache = false                        # the LTO-cache link flag is spelled for the host, not the target
 section-gc = false                       # wasm-ld drops what nothing references by default and has no --icf
 
+# Android (the NDK's Clang), one recipe per ABI: `arm64-v8a` for devices and `x86_64` for the emulator of an Intel or AMD
+# machine. `NDK_BIN` is the NDK's `toolchains/llvm/prebuilt/<host>/bin`, which the build of this repository fills with the
+# NDK it fetches (builder/ndk_support.py).
+#
+# The API level is Android 10's (29), the first with ELF thread-locals and with `membarrier`, the collector's process-wide
+# fence, in the system-call filter of an app: an older Android kills the app that calls it. libc++ is linked into the
+# image, so a program or library needs no `libc++_shared.so` beside it; pages may be 16 KiB, as Google Play requires.
+[tool.natpy.recipes.android-arm64-v8a]
+target = "android-arm64-v8a"
+cxx = "${NDK_BIN}/clang++"
+ar = "${NDK_BIN}/llvm-ar"
+ccflags = ["--target=aarch64-linux-android29", "-pthread", "-fPIC", "-ffunction-sections", "-fdata-sections"]
+ldflags = ["--target=aarch64-linux-android29", "-static-libstdc++", "-Wl,-z,max-page-size=16384", "-Wl,--gc-sections", "-Wl,--icf=safe"]
+section-gc = false                       # its flags are spelled for the host's linker; the NDK's takes the ones above
+lto-cache = false                        # and so is this one
+
+[tool.natpy.recipes.android-x86_64]
+target = "android-x86_64"
+cxx = "${NDK_BIN}/clang++"
+ar = "${NDK_BIN}/llvm-ar"
+ccflags = ["--target=x86_64-linux-android29", "-pthread", "-fPIC", "-ffunction-sections", "-fdata-sections"]
+ldflags = ["--target=x86_64-linux-android29", "-static-libstdc++", "-Wl,-z,max-page-size=16384", "-Wl,--gc-sections", "-Wl,--icf=safe"]
+section-gc = false                       # its flags are spelled for the host's linker; the NDK's takes the ones above
+lto-cache = false
+
 # ===============================================================================================
 # Templates for the targets this repository cannot build: the SDK stays out of the repository and
 # is read from the environment (`${NAME}`) when a variant is built. `natpy --list-variants` never
@@ -172,12 +203,7 @@ section-gc = false                       # wasm-ld drops what nothing references
 # payload to a private registry (these targets are under NDA).
 # ===============================================================================================
 
-# Linux, one recipe per architecture natpy names a host triple for (x86_64, arm64): declared so the
-# extras are reserved, not published until a Linux agent exists.
-[tool.natpy.recipes.linux-x86_64]
-publish = false
-target = "linux-x86_64"
-
+# Linux arm64: declared so the extra is reserved, not published until a leg builds it.
 [tool.natpy.recipes.linux-arm64]
 publish = false
 target = "linux-arm64"
@@ -271,21 +297,6 @@ inherits = "windows-clangcl"
 target = "windows-gdk-x64-clang"
 include-dirs = ["${GDK_ROOT}/include"]
 defines = { WINAPI_FAMILY = "${GDK_WINAPI_FAMILY}" }
-
-# Android arm64-v8a (NDK).
-# Fill in: ANDROID_NDK_HOME (the NDK root) and, off Linux, NDK_HOST_TAG (`windows-x86_64`,
-# `darwin-x86_64`); on a Windows host the compiler wrapper is `aarch64-linux-android24-clang++.cmd`.
-# Raise the API level (24) to the one the consumers target.
-[tool.natpy.recipes.android-arm64-v8a]
-publish = false
-target = "android-arm64-v8a"
-cxx = "${NDK_BIN}/aarch64-linux-android24-clang++"
-ar = "${NDK_BIN}/llvm-ar"
-ccflags = ["-pthread"]                   # -pthread follows the machine running natpy, not the target
-lto-cache = false
-
-[tool.natpy.recipes.android-arm64-v8a.env]
-NDK_BIN = "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/${NDK_HOST_TAG:-linux-x86_64}/bin"
 
 # ===============================================================================================
 # Variants: one per platform and flavor, built on the recipe of the platform.
@@ -479,25 +490,65 @@ inherits = "web-os"
 lto = true
 
 # -----------------------------------------------------------------------------------------------
-# Linux and the console templates: not published (their recipes are templates, see above).
+# Linux.
 # -----------------------------------------------------------------------------------------------
-[tool.natpy.variants.linux-x86_64-o0]
-recipe = "linux-x86_64"
-publish = false
+[tool.natpy.variants.linux-o0]
+recipe = "linux"
+ci-label = "linux"
 
-[tool.natpy.variants.linux-x86_64-o3-lto]
-inherits = "linux-x86_64-o0"
+[tool.natpy.variants.linux-o3-lto]
+inherits = "linux-o0"
 optimize = 3
 lto = true
 
-[tool.natpy.variants.linux-x86_64-os]
-inherits = "linux-x86_64-o0"
+[tool.natpy.variants.linux-os]
+inherits = "linux-o0"
 optimize = "s"
 
-[tool.natpy.variants.linux-x86_64-os-lto]
-inherits = "linux-x86_64-os"
+[tool.natpy.variants.linux-os-lto]
+inherits = "linux-os"
 lto = true
 
+# -----------------------------------------------------------------------------------------------
+# Android: built by the Linux leg, whose machine runs the result (`scons android_smoke`).
+# -----------------------------------------------------------------------------------------------
+[tool.natpy.variants.android-arm64-v8a-o0]
+recipe = "android-arm64-v8a"
+ci-label = "linux"
+
+[tool.natpy.variants.android-arm64-v8a-o3-lto]
+inherits = "android-arm64-v8a-o0"
+optimize = 3
+lto = true
+
+[tool.natpy.variants.android-arm64-v8a-os]
+inherits = "android-arm64-v8a-o0"
+optimize = "s"
+
+[tool.natpy.variants.android-arm64-v8a-os-lto]
+inherits = "android-arm64-v8a-os"
+lto = true
+
+[tool.natpy.variants.android-x86_64-o0]
+recipe = "android-x86_64"
+ci-label = "linux"
+
+[tool.natpy.variants.android-x86_64-o3-lto]
+inherits = "android-x86_64-o0"
+optimize = 3
+lto = true
+
+[tool.natpy.variants.android-x86_64-os]
+inherits = "android-x86_64-o0"
+optimize = "s"
+
+[tool.natpy.variants.android-x86_64-os-lto]
+inherits = "android-x86_64-os"
+lto = true
+
+# -----------------------------------------------------------------------------------------------
+# Linux arm64 and the console templates: not published (their recipes are templates, see above).
+# -----------------------------------------------------------------------------------------------
 [tool.natpy.variants.linux-arm64-o0]
 recipe = "linux-arm64"
 publish = false
@@ -584,27 +635,10 @@ optimize = "s"
 inherits = "windows-gdk-x64-clang-os"
 lto = true
 
-[tool.natpy.variants.android-arm64-v8a-o0]
-recipe = "android-arm64-v8a"
-publish = false
-
-[tool.natpy.variants.android-arm64-v8a-o3-lto]
-inherits = "android-arm64-v8a-o0"
-optimize = 3
-lto = true
-
-[tool.natpy.variants.android-arm64-v8a-os]
-inherits = "android-arm64-v8a-o0"
-optimize = "s"
-
-[tool.natpy.variants.android-arm64-v8a-os-lto]
-inherits = "android-arm64-v8a-os"
-lto = true
-
 # -----------------------------------------------------------------------------------------------
 # The shared twins (docs/04-compiler-internals/shared-libraries.md): each flavor again with `linkage = "shared"`, whose
-# flavor id and payload carry `-shared`; on iOS a shared library is a framework. The PlayStation, Switch and Android
-# templates have none (shared-libraries.md §4).
+# flavor id and payload carry `-shared`; on iOS a shared library is a framework. The PlayStation and Switch templates
+# have none (shared-libraries.md §4), nor has Android, whose one library holds the stdlib (§3f).
 # -----------------------------------------------------------------------------------------------
 [tool.natpy.variants.windows-gnu-o0-shared]
 inherits = "windows-gnu-o0"
@@ -694,20 +728,20 @@ linkage = "shared"
 inherits = "macos-os-lto"
 linkage = "shared"
 
-[tool.natpy.variants.linux-x86_64-o0-shared]
-inherits = "linux-x86_64-o0"
+[tool.natpy.variants.linux-o0-shared]
+inherits = "linux-o0"
 linkage = "shared"
 
-[tool.natpy.variants.linux-x86_64-o3-lto-shared]
-inherits = "linux-x86_64-o3-lto"
+[tool.natpy.variants.linux-o3-lto-shared]
+inherits = "linux-o3-lto"
 linkage = "shared"
 
-[tool.natpy.variants.linux-x86_64-os-shared]
-inherits = "linux-x86_64-os"
+[tool.natpy.variants.linux-os-shared]
+inherits = "linux-os"
 linkage = "shared"
 
-[tool.natpy.variants.linux-x86_64-os-lto-shared]
-inherits = "linux-x86_64-os-lto"
+[tool.natpy.variants.linux-os-lto-shared]
+inherits = "linux-os-lto"
 linkage = "shared"
 
 [tool.natpy.variants.linux-arm64-o0-shared]

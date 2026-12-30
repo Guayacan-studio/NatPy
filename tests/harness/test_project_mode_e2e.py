@@ -1187,7 +1187,7 @@ def check_12_real_uv(ctx: Context) -> str:
 # ---------------------------------------------------------------------------------------------------------------
 
 # The targets the stdlib project builds and the flavors it declares (wheel-distribution.md section 9): the
-# `{windows-gnu, windows-msvc, windows-clangcl, macos, ios-*, linux-x86_64, linux-arm64, xbox-*}-{o0, o3-lto, os, os-lto}`
+# `{windows-gnu, windows-msvc, windows-clangcl, macos, ios-*, linux, linux-arm64, xbox-*}-{o0, o3-lto, os, os-lto}`
 # variants, found here by what they build, not by name. The MSVC templates have no LTO flavor (library-bundles.md
 # section 4a); the clang-cl Xbox templates have.
 STDLIB_TARGETS = ("windows-x86_64-gnu", "windows-x86_64-msvc", "windows-x86_64-clangcl", "macos-universal", "ios-arm64",
@@ -1195,9 +1195,11 @@ STDLIB_TARGETS = ("windows-x86_64-gnu", "windows-x86_64-msvc", "windows-x86_64-c
                   "xbox-series-msvc")
 STDLIB_FLAVORS = ("o0", "o3-lto", "os", "os-lto")
 STDLIB_SHARED_TARGETS = STDLIB_TARGETS
+STDLIB_ANDROID_TARGETS = ("android-arm64-v8a", "android-x86_64")   # a library holds the stdlib, so no shared twin
 STDLIB_MSVC_TARGETS = ("windows-x86_64-msvc", "xbox-one-msvc", "xbox-series-msvc")
 # What CI publishes (packaging.md section 5): no console, MSVC or clang-cl payload.
-STDLIB_PUBLISHED_TARGETS = ["ios-arm64", "ios-simulator-arm64", "macos-universal", "web-wasm32", "windows-x86_64-gnu"]
+STDLIB_PUBLISHED_TARGETS = ["android-arm64-v8a", "android-x86_64", "ios-arm64", "ios-simulator-arm64", "linux-x86_64",
+                            "macos-universal", "web-wasm32", "windows-x86_64-gnu"]
 STDLIB_MSVC_FLAVORS = ("o0", "os")
 # The browser: the collector's threads do not exist in a page, and a page loads one module, so no shared twin.
 STDLIB_WEB_TARGET = "web-wasm32"
@@ -1222,7 +1224,7 @@ def check_13_stdlib_variants(ctx: Context) -> str:
         expect_eq(project[key], expected, f"stdlib project.{key} (version-source = compiler gives natpy's own version)")
     expect_eq(project["recipes"], STDLIB_RECIPES, "the recipes the stdlib project publishes")
     by_build = {(variant["target"], variant["flavor"]): variant for variant in listing["variants"]}
-    for target in STDLIB_TARGETS:
+    for target in (*STDLIB_TARGETS, *STDLIB_ANDROID_TARGETS):
         for flavor in stdlib_flavors(target):
             variant = by_build.get((target, flavor))
             expect(variant is not None, f"the stdlib project lists no variant for target {target}, flavor {flavor} "
@@ -2723,7 +2725,8 @@ def check_25_recipe_errors(ctx: Context) -> str:
 # Check 26 -- the recipes of the stdlib
 # ---------------------------------------------------------------------------------------------------------------
 
-STDLIB_RECIPES = ["ios-arm64", "ios-simulator-arm64", "macos", "web", "windows-gnu"]
+STDLIB_RECIPES = ["android-arm64-v8a", "android-x86_64", "ios-arm64", "ios-simulator-arm64", "linux", "macos", "web",
+                  "windows-gnu"]
 
 
 def check_26_stdlib_recipes(ctx: Context) -> str:
@@ -3107,6 +3110,10 @@ entry-name = "e2e_run"
 emit = "library"
 linkage = "shared"
 publish = false
+
+[tool.natpy.variants.android]
+emit = "shared"
+target = "android-x86_64"
 """
 
 
@@ -3126,6 +3133,9 @@ def check_29_shared_linkage(ctx: Context) -> str:
     for name in ("app", "lib", "bundle"):
         expect_eq(listed[name]["linkage"], "shared", f"{name}.linkage")
         expect(listed[name]["flavor"].endswith("-shared"), f"{name}.flavor is {listed[name]['flavor']!r}")
+    # An Android library holds the static bundles it uses (shared-libraries.md section 3f).
+    expect_eq(listed["android"]["linkage"], "static", "android.linkage")
+    expect(not listed["android"]["flavor"].endswith("-shared"), f"android.flavor is {listed['android']['flavor']!r}")
 
     proc = ctx.natpy("--project", project, "--variant", "app", cwd=ctx.work)
     expect(proc.returncode == 0, f"building variant app exited {proc.returncode}", proc)

@@ -4864,6 +4864,13 @@ void test_shared_linkage_keys() {
     const ResolvedVariant inherited = resolve_ok(both, "lib");
     NATPY_CHECK_EQ(inherited.flavor, "o0-shared");
     NATPY_CHECK(!given(inherited.child, "linkage"));
+    // An Android library takes the static flavor (shared-libraries.md §3f).
+    const ProjectFile android = load_clean(dir, kProjectTable + "[tool.natpy]\nmain = \"app.main\"\n"
+                                                "[tool.natpy.variants.lib]\nemit = \"shared\"\n"
+                                                "target = \"android-arm64-v8a\"\n");
+    const ResolvedVariant so = resolve_ok(android, "lib");
+    NATPY_CHECK_EQ(so.flavor, "o0");
+    NATPY_CHECK_EQ(fs::path(so.output).filename().string(), "lib" + so.lib_name + ".so");
     const Loaded bad = load(dir, head + "linkage = \"dynamic\"\n");
     NATPY_CHECK(describe_all(bad.diagnostics).find("'linkage' must be 'static' or 'shared'") != std::string::npos);
 }

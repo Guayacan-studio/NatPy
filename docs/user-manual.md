@@ -8,8 +8,8 @@ Spanish version: [user-manual-es.md](user-manual-es.md).
 
 ## 1. Install
 
-Unpack the release archive and put its `bin/` directory on your `PATH`. (On
-Windows and macOS you can instead install the compiler with `uv` into your
+Unpack the release archive and put its `bin/` directory on your `PATH`. (You
+can instead install the compiler with `uv` into your
 project's virtual environment; see §4.) NatPy also needs a C++20 compiler,
 because it hands the generated C++ to one:
 
@@ -17,7 +17,7 @@ because it hands the generated C++ to one:
 |---|---|
 | macOS | Xcode command-line tools (`xcode-select --install`) |
 | Windows | LLVM-mingw `clang++` on `PATH`; or Visual Studio Build Tools from a Developer Command Prompt, then add `--windows-toolchain msvc` |
-| Linux | `clang++` (designed for, not yet tested) |
+| Linux | Clang 19 or later with `ld.lld` (`apt install clang lld`; on Ubuntu 24.04 `apt install clang-19 lld-19`, with `/usr/lib/llvm-19/bin` on `PATH`), on glibc 2.39 or later |
 
 Check it with `natpy --version`.
 
@@ -95,32 +95,36 @@ command-line options spelled as settings (`optimize` is `-O`, `lto` is `-flto`,
 target (compiler, flags, SDK environment) and pick one by name:
 
 ```toml
-[tool.natpy.variants.android-arm64]
-target = "android-arm64-v8a"
-cxx = "${NDK_BIN}/aarch64-linux-android24-clang++"   # ${NAME} reads an environment variable
-ar = "${NDK_BIN}/llvm-ar"                            # ${NAME:-default} gives it a default
+[tool.natpy.variants.arm-linux]
+target = "linux-arm64"
+cxx = "${TOOLS}/clang++"   # ${NAME} reads an environment variable
+ar = "${TOOLS}/llvm-ar"                            # ${NAME:-default} gives it a default
 ```
 
 ```bash
 natpy --list-variants           # what the project can build
-natpy --variant android-arm64   # build that recipe
+natpy --variant arm-linux   # build that recipe
 ```
 
 **Reuse a target recipe.** What is true of a target whatever the program is
 (compiler, SDK environment, defines, flags) can be written once as a *recipe*
 and named by every variant that builds for that target, or taken from a library
 that publishes it: the stdlib publishes one per platform (`windows-gnu`,
-`macos`, `ios-arm64`, `ios-simulator-arm64`, `web`). The consoles' recipes and stdlib are
+`macos`, `linux`, `ios-arm64`, `ios-simulator-arm64`, `android-arm64-v8a`, `android-x86_64`, `web`). The consoles' recipes and stdlib are
 not published: see [project-config.md](04-compiler-internals/project-config.md), section 11.3.
 
 ```toml
-[tool.natpy.recipes.android-arm64]            # your own
-target = "android-arm64-v8a"
-cxx = "${NDK_BIN}/aarch64-linux-android24-clang++"
+[tool.natpy.recipes.arm-linux]                # your own
+target = "linux-arm64"
+cxx = "${TOOLS}/clang++"
+
+[tool.natpy.variants.game-linux]
+recipe = "arm-linux"
+main = "game.main"
 
 [tool.natpy.variants.game-android]
-recipe = "android-arm64"
-main = "game.main"
+recipe = "natpy-stdlib:android-arm64-v8a"
+emit = "shared"
 
 [tool.natpy.variants.game-ios]
 recipe = "natpy-stdlib:ios-arm64"             # the stdlib's: the SDK, the target and the flags
@@ -134,7 +138,7 @@ in your variant, which can still override anything the recipe sets. A published
 recipe is read from the virtual environment, so run `uv sync` first (`uv sync
 --group natpy` for the stdlib's), and it reads the SDK location from an
 environment variable you define: `IOS_SDK` and `IOS_SIMULATOR_SDK` for the iOS ones (Xcode's
-default paths when unset); the `web` recipe (the browser, through Emscripten) reads none
+default paths when unset), `NDK_BIN` for the Android ones (the `bin` directory of the NDK's Clang); the `web` recipe (the browser, through Emscripten) reads none
 and finds `em++` and `emar` on `PATH`. You may name the recipes of `natpy-stdlib` and of the
 libraries you list in `dependencies`; `natpy -v` prints which recipes a build
 used and where it read them. A library publishes its own with
@@ -158,7 +162,7 @@ dependencies = ["mylib>=1.2"]
 ps5 = ["mylib[ps5]", "natpy-stdlib[ps5]"]    # what `uv sync --extra ps5` installs
 
 [dependency-groups]
-natpy = ["natpy-compiler==1.25.0"]           # the compiler (Windows and macOS wheels)
+natpy = ["natpy-compiler==1.25.0"]           # the compiler (a wheel per platform)
 
 [tool.uv]
 package = false

@@ -42,7 +42,6 @@ jobs:
     needs: quick
     runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 180
-    continue-on-error: ${{ matrix.platform.informative }}
     strategy:
       fail-fast: false
       matrix:
@@ -52,18 +51,14 @@ jobs:
             runner: windows-2025
             scons: target_platform=windows-desktop toolchain=mingw coverage=1
             cross: web_smoke
-            informative: false
           - id: macos
             runner: macos-15
             scons: target_platform=macos-desktop toolchain=clang coverage=1
             cross: stdlib_wheels stdlib_variants=ios-*-o0
-            informative: false
-          # Nothing is released for Linux yet, so a failure is reported without failing the run.
           - id: linux
             runner: ubuntu-24.04
             scons: target_platform=linux-desktop coverage=1
-            cross: ""
-            informative: true
+            cross: ""             # Android has a job of its own, for its emulator
     env:
       SCONS_ARGS: ${{ matrix.platform.scons }}
       CROSS: ${{ matrix.platform.cross }}
@@ -127,22 +122,18 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    continue-on-error: ${{ matrix.informative }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: Windows x64, LLVM-mingw
             id: windows
-            informative: false
           - name: macOS arm64, Apple Clang
             id: macos
             # Judges its own platform too: this job is required to merge, whatever becomes of the union's.
             coverage: true
-            informative: false
           - name: Linux x64, Clang 19
             id: linux
-            informative: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -164,6 +155,49 @@ jobs:
       - name: Coverage of this platform
         if: matrix.coverage
         run: python3 tools/coverage_gate.py check parts/*/measurement.json --out coverage
+
+  # Android programs and a library, run on this machine (arm64's under qemu) and in an emulator (scons android_smoke).
+  android:
+    name: Android
+    needs: quick
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SCONS_ARGS: target_platform=linux-desktop mode=testing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang-19 llvm-19 lld-19 qemu-user
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Build
+        run: scons $SCONS_ARGS build/scons/testing-linux-desktop-clang/bin/natpy
+      # The oldest Android the recipes name: what runs there runs on the later ones.
+      - name: Start the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-29;default;x86_64"
+          yes | "$tools/sdkmanager" --install emulator platform-tools "$image" > /dev/null
+          echo no | "$tools/avdmanager" create avd --name natpy --package "$image"
+          "$ANDROID_HOME/emulator/emulator" -avd natpy -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect > emulator.log 2>&1 &
+          for _ in $(seq 60); do
+            sleep 5
+            booted=$(adb -s emulator-5554 shell getprop sys.boot_completed 2> /dev/null | tr -d '\r' || true)
+            if [ "$booted" = 1 ]; then echo "ANDROID_SERIAL=emulator-5554" >> "$GITHUB_ENV"; exit 0; fi
+          done
+          cat emulator.log
+          exit 1
+      - name: Build and run
+        run: scons android_smoke $SCONS_ARGS
 
   # Fails a change that leaves more untested, over the platforms together, than tests/coverage/baseline.txt. A platform
   # with a failed part is left out: the others are judged alone, and the log says so.

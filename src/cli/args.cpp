@@ -726,7 +726,8 @@ ArgsResult parse_args(int argc, char** argv) {
   }
 
   // A shared object is the output of shared linkage by definition.
-  if (parsed.emit == "shared" && parsed.linkage == "static" && parsed.given.count("linkage") != 0) {
+  if (parsed.emit == "shared" && !self_contained_shared_library(parsed.target) && parsed.linkage == "static" &&
+      parsed.given.count("linkage") != 0) {
     return usage_error(result, "--emit shared builds a shared library; it cannot be combined with --linkage static");
   }
   if (const std::string clash = distinct_mode_clash(parsed); !clash.empty()) return usage_error(result, clash);

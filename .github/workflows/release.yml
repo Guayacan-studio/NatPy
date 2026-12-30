@@ -73,27 +73,36 @@ jobs:
   build:
     name: Build (${{ matrix.name }})
     needs: plan
-    runs-on: ${{ matrix.windows && 'windows-2025' || 'macos-15' }}
+    runs-on: ${{ matrix.os == 'windows' && 'windows-2025' || matrix.os == 'linux' && 'ubuntu-24.04' || 'macos-15' }}
     timeout-minutes: 350
     strategy:
       matrix:
         include:
-          - { name: compiler-windows, windows: true, scons: package wheel=1 stdlib_umbrella_wheel }
-          - { name: stdlib-windows, windows: true, scons: stdlib_wheels stdlib_variants=windows-gnu-* }
-          - { name: stdlib-web, windows: true, scons: stdlib_wheels stdlib_variants=web-* }
-          - { name: compiler-macos, windows: false, scons: package wheel=1 universal=1 }
-          - { name: stdlib-macos, windows: false, scons: stdlib_wheels stdlib_variants=macos-* }
-          - { name: stdlib-ios, windows: false, scons: stdlib_wheels stdlib_variants=ios-arm64-* }
-          - { name: stdlib-ios-simulator, windows: false, scons: stdlib_wheels stdlib_variants=ios-simulator-arm64-* }
+          - { name: compiler-windows, os: windows, scons: package wheel=1 stdlib_umbrella_wheel }
+          - { name: stdlib-windows, os: windows, scons: stdlib_wheels stdlib_variants=windows-gnu-* }
+          - { name: stdlib-web, os: windows, scons: stdlib_wheels stdlib_variants=web-* }
+          - { name: compiler-macos, os: macos, scons: package wheel=1 universal=1 }
+          - { name: stdlib-macos, os: macos, scons: stdlib_wheels stdlib_variants=macos-* }
+          - { name: stdlib-ios, os: macos, scons: stdlib_wheels stdlib_variants=ios-arm64-* }
+          - { name: stdlib-ios-simulator, os: macos, scons: stdlib_wheels stdlib_variants=ios-simulator-arm64-* }
+          - { name: compiler-linux, os: linux, scons: package wheel=1 }
+          - { name: stdlib-linux, os: linux, scons: stdlib_wheels stdlib_variants=linux-* }
+          - { name: stdlib-android-arm64, os: linux, scons: stdlib_wheels stdlib_variants=android-arm64-* }
+          - { name: stdlib-android-x86_64, os: linux, scons: stdlib_wheels stdlib_variants=android-x86_64-* }
     env:
       WHAT: ${{ matrix.scons }}
-      PLATFORM: ${{ matrix.windows && 'target_platform=windows-desktop toolchain=mingw' || 'target_platform=macos-desktop toolchain=clang' }}
+      PLATFORM: target_platform=${{ matrix.os }}-desktop toolchain=${{ matrix.os == 'windows' && 'mingw' || 'clang' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
       - uses: ./.github/actions/setup
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang-19 llvm-19 lld-19
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
       - name: Build
         run: |
           set -f                # stdlib_variants holds patterns for SCons, not for the shell
@@ -150,7 +159,7 @@ jobs:
           (cd release/payloads && ls *.whl) > payloads.txt
           python builder/wheel_support.py check-release "$VERSION" \
             --compiler 'release/compiler/*.whl' --umbrella 'release/umbrella/*.whl' --published payloads.txt
-          for tag in win_amd64 universal2; do ls release/compiler/*"$tag".whl; done
+          for tag in win_amd64 universal2 x86_64; do ls release/compiler/*"$tag".whl; done
       - if: github.event_name == 'push'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -177,6 +186,7 @@ jobs:
         include:
           - { runner: windows-2025, extra: windows-x86-64-gnu }
           - { runner: macos-15-intel, extra: macos-universal }
+          - { runner: ubuntu-24.04, extra: linux-x86-64 }
     env:
       EXTRA: ${{ matrix.extra }}
     steps:
@@ -193,6 +203,11 @@ jobs:
         run: >-
           python -c "from builder import mingw_support as m;
           print(m.resolve_llvm_mingw_bin_dir(m.prepare_llvm_mingw_toolchain()))" >> "$GITHUB_PATH"
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang-19 llvm-19 lld-19
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
       - name: Install the wheels and build a program with each flavor
         run: python tools/check_installed_wheels.py --wheels "$RUNNER_TEMP/release" --version "$VERSION" --extra "$EXTRA"
 

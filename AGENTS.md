@@ -484,7 +484,7 @@ after expansion from the environment) change; `--rebuild-pch` forces it.
 built once (`natpy --emit library --no-stdlib --lib-name natpy_stdlib …`,
 driven by SCons per backend and merged with `natpy --bundle-merge`) into an
 ordinary `.natpylib`, one per **flavor** (`o0`, `o3-lto`, `os`, `os-lto`, …; id derived from
-`-O`/`-flto`/`-fsanitize=`/`--linkage`, `-g` excluded; a release publishes the four named ones in NatPy's package index for Windows (LLVM-mingw), macOS, iOS and the browser; no console, clang-cl or MSVC flavor is published, their recipes are templates a team with the SDK builds itself;
+`-O`/`-flto`/`-fsanitize=`/`--linkage`, `-g` excluded; a release publishes the four named ones in NatPy's package index for Windows (LLVM-mingw), macOS, Linux x86_64, iOS, Android and the browser; no console, clang-cl or MSVC flavor is published, their recipes are templates a team with the SDK builds itself;
 [library-bundles.md §4a](docs/04-compiler-internals/library-bundles.md)).
 natpy implicitly registers it as the lowest-priority library root, so a
 consuming build deserializes stdlib interfaces from `.ntpi` files (no S1/S2/S4
@@ -581,7 +581,8 @@ machine running natpy, so `--no-lto-cache` omits it for a cross target.
 Note: Validated on macOS (Apple Clang) and on Windows (LLVM-mingw clang, MSVC `cl.exe` and, for the emitted
 code, Visual Studio's clang-cl (`backend=clang-cl`); full harness and end-to-end scripts). Linux (clang, libstdc++, GNU ld) passes the fixture
 battery against both the static and the shared stdlib, the C++ unit tests and every end-to-end script in a Debian
-container on arm64, and a CI leg runs it without gating (`.github/workflows/ci.yml`).
+container on arm64, and on x86_64 in CI, where it gates like the other two (`.github/workflows/ci.yml`). Android (arm64-v8a, x86_64)
+is cross-compiled with the NDK and checked by `scons android_smoke`.
 
 ### Testing
 

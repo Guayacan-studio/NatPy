@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import platform
+import re
 import shutil
 import subprocess
 import tempfile
@@ -12,6 +13,7 @@ import tomllib
 from pathlib import Path
 
 from builder import emscripten_support
+from builder import ndk_support
 from builder import mingw_support
 from builder import stdlib_support
 from builder import wheel_support
@@ -454,6 +456,14 @@ def list_stdlib_variants(natpy: Path, repo_root: Path, process_env: dict[str, st
     return listing
 
 
+def linux_objdump() -> str:
+    """The `objdump` that reads the executable of a Linux build, LLVM's or binutils'."""
+    tool = shutil.which("llvm-objdump") or shutil.which("objdump")
+    if tool is None:
+        raise RuntimeError("a Linux compiler wheel needs llvm-objdump or objdump on PATH, to read the glibc natpy needs")
+    return tool
+
+
 def build_compiler_wheel(
     plan: NativeBuildPlan,
     repo_root: Path,
@@ -472,7 +482,7 @@ def build_compiler_wheel(
     elif request.target_platform == TargetPlatform.MACOS_DESKTOP:
         platform_tag = wheel_support.macos_platform_tag(plan.directories.executable_file)
     else:
-        raise RuntimeError(f"there is no compiler wheel for target_platform={request.target_platform.value}")
+        platform_tag = wheel_support.linux_platform_tag(plan.directories.executable_file, linux_objdump())
 
     listing = list_stdlib_variants(plan.directories.executable_file, repo_root, process_env)
     stage_dir = stage_package_contents(plan, repo_root, plan.directories.build_root / "wheel-stage")
@@ -508,13 +518,13 @@ def build_stdlib_wheels(
 ) -> list[str]:
     """Build the stdlib payload wheels of this toolchain into `dist/natpy-stdlib`: those of the variants whose target is
     its host triple or one of that leg's aliases (`wheel_support.STDLIB_LEG_ALIASES`: the browser for LLVM-mingw, iOS for
-    macOS; an MSVC or clang-cl build has none, because nothing it could build is published). One `natpy --project
+    macOS, Android for Linux; an MSVC or clang-cl build has none, because nothing it could build is published). One `natpy --project
     runtime/python/natpy_stdlib --variant <v> --emit wheel` per payload builds every variant packed in it (`wheel-group`,
     docs/04-compiler-internals/project-config.md section 4.6), with the SCons toolchain's environment. A clang-cl build
     (`backend=clang-cl`) passes neither `--cxx` nor `--ar`: its recipes say `windows-toolchain = "clang-cl"`, which natpy
     autodetects, and the SCons toolchain is the one natpy itself was built with. Neither does a browser variant
     (`wheel_support.EMSCRIPTEN_TARGETS`): its recipe names `em++` and `emar`, found on the PATH of
-    `emscripten_environment`. `only` (the `stdlib_variants` SCons argument: fnmatch patterns) restricts the build to the
+    `emscripten_environment`; nor an Android one (`wheel_support.NDK_TARGETS`), which takes them from the NDK. `only` (the `stdlib_variants` SCons argument: fnmatch patterns) restricts the build to the
     variants whose name matches one; those that are only a part of their payload are built as bundles and no wheel is
     written. Returns the variant names it built."""
     natpy = plan.directories.executable_file
@@ -537,6 +547,8 @@ def build_stdlib_wheels(
             argv = [str(natpy), "--project", str(stdlib_project_dir(repo_root)), "--variant", name, *emit]
             if targets[name] in wheel_support.EMSCRIPTEN_TARGETS:
                 variant_env = emscripten_environment(process_env)
+            elif targets[name] in wheel_support.NDK_TARGETS:
+                variant_env = ndk_support.ndk_environment(process_env)
             elif plan.request.backend == BackendKind.CLANG_CL:
                 variant_env = process_env
             else:
@@ -552,6 +564,44 @@ def emscripten_environment(process_env: dict[str, str]) -> dict[str, str]:
     return emscripten_support.emscripten_environment(emscripten_support.prepare_emsdk(process_env), process_env)
 
 
+def stdlib_recipe(repo_root: Path, name: str) -> dict:
+    """The target recipe `name` of the stdlib project."""
+    pyproject = stdlib_project_dir(repo_root) / "pyproject.toml"
+    return tomllib.loads(pyproject.read_text(encoding="utf-8"))["tool"]["natpy"]["recipes"][name]
+
+
+def recipe_arguments(recipe: dict, environment: dict[str, str]) -> list[str]:
+    """The command-line spelling of a target recipe that inherits nothing, `${NAME}` read from `environment`: a smoke
+    program is built with the settings of the stdlib's own recipe, so the two cannot drift."""
+
+    def expand(text: str) -> str:
+        return re.sub(r"\$\{(\w+)\}", lambda match: environment[match[1]], text)
+
+    argv = ["--target", recipe["target"], "--cxx", expand(recipe["cxx"]), "--ar", expand(recipe["ar"])]
+    if not recipe.get("section-gc", True):
+        argv.append("--no-section-gc")
+    if recipe.get("lto-cache", True) is False:
+        argv.append("--no-lto-cache")
+    for key, option in (("ccflags", "--ccflag"), ("cxxflags", "--cxxflag"), ("ldflags", "--ldflag")):
+        for flag in recipe.get(key, []):
+            argv += [option, expand(flag)]
+    return argv
+
+
+def build_stdlib_bundle(natpy: Path, repo_root: Path, variant: str, environment: dict[str, str]) -> Path:
+    """Build a variant of the stdlib project and return its bundle, in the variant's tree under the project's `out-dir`."""
+    run_cmd(
+        [str(natpy), "--project", str(stdlib_project_dir(repo_root)), "--variant", variant], cwd=repo_root, env=environment
+    )
+    bundles = sorted(
+        (repo_root / "build" / "natpy-stdlib" / variant).glob("natpy_stdlib-*.natpylib"),
+        key=lambda bundle: bundle.stat().st_mtime,
+    )
+    if not bundles:
+        raise RuntimeError(f"the {variant} variant left no stdlib bundle under build/natpy-stdlib")
+    return bundles[-1]
+
+
 WEB_SMOKE_VARIANT = "web-o0"
 WEB_SMOKE_SENTINEL = "web smoke: ok"
 
@@ -563,40 +613,21 @@ def run_web_smoke(plan: NativeBuildPlan, repo_root: Path, process_env: dict[str,
     from its pyproject, so the two cannot drift. Raises RuntimeError when the program does not end with its sentinel
     line."""
     natpy = plan.directories.executable_file
-    project_dir = stdlib_project_dir(repo_root)
-    project = tomllib.loads((project_dir / "pyproject.toml").read_text(encoding="utf-8"))
-    recipe = project["tool"]["natpy"]["recipes"]["web"]
+    recipe = stdlib_recipe(repo_root, "web")
     emsdk_root = emscripten_support.prepare_emsdk(process_env)
     environment = emscripten_support.emscripten_environment(emsdk_root, process_env)
 
     work_dir = plan.directories.build_root / "web-smoke"
     shutil.rmtree(work_dir, ignore_errors=True)
     work_dir.mkdir(parents=True)
-    run_cmd(
-        [str(natpy), "--project", str(project_dir), "--variant", WEB_SMOKE_VARIANT], cwd=repo_root, env=environment
-    )
-    # The bundle, in the variant's tree under the project's `out-dir`.
-    bundles = sorted(
-        (repo_root / "build" / "natpy-stdlib" / WEB_SMOKE_VARIANT).glob("natpy_stdlib-*.natpylib"),
-        key=lambda bundle: bundle.stat().st_mtime,
-    )
-    if not bundles:
-        raise RuntimeError(f"the {WEB_SMOKE_VARIANT} variant left no stdlib bundle under build/natpy-stdlib")
+    bundle = build_stdlib_bundle(natpy, repo_root, WEB_SMOKE_VARIANT, environment)
 
     program = work_dir / "smoke.js"
     argv = [
         str(natpy), str(repo_root / "tests" / "web" / "smoke.py"),
-        "--no-stdlib", "--lib", str(bundles[-1]), "--no-gc",
-        "--target", recipe["target"], "--cxx", recipe["cxx"], "--ar", recipe["ar"],
+        "--no-stdlib", "--lib", str(bundle), "--no-gc", *recipe_arguments(recipe, environment),
         "--out-dir", str(work_dir / "cpp"), "-o", str(program),
     ]
-    if not recipe.get("section-gc", True):
-        argv.append("--no-section-gc")
-    if recipe.get("lto-cache", True) is False:
-        argv.append("--no-lto-cache")
-    for key, option in (("ccflags", "--ccflag"), ("cxxflags", "--cxxflag"), ("ldflags", "--ldflag")):
-        for flag in recipe.get(key, []):
-            argv += [option, flag]
     run_cmd(argv, cwd=repo_root, env=environment)
 
     node = emscripten_support.resolve_node(emsdk_root)
@@ -606,6 +637,80 @@ def run_web_smoke(plan: NativeBuildPlan, repo_root: Path, process_env: dict[str,
         raise RuntimeError(
             f"tests/web/smoke.py failed under {node} (exit {result.returncode}):\n{result.stdout}{result.stderr}"
         )
+
+
+ANDROID_SMOKE_SENTINEL = "android smoke: ok"
+ANDROID_DEVICE_DIR = "/data/local/tmp/natpy-smoke"
+
+
+def run_android_smoke(plan: NativeBuildPlan, repo_root: Path, process_env: dict[str, str]) -> None:
+    """Build the `o0` stdlib of every Android ABI and tests/android/smoke.py against both memory-model backends of each,
+    and run what this machine can.
+
+    - A Linux x86_64 machine runs the program linked statically, C library included: Android's own allocator, threads and
+      exceptions over the kernel both share, with `qemu-aarch64` for arm64. No emulator of an x86_64 machine shows
+      arm64's tagged pointers; this does.
+    - The device or emulator `ANDROID_SERIAL` names runs, for its first ABI, the program as it is built for Android and
+      the same source as a library (`--emit shared`) that tests/android/host.c loads.
+
+    Raises RuntimeError when a run does not end with the sentinel line, or when nothing could run."""
+    natpy = plan.directories.executable_file
+    source = repo_root / "tests" / "android" / "smoke.py"
+    environment = ndk_support.ndk_environment(process_env)
+    ndk_bin = Path(environment[ndk_support.NDK_BIN_ENV])
+    work_dir = plan.directories.build_root / "android-smoke"
+    shutil.rmtree(work_dir, ignore_errors=True)
+    serial = process_env.get("ANDROID_SERIAL") or os.environ.get("ANDROID_SERIAL", "")
+    adb = ["adb", "-s", serial]
+    device_abi = ""
+    if serial:
+        device_abi = run_cmd([*adb, "shell", "getprop", "ro.product.cpu.abi"], capture_output=True, check=True).stdout.strip()
+
+    def check(what: str, command: list[str], cwd: Path) -> None:
+        result = run_cmd(command, cwd=cwd, capture_output=True, check=False, env=environment)
+        lines = result.stdout.splitlines()
+        if result.returncode != 0 or not lines or lines[-1].strip() != ANDROID_SMOKE_SENTINEL:
+            raise RuntimeError(f"{what} failed (exit {result.returncode}):\n{result.stdout}{result.stderr}")
+        ran.append(what)
+
+    ran: list[str] = []
+    for abi, architecture in (("arm64-v8a", "aarch64"), ("x86_64", "x86_64")):
+        recipe = stdlib_recipe(repo_root, f"android-{abi}")
+        bundle = build_stdlib_bundle(natpy, repo_root, f"android-{abi}-o0", environment)
+        for backend, options in (("gc", []), ("no_gc", ["--no-gc"])):
+            directory = work_dir / f"{abi}-{backend}"
+            directory.mkdir(parents=True)
+            compile_smoke = [
+                str(natpy), str(source), "--no-stdlib", "--lib", str(bundle), *options, *recipe_arguments(recipe, environment)
+            ]
+            if platform.system() == "Linux" and platform.machine() == "x86_64":
+                program = directory / "smoke-static"
+                run_cmd([*compile_smoke, "--ldflag", "-static", "--out-dir", str(directory / "cpp-static"), "-o", str(program)],
+                        cwd=repo_root, env=environment)
+                emulator = [] if architecture == "x86_64" else ["qemu-aarch64"]
+                check(f"{abi} {backend}, linked statically", [*emulator, str(program)], directory)
+            if abi != device_abi:
+                continue
+            run_cmd([*compile_smoke, "--out-dir", str(directory / "cpp"), "-o", str(directory / "smoke")],
+                    cwd=repo_root, env=environment)
+            run_cmd([*compile_smoke, "--emit", "shared", "--lib-name", "smoke", "--main", "smoke",
+                     "--out-dir", str(directory / "cpp-library"), "-o", str(directory / "libsmoke.so")],
+                    cwd=repo_root, env=environment)
+            target = next(flag for flag in recipe["ccflags"] if flag.startswith("--target="))
+            run_cmd([str(ndk_bin / "clang"), target, str(repo_root / "tests" / "android" / "host.c"),
+                     "-o", str(directory / "host")], cwd=repo_root, env=environment)
+            run_cmd([*adb, "shell", f"rm -rf {ANDROID_DEVICE_DIR} && mkdir -p {ANDROID_DEVICE_DIR}"], check=True)
+            run_cmd([*adb, "push", *(str(directory / name) for name in ("smoke", "libsmoke.so", "host")),
+                     ANDROID_DEVICE_DIR + "/"], check=True)
+            enter = f"cd {ANDROID_DEVICE_DIR} && chmod 755 smoke host && "
+            check(f"{abi} {backend} on {serial}", [*adb, "shell", enter + "./smoke"], directory)
+            check(f"{abi} {backend} library on {serial}", [*adb, "shell", enter + "./host ./libsmoke.so"], directory)
+            run_cmd([*adb, "shell", f"rm -rf {ANDROID_DEVICE_DIR}"], check=True)
+    if serial and not any(serial in what for what in ran):
+        raise RuntimeError(f"the device {serial} runs {device_abi or 'an unknown ABI'}, which natpy has no recipe for")
+    if not ran:
+        raise RuntimeError("nothing ran: name a device or emulator with ANDROID_SERIAL, or use a Linux x86_64 machine")
+    print("[android_smoke] ran " + "; ".join(ran))
 
 
 def apple_sdk_environment(target: str, process_env: dict[str, str]) -> dict[str, str]:

@@ -614,6 +614,25 @@ def macos_platform_tag(binary: Path) -> str:
     return f"macosx_{major}_0_{architecture}" if major >= 11 else f"macosx_{major}_{minor}_{architecture}"
 
 
+def linux_platform_tag(binary: Path, objdump: str) -> str:
+    """The wheel platform tag of a Linux x86_64 executable, `manylinux_<major>_<minor>_x86_64`: the newest glibc one of its
+    symbols needs. Raises ValueError when it loads a library other than glibc's own, which no such tag promises."""
+    listing = subprocess.run([objdump, "-p", str(binary)], capture_output=True, encoding="utf-8", check=True).stdout
+    return manylinux_tag_of_listing(listing, str(binary))
+
+
+def manylinux_tag_of_listing(listing: str, name: str) -> str:
+    """`linux_platform_tag` over the output of `objdump -p`."""
+    needed = re.findall(r"^\s*NEEDED\s+(\S+)", listing, re.MULTILINE)
+    glibc = re.compile(r"(?:libc|libm|libdl|libpthread|librt|ld-linux-x86-64)\.so\.\d+")
+    if foreign := [library for library in needed if not glibc.fullmatch(library)]:
+        raise ValueError(f"{name}: it loads {', '.join(foreign)}, which a manylinux wheel cannot rely on")
+    versions = [(int(major), int(minor)) for major, minor in re.findall(r"\bGLIBC_(\d+)\.(\d+)", listing)]
+    if not versions:
+        raise ValueError(f"{name}: it names no glibc version")
+    return "manylinux_{}_{}_x86_64".format(*max(versions))
+
+
 def _tree_members(root: Path, arc_prefix: str, mode: int) -> list[_Member]:
     members = []
     for directory, directory_names, file_names in os.walk(root):
@@ -836,6 +855,8 @@ STDLIB_LEG_ALIASES: Mapping[str, tuple[str, ...]] = {
     "windows-x86_64-gnu": ("web-wasm32",),
     # iOS is cross-compiled by the macOS leg's Apple Clang against the iPhoneOS / iPhoneSimulator SDKs of Xcode.
     "macos-universal": ("ios-arm64", "ios-simulator-arm64"),
+    # Android is compiled by the NDK the leg fetches (NDK_TARGETS); a Linux machine can run what comes out.
+    "linux-x86_64": ("android-arm64-v8a", "android-x86_64"),
 }
 
 
@@ -851,6 +872,9 @@ APPLE_SDK_VARIABLES: Mapping[str, tuple[str, str]] = {
 # The stdlib targets whose recipe names its own compiler (`em++` and `emar`, looked up on PATH): a leg builds them
 # with the Emscripten SDK of builder/emscripten_support.py instead of handing its own `--cxx`/`--ar` over.
 EMSCRIPTEN_TARGETS: frozenset[str] = frozenset({"web-wasm32"})
+
+# Those whose recipe takes its compiler from the NDK of builder/ndk_support.py, through `NDK_BIN`.
+NDK_TARGETS: frozenset[str] = frozenset({"android-arm64-v8a", "android-x86_64"})
 
 
 def stdlib_leg_targets(host: str) -> set[str]:
@@ -2032,9 +2056,10 @@ def _selftest_stdlib_project(t: _Checks) -> None:
     def flavors_of(prefix_or_extra: str) -> tuple[str, ...]:
         return flavors
 
-    # The browser has no shared twins: a page loads one module.
-    static_only_prefixes = ("web",)
-    static_only_extras = ("web-wasm32",)
+    # No shared twins: a page loads one module, and an Android library holds the stdlib.
+    android_abis = ("arm64-v8a", "x86_64")
+    static_only_prefixes = ("web", "android")
+    static_only_extras = ("web-wasm32", "android-arm64-v8a", "android-x86-64")
 
     published = {
         f"{prefix}-{flavor}": (target, flavor, f"natpy-stdlib-{target}-{flavor}", prefix)
@@ -2044,6 +2069,8 @@ def _selftest_stdlib_project(t: _Checks) -> None:
             ("ios-arm64", "ios-arm64"),
             ("ios-simulator-arm64", "ios-simulator-arm64"),
             ("web", "web-wasm32"),
+            ("linux", "linux-x86_64"),
+            *((f"android-{abi}", f"android-{abi}") for abi in android_abis),
         )
         for flavor in flavors_of(prefix)
     }
@@ -2067,8 +2094,11 @@ def _selftest_stdlib_project(t: _Checks) -> None:
     t.eq(
         plan["extras"],
         [
+            "android-arm64-v8a",
+            "android-x86-64",
             "ios-arm64",
             "ios-simulator-arm64",
+            "linux-x86-64",
             "macos-universal",
             "web-wasm32",
             "windows-x86-64-gnu",
@@ -2086,7 +2116,7 @@ def _selftest_stdlib_project(t: _Checks) -> None:
                 for flavor in flavors_of(extra)
             ]
         ),
-        "published stdlib flavor extras: one per target and flavor, static and (but for the browser) shared",
+        "published stdlib flavor extras: one per target and flavor, static and (but for the browser and Android) shared",
     )
     unpublished = {v["name"] for v in plan["variants"] if not v["publish"]}
     t.eq(
@@ -2094,22 +2124,21 @@ def _selftest_stdlib_project(t: _Checks) -> None:
         {
             f"{base}-{flavor}"
             for base in (
-                "linux-x86_64", "linux-arm64", "ps4", "ps5", "windows-gdk-x64", "windows-gdk-x64-clang",
-                "android-arm64-v8a", "xbox-one", "xbox-series",
+                "linux-arm64", "ps4", "ps5", "windows-gdk-x64", "windows-gdk-x64-clang", "xbox-one", "xbox-series",
             )
             for flavor in flavors
         }
         | {
             f"{base}-{flavor}-shared"
             for base in (
-                "linux-x86_64", "linux-arm64", "windows-gdk-x64", "windows-gdk-x64-clang", "windows-clangcl",
+                "linux-arm64", "windows-gdk-x64", "windows-gdk-x64-clang", "windows-clangcl",
                 "xbox-one", "xbox-series",
             )
             for flavor in flavors
         }
         | {f"windows-clangcl-{flavor}" for flavor in flavors}
         | {f"{prefix}-{flavor}{linkage}" for prefix in msvc_prefixes for flavor in msvc_flavors for linkage in ("", "-shared")},
-        "Linux, the consoles, the MSVC templates and the Windows clang-cl desktop are not published",
+        "Linux arm64, the consoles, the MSVC templates and the Windows clang-cl desktop are not published",
     )
 
     # The target recipes (project-config.md sections 4.9 and 12): the umbrella wheel publishes one per platform, and the
@@ -2118,7 +2147,8 @@ def _selftest_stdlib_project(t: _Checks) -> None:
     t.eq(
         plan["recipes"],
         [
-            "ios-arm64", "ios-simulator-arm64", "macos", "web", "windows-gnu",
+            "android-arm64-v8a", "android-x86_64", "ios-arm64", "ios-simulator-arm64", "linux", "macos", "web",
+            "windows-gnu",
         ],
         "the recipes the stdlib umbrella publishes",
     )
@@ -2126,7 +2156,7 @@ def _selftest_stdlib_project(t: _Checks) -> None:
         {name for name in recipes if not recipes[name].get("publish", True)},
         {
             "windows-clangcl", "xbox-common", "xbox-one", "xbox-series", "windows-msvc", "xbox-msvc-common", "xbox-one-msvc", "xbox-series-msvc",
-            "linux-x86_64", "linux-arm64", "ps4", "ps5", "windows-gdk-x64", "windows-gdk-x64-clang", "android-arm64-v8a",
+            "linux-arm64", "ps4", "ps5", "windows-gdk-x64", "windows-gdk-x64-clang",
         },
         "the clang-cl base, the consoles, the MSVC recipes and the templates are private recipes",
     )
@@ -2180,7 +2210,7 @@ def _selftest_stdlib_project(t: _Checks) -> None:
     # `scons stdlib_wheels` builds the variants of its own host triple and of its aliases, one platform of the release
     # workflow per triple below; a published variant of any other target would be an umbrella extra whose payload no
     # job builds.
-    hosts = ("windows-x86_64-gnu", "macos-universal")
+    hosts = ("windows-x86_64-gnu", "macos-universal", "linux-x86_64")
     leg_targets = set().union(*(stdlib_leg_targets(host) for host in hosts))
     t.eq(
         {v["target"] for v in plan["variants"] if v["publish"]} - leg_targets,
@@ -2194,7 +2224,7 @@ def _selftest_stdlib_project(t: _Checks) -> None:
         sorted(stdlib_variants_for_leg(listing, "windows-x86_64-gnu")),
         sorted(
             [f"windows-gnu-{flavor}{linkage}" for flavor in flavors for linkage in ("", "-shared")]
-            + [f"{prefix}-{flavor}" for prefix in static_only_prefixes for flavor in flavors]
+            + [f"web-{flavor}" for flavor in flavors]
         ),
         "the mingw leg builds its own payloads, static and shared, and the browser's",
     )
@@ -2206,6 +2236,39 @@ def _selftest_stdlib_project(t: _Checks) -> None:
         ),
         "the macOS leg builds the macOS and the iOS payloads, static and shared",
     )
+    t.eq(
+        sorted(stdlib_variants_for_leg(listing, "linux-x86_64")),
+        sorted(
+            [f"linux-{flavor}{linkage}" for flavor in flavors for linkage in ("", "-shared")]
+            + [f"android-{abi}-{flavor}" for abi in android_abis for flavor in flavors]
+        ),
+        "the Linux leg builds its own payloads, static and shared, and Android's",
+    )
+    # Every target compiled with the NDK takes both programs from it, and links its C++ library into the image.
+    for target in NDK_TARGETS:
+        recipe_name = {v["recipe"] for v in plan["variants"] if v["target"] == target}.pop()
+        t.eq(
+            (recipes[recipe_name].get("cxx"), recipes[recipe_name].get("ar")),
+            ("${NDK_BIN}/clang++", "${NDK_BIN}/llvm-ar"),
+            f"the programs of {target}",
+        )
+        t.check("-static-libstdc++" in recipes[recipe_name]["ldflags"], f"{target} carries its C++ library")
+    needs = "  NEEDED               {}\n"
+    glibc = "    0x069691b4 0x00 03 GLIBC_{}\n"
+    t.eq(
+        manylinux_tag_of_listing(
+            needs.format("libm.so.6") + needs.format("libc.so.6") + needs.format("ld-linux-x86-64.so.2")
+            + "".join(glibc.format(version) for version in ("2.9", "2.38", "2.2.5", "2.34")), "natpy"),
+        "manylinux_2_38_x86_64",
+        "the platform tag of a Linux executable is the newest glibc it needs",
+    )
+    for listing_text in (needs.format("libstdc++.so.6") + glibc.format("2.34"), needs.format("libc.so.6")):
+        try:
+            manylinux_tag_of_listing(listing_text, "natpy")
+        except ValueError:
+            t.check(True, "refused")
+        else:
+            t.check(False, "a manylinux tag for an executable that loads libstdc++, or names no glibc")
     # Every iOS target the leg builds names its SDK variable in the pyproject, and the variable is the one xcrun fills.
     pyproject_text = pyproject.read_text(encoding="utf-8")
     for target in stdlib_leg_targets("macos-universal") - {"macos-universal"}:
@@ -2222,7 +2285,7 @@ def _selftest_stdlib_project(t: _Checks) -> None:
             f"the variants of {target} build on the web recipe",
         )
     t.eq((recipes["web"].get("cxx"), recipes["web"].get("ar")), ("em++", "emar"), "the web recipe's programs")
-    for name in sorted(n for n in by_name if n.startswith(static_only_prefixes)):
+    for name in sorted(n for n in by_name if n.startswith("web")):
         chain, link = [], name
         while link:
             chain.append(recipe["variants"][link])

@@ -184,7 +184,11 @@ ResolvedToolchain locate_toolchain(const CxxInvokeRequest& req, const ToolchainH
         rt.found = !found.empty();
         rt.cxx_path = rt.found ? found : name;  // a missing one is named as it was looked for
     };
-    const auto existing = [](const std::string& path) { return path_exists(path) ? path : std::string(); };
+    // A recipe shared by several machines names a cross compiler without `.exe` (`${NDK_BIN}/clang++`).
+    const auto existing = [&](const std::string& path) {
+        if (windows && path_exists(path + ".exe")) return path + ".exe";
+        return path_exists(path) ? path : std::string();
+    };
     if (!req.cxx.empty()) {
         // A name with a separator is a path; a bare one is looked up on PATH.
         const bool is_path = req.cxx.find_first_of("/\\") != std::string::npos;

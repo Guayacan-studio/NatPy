@@ -383,15 +383,39 @@ link never gets them, while the console's libraries and `/NODEFAULTLIB`s, which 
 (`export-ldflags`), reach the DLL's own link too: a shared library's link applies the export flags it hands its
 consumers, since that link is where its code is linked. They are built, not run: running needs a devkit.
 
+### 3f. Android
+
+An Android app loads each of its libraries by name (`System.loadLibrary`), into a namespace of its own, so a target
+labelled `android*` (`self_contained_shared_library`, `src/cli/args.h`) has no shared linkage between NatPy libraries.
+`--emit shared` links one self-contained `lib<lib>.so` there:
+- **It holds the stdlib and the C++ library.** The bundles are the static flavors, and the recipes link libc++ statically,
+  so the library loads nothing but Android's own `libc`, `libm` and `libdl`: there is no `libc++_shared.so` to ship, and I1
+  and I3 hold because there is a single image. `--exclude-libs,ALL` keeps what comes from those archives out of its
+  exported symbols, which section GC then drops when nothing uses it.
+- **Two of them do not share a runtime.** Each has its own collector, module variables and classes, and an object of one
+  means nothing to the other. An app that needs several NatPy libraries imports them all into one.
+- **It is started like any other** (§3d): `natpy_<lib>.h` beside it declares the C entry points. JNI functions are an extra
+  source of the library ([project-config.md §11.2](project-config.md#112-android-ndk)).
+- `--linkage shared` is refused, and there are no `-shared` flavors.
+
+**Requirements.** The recipes target API level 29 (Android 10), the first whose loader has ELF thread-locals and whose
+system-call filter lets an app call `membarrier`, the collector's process-wide fence; an older Android kills an app that
+calls it. Pages may be 16 KiB.
+
+**Tagged pointers.** From Android 11 on, `malloc` on arm64 returns pointers with a tag in their top byte, and SGCL finds an
+object's page by its address within 48 bits. `natpy_rt_process_init` therefore turns heap tagging off for the process
+(`mallopt`, API level 31) before the collector allocates; the `no_gc` backend leaves it alone. Android 11 itself has no such
+call: an app that runs there sets `android:allowNativeHeapPointerTagging="false"` on `<application>`, and without it the
+start aborts with a message that says so.
+
+`scons android_smoke` runs a program and a library on both backends (`builder/BUILDER.md`).
+
 ## 4. Open design questions
 
 - **Console shared objects.** PlayStation PRX and Switch NRO modules are out of scope: they cannot be designed or
   validated without their SDKs. A `ps4`, `ps5` or `switch` target with shared linkage is an explicit error.
-- **Android.** It needs `libc++_shared` and its deployment, plus a probe of how NDK libc++ compares exception typeinfo
-  between libraries loaded by `System.loadLibrary` -- the carrier's weak copies (I3) must either merge or compare by
-  name there; if neither holds, the owner can classify every `catch (...)` by name the way it classifies foreign
-  exceptions (`__cxa_current_exception_type`). It waits for an NDK and an emulator to verify against, and until then
-  Android with shared linkage is an explicit error.
+- **Tagged heap pointers in SGCL.** A collector that took its pages from `mmap`, or looked them up without the tag, would
+  need neither the `mallopt` call nor Android 11's manifest attribute (§3f).
 
 ## See also
 

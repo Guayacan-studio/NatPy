@@ -24,6 +24,10 @@
 #include <fstream>
 #endif
 
+#if defined(__ANDROID__)
+#include <malloc.h>
+#endif
+
 #include "../natpy.h"
 #include "../atexit_native.h"
 #include "../process.h"
@@ -396,6 +400,23 @@ int lifecycle_users = 0;
 bool lifecycle_ended = false;
 std::atomic<bool> executors_closed{false};
 std::atomic<bool> finalizing{false};
+
+#if defined(__ANDROID__) && defined(__aarch64__) && !defined(NATPY_RT_NO_GC)
+// From Android 11 on, malloc returns pointers whose top byte holds a tag. SGCL finds the page of an object by its
+// address, within 48 bits, so tagging is turned off before it allocates; pointers already handed out stay valid. Android 11
+// (API level 30) has no call for it, only the app's manifest.
+void untag_heap() {
+    if (mallopt(M_BIONIC_SET_HEAP_TAGGING_LEVEL, M_HEAP_TAGGING_LEVEL_NONE) != 0) return;
+    void* const probe = std::malloc(1);
+    const bool tagged = (reinterpret_cast<std::uintptr_t>(probe) >> 56) != 0;
+    std::free(probe);
+    if (!tagged) return;
+    std::fputs("natpy: the garbage collector cannot use this device's tagged heap pointers: set "
+               "android:allowNativeHeapPointerTagging=\"false\" on <application> in AndroidManifest.xml, or build with "
+               "--no-gc\n", stderr);
+    std::abort();
+}
+#endif
 }  // namespace
 
 bool natpy_rt_process_executors_closed() noexcept {
@@ -412,6 +433,9 @@ void natpy_rt_process_init(int argc, char** argv) {
         std::fputs("natpy: the runtime was started again after its final shutdown\n", stderr);
         std::abort();
     }
+#if defined(__ANDROID__) && defined(__aarch64__) && !defined(NATPY_RT_NO_GC)
+    if (lifecycle_users == 0) untag_heap();
+#endif
     ++lifecycle_users;
     if (argv != nullptr && argv_storage().empty()) {
         natpy_rt_set_argv(argc, argv);

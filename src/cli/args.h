@@ -201,6 +201,10 @@ bool is_valid_entry_name(std::string_view name, std::string* why = nullptr);
 /// `--lib-bundle-id` takes.
 bool is_bundle_id(std::string_view value);
 
+/// True for a target whose shared library holds everything it needs, the stdlib included: an Android app loads each of
+/// its libraries by name and in its own namespace (shared-libraries.md §3f).
+inline bool self_contained_shared_library(std::string_view target) { return target.starts_with("android"); }
+
 /// A preprocessor macro name: [A-Za-z_][A-Za-z0-9_]*.
 inline bool is_macro_name(std::string_view name) {
   if (name.empty()) return false;

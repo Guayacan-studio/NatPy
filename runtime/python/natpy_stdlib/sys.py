@@ -30,8 +30,8 @@ Implemented surface:
   ``sys.stdout`` stays ``sys.stdout``. The wrappers do no newline
   translation of their own (``newline="\\n"``): the C library's text-mode
   streams already turn ``"\\n"`` into the platform line terminator.
-* ``platform: str`` -- ``"darwin"`` / ``"linux"`` / ``"win32"``, chosen
-  at compile time. Any non-Apple, non-Windows target reports ``"linux"``.
+* ``platform: str`` -- ``"darwin"`` / ``"android"`` / ``"linux"`` /
+  ``"win32"``, chosen at compile time. Any other target reports ``"linux"``.
 * ``maxsize: int`` -- ``2**63 - 1`` (NatPy ``int`` is ``int64``).
 * ``byteorder: str`` -- ``"little"`` / ``"big"`` from ``std::endian``.
 * ``executable: str`` -- best effort: ``argv[0]`` unresolved, or ``""``.
@@ -113,6 +113,8 @@ platform: str = __emit_cpp__[str]("""
     return NatPy::rt::natpy_make_ref<str>(std::string("win32"));
 #elif defined(__APPLE__)
     return NatPy::rt::natpy_make_ref<str>(std::string("darwin"));
+#elif defined(__ANDROID__)
+    return NatPy::rt::natpy_make_ref<str>(std::string("android"));
 #else
     return NatPy::rt::natpy_make_ref<str>(std::string("linux"));
 #endif

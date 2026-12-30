@@ -753,7 +753,7 @@ with a dynamic version, `emit = "library"`, `lib-name = "natpy_stdlib"`,
 built by), `no-stdlib = true`, `source-paths = ["."]` and `inputs = ["."]`, the
 vendored `miniz.c` as an extra source with its include directory, and
 `out-dir`/`wheel-dir` under `build/` and `dist/`. Its variants are
-`{windows-gnu, windows-msvc, windows-clangcl, macos, ios-arm64, ios-simulator-arm64, web, linux-x86_64, linux-arm64}-{o0, o3-lto, os, os-lto}`
+`{windows-gnu, windows-msvc, windows-clangcl, macos, ios-arm64, ios-simulator-arm64, web, linux, android-arm64-v8a, android-x86_64, linux-arm64}-{o0, o3-lto, os, os-lto}`
 (and the consoles'), of which the unpublished MSVC templates (`windows-msvc`, `xbox-one-msvc`, `xbox-series-msvc`) have
 only `o0` and `os` ([library-bundles.md §4a](library-bundles.md)): each platform's
 `-o0` variant names the platform's target recipe (`recipe = "macos"`, below) and every other flavor derives from it by
@@ -763,16 +763,16 @@ with the targets
 `macos-universal`, `linux-x86_64`, `linux-arm64`), `debug = false` (the published stdlib has no
 `-g`), macOS `ccflags = ["-arch", "x86_64", "-arch", "arm64",
 "-mmacosx-version-min=13.3"]` (the deployment floor of the compiler wheel's
-`macosx_13_0_universal2` tag), MSVC `vcvars = "x64"`, and Linux `publish = false`
+`macosx_13_0_universal2` tag), MSVC `vcvars = "x64"`, and Linux arm64 `publish = false`
 until an agent exists. Those platform settings are **target recipes**
 ([project-config.md §4.9 and §12](project-config.md#12-published-recipes)):
-`windows-gnu`, `macos`, `ios-arm64`, `ios-simulator-arm64` and `web` are published in
+`windows-gnu`, `macos`, `linux`, `ios-arm64`, `ios-simulator-arm64`, `android-arm64-v8a`, `android-x86_64` and `web` are published in
 the `natpy-stdlib` umbrella wheel (`lib/natpy/recipes/natpy-stdlib.toml`, listed in the marker), so a project builds for
 the same target with `recipe = "natpy-stdlib:ios-arm64"` instead of repeating the toolchain, SDK paths, defines and
 flags, and the stdlib payloads are built with exactly the recipe the programs that link them use. `windows-clangcl`,
 `xbox-common`, `xbox-one` and `xbox-series`, the MSVC recipes `windows-msvc`, `xbox-msvc-common`, `xbox-one-msvc` and
-`xbox-series-msvc`, and the templates `linux-x86_64`, `linux-arm64`, `ps4`, `ps5`, `windows-gdk-x64`,
-`windows-gdk-x64-clang` and `android-arm64-v8a` are private recipes: no payload of theirs is published. Windows desktop
+`xbox-series-msvc`, and the templates `linux-arm64`, `ps4`, `ps5`, `windows-gdk-x64` and
+`windows-gdk-x64-clang` are private recipes: no payload of theirs is published. Windows desktop
 ships with LLVM-mingw only; a team that needs the MSVC ABI on the desktop, or MSVC itself, builds its own payloads from
 those recipes (`natpy --project runtime/python/natpy_stdlib --variant windows-clangcl-o0 --emit wheel`) and publishes
 them to its own registry. A recipe reads its SDK from an environment variable the consumer defines: `GXDKLatest` (the GDK
@@ -798,19 +798,22 @@ the one the payload was built with, and an LTO flavor needs the same LLVM major 
 ([project-config.md §12.3](project-config.md#123-using-a-recipe-another-distribution-published)): the LLVM-mingw leg
 builds its payloads with an Emscripten SDK the build fetches into the agent's cache (`builder/emscripten_support.py`;
 `EMSDK` names an installed one instead), and a browser program installs `natpy-compiler[web-wasm32]` and runs with `em++` on
-`PATH`. The other
-console targets (PS4, PS5, Windows GDK for PC titles, Android arm64) are templates driven by `${SDK}` variables with `publish = false`, for
+`PATH`. The Android payloads are built by the Linux leg with an NDK the build fetches (`builder/ndk_support.py`; `NDK_BIN`
+names an installed one instead), one per ABI and flavor, and an app installs `natpy-compiler[android-arm64-v8a]`
+([project-config.md §11.2](project-config.md#112-android-ndk)). The other
+console targets (PS4, PS5, Windows GDK for PC titles) are templates driven by `${SDK}` variables with `publish = false`, for
 their owners to complete. Its `[tool.natpy.ci]` sets the registry URLs of the
 Jenkins template. The result is the `natpy-stdlib` umbrella plus one payload per target and flavor,
-`natpy-stdlib-windows-x86-64-gnu-o3-lto` for instance, 36 in all: a consumer downloads only what it links.
+`natpy-stdlib-windows-x86-64-gnu-o3-lto` for instance, 52 in all: a consumer downloads only what it links.
 The
 targets also have each flavor's shared twin, `<platform>-<flavor>-shared` with `linkage = "shared"` -- every one but the
-browser and the PlayStation, Switch and Android templates, frameworks on iOS and DLLs on Xbox -- whose payload is
+browser, Android and the PlayStation templates, frameworks on iOS and DLLs on Xbox -- whose payload is
 `natpy-stdlib-<target>-<flavor>-shared` and whose umbrella extra is `<target>-<flavor>-shared`
 ([shared-libraries.md](shared-libraries.md)); the leg of each target builds them with the static ones.
 
-**The compiler** is a platform wheel (§4.3): `natpy_compiler-V-py3-none-win_amd64.whl` and
-`natpy_compiler-V-py3-none-macosx_<minos>_0_universal2.whl`. It carries the executable,
+**The compiler** is a platform wheel (§4.3): `natpy_compiler-V-py3-none-win_amd64.whl`,
+`natpy_compiler-V-py3-none-macosx_<minos>_0_universal2.whl` and
+`natpy_compiler-V-py3-none-manylinux_<glibc>_x86_64.whl`. It carries the executable,
 the mingw runtime DLLs the executable really imports (found by a recursive
 `llvm-objdump -p` and intersected with the list in `builder/mingw_support.py`),
 `include/{natpy_rt,sgcl,miniz.h}` and the host stdlib (the same tree that
@@ -820,7 +823,12 @@ of the version stamped into the binary. Its metadata requires
 `e` that requires `natpy-stdlib[e]==V`; so `natpy-compiler[ps5]` brings the PS5 stdlib.
 The host stdlib inside the wheel keeps the compiler usable on its own, outside
 any project; a project that installs `natpy-stdlib` payloads gets those first
-(§6.3). Linux has no compiler wheel yet (§11).
+(§6.3).
+
+On Linux the executable links libstdc++ statically, and the wheel's tag names the newest glibc its symbols need
+(`wheel_support.linux_platform_tag`): that of the release's Ubuntu 24.04 machine, 2.39 at most. The stdlib archives ask
+the same of the machine that links against them, and also a libstdc++ no older than the GCC 14 headers they were compiled
+with; an LTO flavor holds LLVM bitcode, so its link needs Clang 19 or later and `ld.lld`.
 
 The stdlib umbrella therefore provides a target extra per target and a flavor
 extra per variant (`natpy-stdlib[ios-arm64-os]`), and the compiler wheel
@@ -945,9 +953,8 @@ index (§9) is then written again from every release. Details are in
 - **NDA'd targets.** No payload, extra or recipe for a console is published, and the release
   gate refuses one. The repository's console variants are
   `${SDK}`-driven templates with `publish = false`.
-- **Linux.** Compiler wheels exist only for win32 and darwin hosts. A Linux agent
-  needs a preinstalled `natpy` until a manylinux wheel exists; library payloads
-  themselves are platform-independent.
+- **Linux.** The compiler wheel is for x86_64 and glibc 2.39 or later. An older distribution, musl or an arm64 machine
+  builds `natpy` from source; library payloads themselves are platform-independent.
 
 ## Open design questions
 
@@ -978,9 +985,8 @@ index (§9) is then written again from every release. Details are in
 - **Embedded-source `any` payloads.** An `--embed-source` bundle is
   target-agnostic C++; it could ship as one `py3-none-any` payload without a
   per-target slot, selected by no extra.
-- **A Linux (manylinux) compiler wheel.** The compiler wheel needs a Linux
-  builder and a baseline libc/libstdc++ policy; glibc 2.29 is the oldest it
-  can name ([project-layout.md §4](project-layout.md)).
+- **An older Linux baseline.** Building in a manylinux container would name an older glibc (2.29 is the oldest natpy can,
+  [project-layout.md §4](project-layout.md)), if one carries a libstdc++ with `<format>`.
 - **Publishing applications.** A binary variant is archived by CI today; a
   wheel carrying an executable (to install games or tools with `uv tool`) has
   no design.
@@ -990,8 +996,8 @@ index (§9) is then written again from every release. Details are in
   could depend on the payload instead, at the cost of a compiler that cannot
   build until it is installed.
 - **A stdlib job for non-host targets.** The release workflow builds the payloads of its
-  hosts' toolchains only. A stdlib variant with `publish = true` for another target (an
-  Android or console payload that needs its SDK on its agent) has no job; the
+  hosts' toolchains only. A stdlib variant with `publish = true` for another target (one
+  that needs its SDK on its agent) has no job; the
   release gate (§10) fails rather than publish an umbrella that points at it. A
   job built from the stdlib project's `--list-variants`, like the generic
   template's, would close the gap; today every such variant is a

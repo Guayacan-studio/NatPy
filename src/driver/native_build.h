@@ -268,10 +268,14 @@ inline std::string apple_supported_platform(std::string_view target) {
     return simulator ? "iPhoneSimulator" : "iPhoneOS";
 }
 
-/// Why shared linkage is not offered for `target`, nullopt when it is: console modules (PRX, NRO) and Android
-/// cannot be designed or verified without their SDKs and devices (shared-libraries.md §4).
+/// Why shared linkage is not offered for `target`, nullopt when it is: console modules (PRX, NRO) cannot be designed or
+/// verified without their SDKs and devices (shared-libraries.md §4), and an Android library is self-contained (§3f).
 inline std::optional<std::string> shared_linkage_unsupported(std::string_view target) {
-    for (std::string_view prefix : {"ps4", "ps5", "switch", "android"}) {
+    if (cli::self_contained_shared_library(target)) {
+        return "NatPy libraries link statically for target '" + std::string(target) + "': --emit shared puts the stdlib "
+               "into the one library an app loads (shared-libraries.md §3f); use --linkage static";
+    }
+    for (std::string_view prefix : {"ps4", "ps5", "switch"}) {
         if (target.substr(0, prefix.size()) == prefix) {
             return "shared linkage is not designed for target '" + std::string(target) +
                    "' (shared-libraries.md, Open design questions); use --linkage static";

@@ -26,7 +26,7 @@ namespace {
 bool is_library(const cli::Config& config) { return config.emit == "library"; }
 
 bool is_shared_library(const cli::Config& config) {
-    return config.linkage == "shared" && (is_library(config) || config.emit == "shared");
+    return config.emit == "shared" || (config.linkage == "shared" && is_library(config));
 }
 
 // Whether the run reaches the backend, or writes the project another one builds with it.
@@ -52,7 +52,9 @@ std::string shared_linkage_refusal(const cli::Config& config) {
                "sources would hold a second copy of the library's state (shared-libraries.md I4)";
     }
     const std::string target = slot_target(config);
-    if (const std::optional<std::string> why = shared_linkage_unsupported(target)) return *why;
+    if (config.linkage == "shared") {
+        if (const std::optional<std::string> why = shared_linkage_unsupported(target)) return *why;
+    }
     if (config.emit != "shared" || config.output.empty()) return {};
     // A framework exactly where an app can embed only frameworks (shared-libraries.md §3e).
     const bool embedded = apple_embedded_target(target);
@@ -246,7 +248,7 @@ DiagnosticSink check_request(const cli::Config& config) {
     if (config.no_stdlib && !config.stdlib_flavor.empty()) {
         refuse("--stdlib-flavor has no meaning with --no-stdlib (no implicit stdlib)");
     }
-    if (config.linkage == "shared") refuse(shared_linkage_refusal(config));
+    if (config.linkage == "shared" || config.emit == "shared") refuse(shared_linkage_refusal(config));
     for (const std::string& refusal : native_input_refusals(config)) refuse(refusal);
     if (config.emit == "static" && builds(config) && config.emit_vcxproj.empty() && config.output.empty() &&
         config.lib_name.empty()) {
