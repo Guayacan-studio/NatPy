@@ -247,7 +247,9 @@ std::string list_variants_document(const project::ProjectFile& model,
         out += ",\"flavor_extra\":" + json::json_quote(library ? variant.flavor_extra : std::string());
         out += ",\"emit\":" + json::json_quote(variant.emit);
         out += ",\"flavor\":" + json::json_quote(variant.flavor);
-        const std::string linkage = variant.emit == "shared" ? std::string("shared") : variant.child.linkage;
+        const std::string linkage = variant.emit == "shared" && !cli::self_contained_shared_library(variant.target)
+                                        ? std::string("shared")
+                                        : variant.child.linkage;
         out += ",\"linkage\":" + json::json_quote(linkage);
         out += ",\"backends\":" + json_array(variant.backends);
         out += ",\"ci_label\":" + json::json_quote(variant.ci_label);

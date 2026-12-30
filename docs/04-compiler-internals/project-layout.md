@@ -474,8 +474,7 @@ Uses clang from `PATH`. `natpy` needs glibc 2.29 or newer (2019: Debian 11, Ubun
 not. `mode=retail` builds and runs on Debian trixie (clang 19,
 libstdc++, arm64), and that `natpy` builds the `web-*` stdlib variants and
 WebAssembly programs with emsdk; the fixture battery, `test_cpp` and the
-end-to-end scripts pass there. CI runs them on Ubuntu x86_64 with clang 19,
-without gating (§5). A source tree without git
+end-to-end scripts pass there. CI runs them on Ubuntu x86_64 with clang 19 (§5), and a retail build links with lld and its own libstdc++ for the compiler wheel. A source tree without git
 metadata (a container build's copy) passes `version=<v>` to stamp the version
 `git describe` would otherwise provide. Only the `test_*` aliases need the
 oracle's Python 3.14; building `natpy` and the stdlib does not.
@@ -678,7 +677,7 @@ GitHub Actions runs `scons` directly on hosted runners (`.github/workflows/ci.ym
 |---|---|---|---|---|
 | Windows x64 | `windows-2025` | LLVM-mingw clang | `target_platform=windows-desktop toolchain=mingw coverage=1` | `web_smoke`: the browser payload, and a program run under Node |
 | macOS arm64 | `macos-15` | Apple Clang | `target_platform=macos-desktop toolchain=clang coverage=1` | the `ios-*-o0` stdlib bundles |
-| Linux x64 (does not gate) | `ubuntu-24.04` | Clang 19 | `target_platform=linux-desktop coverage=1` | - |
+| Linux x64 | `ubuntu-24.04` | Clang 19 | `target_platform=linux-desktop coverage=1` | - |
 
 Each platform's battery runs in three parts, on a machine each (`test_part=K/3`, [testing.md §9](testing.md)). A last job joins
 what all of them measured and runs the coverage gate ([testing.md §11](testing.md#11-coverage)).

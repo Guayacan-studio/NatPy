@@ -509,7 +509,8 @@ produce them, all under `dist/`:
   - The platform tag is `win_amd64` on Windows and, on macOS, read from the
     executable's `LC_BUILD_VERSION` (`wheel_support.macos_platform_tag`):
     `macosx_13_0_universal2` for a `universal=1` build, the highest minimum OS
-    among the slices otherwise. Linux has no compiler wheel.
+    among the slices otherwise; on Linux, the newest glibc the executable's
+    symbols need (`wheel_support.linux_platform_tag`), since it links libstdc++ statically.
   - A mingw build bundles the runtime DLLs `natpy.exe` really imports: a
     recursive `llvm-objdump -p` scan (the toolchain's own) intersected with
     `mingw_support.LLVM_MINGW_RUNTIME_DLLS`; every one of them when no objdump
@@ -519,13 +520,13 @@ produce them, all under `dist/`:
     --list-variants` (so `natpy-compiler[ios-arm64]` brings `natpy-stdlib[ios-arm64]`).
 - **`scons stdlib_wheels`** builds the stdlib's payload wheels. The stdlib is a
   NatPy library project of its own, `runtime/python/natpy_stdlib/pyproject.toml`
-  (`{windows-gnu, windows-clangcl, windows-msvc, macos, ios-arm64, ios-simulator-arm64, web, xbox-one, xbox-series, xbox-one-msvc, xbox-series-msvc, linux-x86_64, linux-arm64}-{o0, o3-lto, os, os-lto}`
-  variants, only `o0` and `os` for the MSVC ones, plus PlayStation and Android templates; the console, MSVC,
-  `windows-clangcl`, Linux and Android ones are `publish = false`). For each payload of the published variants whose
-  `target` is this toolchain's host triple (`windows-x86_64-gnu`, `macos-universal`) -- and, besides
+  (`{windows-gnu, windows-clangcl, windows-msvc, macos, ios-arm64, ios-simulator-arm64, web, xbox-one, xbox-series, xbox-one-msvc, xbox-series-msvc, linux, linux-arm64, android-arm64-v8a, android-x86_64}-{o0, o3-lto, os, os-lto}`
+  variants, only `o0` and `os` for the MSVC ones, plus PlayStation templates; the console, MSVC,
+  `windows-clangcl` and Linux arm64 ones are `publish = false`). For each payload of the published variants whose
+  `target` is this toolchain's host triple (`windows-x86_64-gnu`, `macos-universal`, `linux-x86_64`) -- and, besides
   (`wheel_support.STDLIB_LEG_ALIASES`), on macOS the `ios-arm64` and
-  `ios-simulator-arm64` payloads, compiled by the same Apple Clang against the Xcode SDKs, and on LLVM-mingw the
-  `web-wasm32` ones -- it runs the `natpy` this build produced:
+  `ios-simulator-arm64` payloads, compiled by the same Apple Clang against the Xcode SDKs, on LLVM-mingw the
+  `web-wasm32` ones, and on Linux the `android-*` ones -- it runs the `natpy` this build produced:
 
   ```
   natpy --project runtime/python/natpy_stdlib --variant <v> --emit wheel \
@@ -542,6 +543,13 @@ produce them, all under `dist/`:
   `PATH`. `emscripten_support.py` provides the SDK the way `mingw_support.py` provides llvm-mingw: the one `EMSDK`
   names when it is set, otherwise emsdk `EMSDK_VERSION` downloaded (`NATPY_EMSDK_URL` overrides the archive,
   `NATPY_EMSDK_SHA256` its digest), installed and activated once under `~/.cache/natpy/emsdk/`.
+  So is an Android variant (`wheel_support.NDK_TARGETS`): `ndk_support.py` fetches the NDK `NDK_VERSION` into
+  `~/.cache/natpy/ndk/` and names its programs with `NDK_BIN`, unless the environment already does.
+- **`scons android_smoke`** builds the `o0` bundle of both Android ABIs, compiles `tests/android/smoke.py` against each on
+  both backends with the settings of the stdlib project's recipes, and runs what the machine can. A Linux x86_64 machine
+  runs the programs linked statically, arm64's under `qemu-aarch64`, whose `malloc` tags its pointers as a phone's does. The
+  device or emulator `ANDROID_SERIAL` names (with `adb` on `PATH`) runs, for its first ABI, the program and the library as an
+  app gets them, `tests/android/host.c` loading the latter. With neither it fails.
 - **`scons web_smoke`** builds the `web-o0` bundle, compiles `tests/web/smoke.py` against it with the settings of
   the stdlib's `web` recipe and runs the program under the SDK's Node; it fails unless the program ends with its
   sentinel line. It is the only check that executes WebAssembly (the fixture battery runs host binaries).
@@ -590,14 +598,16 @@ has a console SDK.
 
 ### `ci.yml`: every pull request
 
-A read-only token and no secret, so a pull request from a fork runs the same jobs. A pull request is tested merged
-into `main`, not as its branch stands. The ruleset of `main` requires the self-tests, Windows and macOS jobs to pass on
+A read-only token and no secret, so a pull request from a fork runs the same jobs -- once a maintainer approves the run:
+the repository, like `sgcl`'s, asks for that approval for every contributor from outside, not only for a first
+contribution. A pull request is tested merged
+into `main`, not as its branch stands. The ruleset of `main` requires the self-tests, the three platforms' tests and the coverage to pass on
 a branch that is up to date with `main`, so what was tested is what `main` becomes, and a push to `main` runs nothing.
 For a commit that reached `main` some other way, start the workflow by hand on `main`.
 
 - **Self-tests and oracle** (Ubuntu): `python builder/wheel_support.py`, `python tools/local_wheels.py --self-test`,
   `python tools/package_index.py self-test`, `python tools/coverage_gate.py self-test`, and the fixtures under CPython alone (`run_tests.py --oracle-only`). The other jobs wait for it.
-- **Test** on Windows x64 (LLVM-mingw), macOS arm64 (Apple Clang) and Linux x64 (Clang 19; reported, not gating):
+- **Test** on Windows x64 (LLVM-mingw), macOS arm64 (Apple Clang) and Linux x64 (Clang 19):
   `scons mode=testing`, then `scons test mode=testing` (the fixture battery on both backends, the programs once more
   against the shared stdlib, the end-to-end scripts and the C++ unit tests).
   Each platform's battery runs on three machines at once, the jobs **Battery** (`test_part=K/3`), with `coverage=1`, so the
@@ -615,9 +625,12 @@ For a commit that reached `main` some other way, start the workflow by hand on `
   ```
 
   It needs no secret and no service, so it works the same for a fork. The macOS job, required to merge, judges its own
-  platform the same way before that; the union blocks a merge once the ruleset of `main` requires the job `Coverage`.
+  platform the same way before that.
 - **Cross targets**, after the tests: Windows runs `scons web_smoke` (the browser payload, and a program run under
   Node); macOS compiles the `ios-*-o0` stdlib payloads and runs nothing.
+
+- **Android** (Ubuntu, after the self-tests): `scons android_smoke` with an emulator of the oldest Android the recipes
+  target.
 
 The only cache is the LLVM-mingw archive, whose digest is checked again on every run. The compile cache is not
 kept between runs: a hit skips work of natpy that the coverage counts, so the gate's answer would depend on it.
@@ -634,7 +647,9 @@ kept between runs: a hit skips work of natpy that the coverage counts, so the ga
    | `compiler-windows` | `package wheel=1 stdlib_umbrella_wheel` |
    | `stdlib-windows`, `stdlib-web` | `stdlib_wheels` with `stdlib_variants=windows-gnu-*`, `web-*` |
    | `compiler-macos` | `package wheel=1 universal=1` |
+   | `compiler-linux` | `package wheel=1` |
    | `stdlib-macos`, `stdlib-ios`, `stdlib-ios-simulator` | `stdlib_wheels` with `stdlib_variants=macos-*`, `ios-arm64-*`, `ios-simulator-arm64-*` |
+   | `stdlib-linux`, `stdlib-android-arm64`, `stdlib-android-x86_64` | `stdlib_wheels` with `stdlib_variants=linux-*`, `android-arm64-*`, `android-x86_64-*` |
 
 3. **Check the release**: `python builder/wheel_support.py check-release <tag>` fails unless every wheel's version, in
    its file name and METADATA, is the tag's PEP 440 version; each compiler wheel requires `natpy-stdlib==V` and
@@ -643,7 +658,7 @@ kept between runs: a hit skips work of natpy that the coverage counts, so the ga
    writes `<wheel>.metadata` beside each wheel (`tools/package_index.py metadata`), signs a build provenance attestation
    for the files and hands the digest of `SHA256SUMS` to the publishing job, which refuses files that do not match it.
 4. **Install and run**: `tools/check_installed_wheels.py` installs the wheels with uv from a local copy of the
-   package index on clean Windows x64 and macOS x86_64 machines, and builds and runs a program with every flavor, static
+   package index on clean Windows x64, macOS x86_64 and Linux x64 machines, and builds and runs a program with every flavor, static
    and shared. The arm64 half of the universal macOS wheels is not run there: hosted arm64 machines are scarce, and each
    job waits for one of its own.
 5. **Publish the release** from the environment `release`, once the installs pass: a GitHub release with every wheel and
@@ -678,6 +693,8 @@ payloads first, the umbrella last.
 ### Repository settings the release relies on
 
 - Tags `v*`: one ruleset lets only the maintainer who releases create them, another lets nobody move or delete them.
+- Pull requests from forks: "Require approval for all external contributors" (Settings, Actions). Read the change to the
+  workflows, `builder/` and `tests/` before approving: the run executes it.
 - Actions: only GitHub's own and `astral-sh/setup-uv`, each pinned by a full commit SHA. A new action needs both the
   pin and an entry in that list.
 - Secret scanning with push protection, Dependabot alerts, CodeQL's default setup and private vulnerability reporting

@@ -10,7 +10,7 @@ Versión en inglés: [user-manual.md](user-manual.md).
 ## 1. Instalación
 
 Descomprima el archivo de la versión y agregue su directorio `bin/` al `PATH`.
-(En Windows y macOS también puede instalar el compilador con `uv` en el entorno
+(También puede instalar el compilador con `uv` en el entorno
 virtual de su proyecto; vea §4.) NatPy también necesita un compilador de C++20,
 porque le entrega el C++ generado:
 
@@ -18,7 +18,7 @@ porque le entrega el C++ generado:
 |---|---|
 | macOS | Herramientas de línea de comandos de Xcode (`xcode-select --install`) |
 | Windows | `clang++` de LLVM-mingw en el `PATH`; o Visual Studio Build Tools desde un Developer Command Prompt, y entonces agregue `--windows-toolchain msvc` |
-| Linux | `clang++` (diseñado para ello, aún sin probar) |
+| Linux | Clang 19 o posterior con `ld.lld` (`apt install clang lld`; en Ubuntu 24.04 `apt install clang-19 lld-19`, con `/usr/lib/llvm-19/bin` en el `PATH`), con glibc 2.39 o posterior |
 
 Compruebe la instalación con `natpy --version`.
 
@@ -100,33 +100,37 @@ usted escriba en la línea de comandos prevalece sobre el archivo.
 del SDK) y elija una por su nombre:
 
 ```toml
-[tool.natpy.variants.android-arm64]
-target = "android-arm64-v8a"
-cxx = "${NDK_BIN}/aarch64-linux-android24-clang++"   # ${NOMBRE} lee una variable de entorno
-ar = "${NDK_BIN}/llvm-ar"                            # ${NOMBRE:-valor} le da un valor por omisión
+[tool.natpy.variants.arm-linux]
+target = "linux-arm64"
+cxx = "${TOOLS}/clang++"   # ${NOMBRE} lee una variable de entorno
+ar = "${TOOLS}/llvm-ar"                            # ${NOMBRE:-valor} le da un valor por omisión
 ```
 
 ```bash
 natpy --list-variants           # qué puede construir el proyecto
-natpy --variant android-arm64   # construir esa receta
+natpy --variant arm-linux   # construir esa receta
 ```
 
 **Reutilizar una receta de destino.** Lo que es cierto de un destino sin importar
 el programa (compilador, entorno del SDK, definiciones, opciones) se puede
 escribir una sola vez como *receta* y nombrar desde cada variante que compila para
 ese destino, o tomar de una biblioteca que la publica: la biblioteca estándar
-publica una por plataforma (`windows-gnu`, `macos`, `ios-arm64`,
-`ios-simulator-arm64`, `web`). Las recetas y la biblioteca estándar de las consolas no se
+publica una por plataforma (`windows-gnu`, `macos`, `linux`, `ios-arm64`,
+`ios-simulator-arm64`, `android-arm64-v8a`, `android-x86_64`, `web`). Las recetas y la biblioteca estándar de las consolas no se
 publican: véase la sección 11.3 de [project-config.md](04-compiler-internals/project-config.md).
 
 ```toml
-[tool.natpy.recipes.android-arm64]            # propia
-target = "android-arm64-v8a"
-cxx = "${NDK_BIN}/aarch64-linux-android24-clang++"
+[tool.natpy.recipes.arm-linux]                # propia
+target = "linux-arm64"
+cxx = "${TOOLS}/clang++"
+
+[tool.natpy.variants.game-linux]
+recipe = "arm-linux"
+main = "game.main"
 
 [tool.natpy.variants.game-android]
-recipe = "android-arm64"
-main = "game.main"
+recipe = "natpy-stdlib:android-arm64-v8a"
+emit = "shared"
 
 [tool.natpy.variants.game-ios]
 recipe = "natpy-stdlib:ios-arm64"             # la de la biblioteca estándar: el SDK, el destino y las opciones
@@ -141,7 +145,7 @@ receta. Una receta publicada se lee del entorno virtual, así que ejecute `uv
 sync` antes (`uv sync --group natpy` para las de la biblioteca estándar), y toma
 la ubicación del SDK de una variable de entorno que usted define: `IOS_SDK` e
 `IOS_SIMULATOR_SDK` para las de iOS (las rutas por omisión de Xcode si no están
-definidas). Puede nombrar las recetas de `natpy-stdlib` y las de las bibliotecas
+definidas), y `NDK_BIN` para las de Android (el directorio `bin` del Clang del NDK). Puede nombrar las recetas de `natpy-stdlib` y las de las bibliotecas
 que liste en `dependencies`; `natpy -v` muestra qué recetas usó la compilación y
 de dónde las leyó. Una biblioteca publica las suyas con tablas
 `[tool.natpy.recipes.<nombre>]` y `natpy --emit umbrella-wheel`. Todas las recetas
@@ -165,7 +169,7 @@ dependencies = ["mylib>=1.2"]
 ps5 = ["mylib[ps5]", "natpy-stdlib[ps5]"]    # lo que instala `uv sync --extra ps5`
 
 [dependency-groups]
-natpy = ["natpy-compiler==1.25.0"]           # el compilador (wheels para Windows y macOS)
+natpy = ["natpy-compiler==1.25.0"]           # el compilador (un wheel por plataforma)
 
 [tool.uv]
 package = false

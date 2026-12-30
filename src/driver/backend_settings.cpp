@@ -42,7 +42,7 @@ std::optional<BackendSettings> backend_settings(const cli::Config& config,
     }
 
     std::vector<BundleCompileExports> exports = bundle_compile_exports(bundles);
-    if (config.linkage == "shared" && !out_dir.empty()) {
+    if ((config.linkage == "shared" || config.emit == "shared") && !out_dir.empty()) {
         // Position-independent code on ELF, and on COFF the defines that make this build's library -- and, in a build of
         // `builtins`, the runtime -- export (shared-libraries.md §3a).
         const std::string suffix = config.lib_name.empty() ? "" : codegen::library_identifier(config.lib_name);

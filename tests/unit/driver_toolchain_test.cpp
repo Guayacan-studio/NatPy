@@ -257,6 +257,11 @@ void test_locate_toolchain() {
     NATPY_CHECK(rt.found && fs::path(rt.cxx_path).filename() == "cl" && rt.linker_style == LinkerStyle::None);
     rt = locate(windows, "C:\\vs\\CL.exe");
     NATPY_CHECK(!rt.found);
+    // A recipe for every host names the program without `.exe`.
+    rt = locate(windows, bin + "/clang++");
+    NATPY_CHECK(rt.found && rt.cxx_path == bin + "/clang++.exe");
+    rt = locate(windows, bin + "/clang++.exe");
+    NATPY_CHECK(rt.found && rt.cxx_path == bin + "/clang++.exe");
 
     // clang-cl: the Visual Studio whose environment is active, then the one vswhere names, with the llvm-ar beside it.
     const fs::path tools = fs::path("Tools") / "Llvm" / "x64" / "bin";

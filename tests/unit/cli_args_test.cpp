@@ -534,6 +534,10 @@ void test_rarer_values() {
     NATPY_CHECK(parse({"--emit", "shared", "--linkage", "shared"}).ok);
     NATPY_CHECK(parse({"--linkage", "static"}).ok);
     NATPY_CHECK_EQ(natpy::cli::build_config(parse({"--emit", "shared"}).args).linkage, "shared");
+    // An Android library holds the libraries it uses, so its NatPy bundles are the static ones.
+    const std::vector<std::string> android = {"--emit", "shared", "--target", "android-x86_64"};
+    NATPY_CHECK_EQ(natpy::cli::build_config(parse(android).args).linkage, "static");
+    NATPY_CHECK(parse({"--emit", "shared", "--target", "android-x86_64", "--linkage", "static"}).ok);
     for (const char* id : {"org.example.lib", "a-1"}) NATPY_CHECK_EQ(parse({"--lib-bundle-id", id}).args.lib_bundle_id, id);
     for (const char* id : {"", ".a", "a.", "a..b", "a b"}) NATPY_CHECK(!parse({"--lib-bundle-id", id}).ok);
     for (const char* number : {"", "x", "3x", "-", "99999999999"}) NATPY_CHECK(!parse({"-j", number}).ok);

@@ -665,7 +665,7 @@ there. `inherits = "<other>"` starts from another variant first; the chain is
 single (a variant inherits from at most one other), is resolved root first, and
 a cycle is an error; `publish`, `wheel-group` and `ci-label` travel down the chain too (§4.6).
 The stdlib project declares its `{windows-gnu, windows-msvc, windows-clangcl, macos, xbox-one, xbox-series,
-xbox-one-msvc, xbox-series-msvc, ios-arm64, ios-simulator-arm64, web, linux-x86_64, linux-arm64}-{o0, o3-lto, os, os-lto}`
+xbox-one-msvc, xbox-series-msvc, ios-arm64, ios-simulator-arm64, web, linux, android-arm64-v8a, android-x86_64, linux-arm64}-{o0, o3-lto, os, os-lto}`
 variants (only `o0` and `os` for the unpublished MSVC templates, [library-bundles.md §4a](library-bundles.md)) this way:
 the `-o0` variant of a platform names the platform's target recipe (§4.9) and the other flavors inherit it, so each
 differs from its siblings only in `optimize` and `lto`. The Xbox recipes build on the private `xbox-common` recipe, which
@@ -1453,18 +1453,51 @@ needs neither `vcvars` nor a Developer Command Prompt.
 
 ### 11.2 Android (NDK)
 
-```toml
-[tool.natpy.variants.android-arm64]
-target = "android-arm64-v8a"
-lto-cache = false                       # the LTO-cache link flag is host-spelled (needed with lto = true)
-ccflags = ["-pthread"]                  # -pthread follows the host, not the target
-cxx = "${NDK_BIN}/aarch64-linux-android24-clang++"
-ar = "${NDK_BIN}/llvm-ar"
-ldflags = ["-llog"]
+The stdlib publishes a recipe and its payloads per ABI, `android-arm64-v8a` for devices and `android-x86_64` for the
+emulator (§12.3). An app loads a library:
 
-[tool.natpy.variants.android-arm64.env]
-NDK_BIN = "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/${NDK_HOST_TAG:-linux-x86_64}/bin"
+```toml
+[project]
+name = "game"
+version = "0.1.0"
+
+[project.optional-dependencies]
+android-arm64-v8a = ["natpy-stdlib[android-arm64-v8a]"]
+
+[dependency-groups]
+natpy = ["natpy-compiler"]
+
+[tool.natpy.variants.android]
+recipe = "natpy-stdlib:android-arm64-v8a"
+emit = "shared"                         # one libgame.so, the stdlib inside (shared-libraries.md section 3f)
+sources = ["android/jni.cpp"]
+ldflags = ["-llog"]                     # what jni.cpp uses
+optimize = 3
+lto = true
 ```
+
+```bash
+export NDK_BIN=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin   # darwin-x86_64, windows-x86_64
+uv sync --group natpy --extra android-arm64-v8a
+uv run --no-sync natpy --variant android       # build/natpy/android/libgame.so, for app/src/main/jniLibs/arm64-v8a/
+```
+
+`android/jni.cpp` starts the library and calls into it:
+
+```cpp
+#include <jni.h>
+#include "natpy_game.h"
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM*, void*) {
+    return natpy_game_init(0, nullptr) == 0 ? JNI_VERSION_1_6 : JNI_ERR;
+}
+```
+
+The NDK is r30, which the payloads are built with, or a later one: a program links its libc++, and an LTO flavor's bitcode
+needs its LLVM. The app's `minSdk` is 29 or higher. An app's standard output goes nowhere: print through `liblog`. It has no
+directory for temporary files either, until it sets `TMPDIR` to its `getCacheDir()`. `sys.platform` is `"android"`.
+
+Without `emit = "shared"` the variant builds an executable, which runs from `adb shell` in `/data/local/tmp`.
 
 ### 11.3 Xbox (GDK, MSVC `cl.exe`)
 
@@ -1689,18 +1722,19 @@ option turns the lookup off: a project that does not want a library's recipes do
 not name them.
 
 **The stdlib's recipes.** `natpy-stdlib` publishes one recipe per platform it builds a payload for, and builds
-those payloads on the same recipes: `windows-gnu`, `macos`, `ios-arm64`, `ios-simulator-arm64` and
-`web`. A recipe reads its SDK from an environment variable the consumer defines:
+those payloads on the same recipes: `windows-gnu`, `macos`, `linux`, `ios-arm64`, `ios-simulator-arm64`,
+`android-arm64-v8a`, `android-x86_64` and `web`. A recipe reads its SDK from an environment variable the consumer defines:
 
 | Variable | Used by | Meaning |
 |---|---|---|
 | `IOS_SDK` | `ios-arm64` | The iPhoneOS SDK (`xcrun --sdk iphoneos --show-sdk-path`); Xcode's default path when unset. |
 | `IOS_SIMULATOR_SDK` | `ios-simulator-arm64` | The iPhoneSimulator SDK; Xcode's default path when unset. |
+| `NDK_BIN` | `android-arm64-v8a`, `android-x86_64` | The directory of the NDK's `clang++` and `llvm-ar`, `<NDK>/toolchains/llvm/prebuilt/<host>/bin`. |
 
 NatPy defines none of them; the names are the contract. Every other recipe of the stdlib project is private
 (`publish = false`): `windows-clangcl`, `xbox-common`, `xbox-one` and `xbox-series` (clang-cl), `windows-msvc`,
-`xbox-msvc-common`, `xbox-one-msvc` and `xbox-series-msvc` (`cl.exe`), and `linux-x86_64`, `linux-arm64`, `ps4`, `ps5`,
-`windows-gdk-x64`, `windows-gdk-x64-clang` and `android-arm64-v8a` (§11). No payload of theirs is published either.
+`xbox-msvc-common`, `xbox-one-msvc` and `xbox-series-msvc` (`cl.exe`), and `linux-arm64`, `ps4`, `ps5`,
+`windows-gdk-x64` and `windows-gdk-x64-clang` (§11). No payload of theirs is published either.
 
 The Xbox recipes compile with clang-cl (`windows-toolchain = "clang-cl"`), so they need no Visual Studio environment:
 only Visual Studio's "C++ Clang Compiler for Windows" component and the GDK. They set the GUI subsystem and the C

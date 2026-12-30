@@ -750,7 +750,12 @@ private:
     // The flags naming a shared library linked to `output` (shared-libraries.md).
     std::vector<std::string> library_flags(const std::string& output, const SharedLibraryNames& names) const {
         const std::string dir = fs::path(output).parent_path().string();
-        return shared_library_link_flags(settings_.format, settings_.msvc_abi, dir.empty() ? "." : dir, names, cl_);
+        std::vector<std::string> flags =
+            shared_library_link_flags(settings_.format, settings_.msvc_abi, dir.empty() ? "." : dir, names, cl_);
+        // The stdlib and the C++ library a self-contained library holds are its own: exporting them would keep every one
+        // of their functions in it and let two such libraries of an app see each other's (shared-libraries.md §3f).
+        if (!shared_) flags.push_back("-Wl,--exclude-libs,ALL");
+        return flags;
     }
 
     SharedLibraryNames library_names() const {
@@ -1012,7 +1017,7 @@ private:
     const bool vcxproj_ = !config_.emit_vcxproj.empty();
     const bool library_ = config_.emit == "library";
     const bool shared_ = config_.linkage == "shared";
-    const bool shared_library_ = shared_ && (library_ || config_.emit == "shared");
+    const bool shared_library_ = config_.emit == "shared" || (shared_ && library_);
     // A library bundle is archived, or ships the shared library linked for it.
     const EmitKind emit_kind_ = config_.emit == "binary"   ? EmitKind::Binary
                                 : config_.emit == "shared" ? EmitKind::Shared

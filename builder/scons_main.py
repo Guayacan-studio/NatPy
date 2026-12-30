@@ -947,6 +947,12 @@ def main() -> None:
         # dlopen lives in libSystem on macOS -- no explicit -ldl needed.
     elif request.host_platform == HostPlatform.LINUX:
         link_libs += ["dl"]
+        # A compiler wheel runs on every distribution with its glibc (wheel_support.linux_platform_tag), whatever its
+        # libstdc++; GNU ld reads no LLVM bitcode without a plugin, so an LTO build links with lld.
+        if request.mode == BuildMode.RETAIL:
+            link_env.Append(LINKFLAGS=["-static-libstdc++", "-static-libgcc"])
+            if request.toolchain == ToolchainKind.CLANG:
+                link_env.Append(LINKFLAGS=["-fuse-ld=lld"])
 
     if request.target_platform != TargetPlatform.WINDOWS_DESKTOP:
         link_libs += ["pthread"]
@@ -1584,19 +1590,12 @@ def main() -> None:
         elif request.target_platform == TargetPlatform.MACOS_DESKTOP:
             output_path = packaging_support.build_macos_dmg(plan, repo_root, dist_dir, package_version)
         else:
-            # Linux packaging is explicitly out of scope for now -- the
-            # existing Jenkinsfile has no Linux Package stage either (only
-            # Windows-zip and macOS-zip/dmg) -- so this skips cleanly with a
-            # clear message rather than crashing or guessing at a format
-            # nobody asked for yet.
-            print(
-                f"[package] no packaging format defined for target_platform="
-                f"{request.target_platform.value}; skipping"
-            )
-            if wheel_requested:
-                print("[package] wheel=1: there is no compiler wheel for this target_platform either")
-            return None
-        print(f"[package] wrote {output_path}")
+            # A Linux release is its wheels: there is no archive format of its own.
+            output_path = None
+            if not wheel_requested:
+                print(f"[package] {request.target_platform.value} has no archive; wheel=1 writes the compiler wheel")
+        if output_path is not None:
+            print(f"[package] wrote {output_path}")
 
         if wheel_requested:
             try:
@@ -1660,6 +1659,23 @@ def main() -> None:
         _run_web_smoke,
     )
     env.AlwaysBuild(web_smoke_cmd)
+
+    # `android_smoke`: the check that runs Android programs and a library (tests/android/), on this machine and on the
+    # device `ANDROID_SERIAL` names, against the `android-*-o0` stdlib payloads it builds first.
+    def _run_android_smoke(target, source, env):  # noqa: ANN001, ARG001
+        try:
+            packaging_support.run_android_smoke(plan, repo_root, dict(env["ENV"]))
+        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+            print(f"[android_smoke] failed: {error}", file=sys.stderr)
+            return 1
+        print("[android_smoke] tests/android/smoke.py passed")
+        return None
+
+    env.AlwaysBuild(env.Alias(
+        "android_smoke",
+        [executable, str(stdlib_pyproject), *(str(repo_root / "tests" / "android" / name) for name in ("smoke.py", "host.c"))],
+        _run_android_smoke,
+    ))
 
     def _run_stdlib_umbrella_wheel(target, source, env):  # noqa: ANN001, ARG001
         try:

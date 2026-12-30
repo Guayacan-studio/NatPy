@@ -227,14 +227,13 @@ into `.data/data/` — and requires `natpy-stdlib==V` plus the per-target extras
 and the flavor extras (`<target>-<flavor>`) of the stdlib's published variants. `V` is the PEP 440 form of the version
 stamped into the binary, produced by the same `git describe` mapping as the
 C++ side (`version_from_git_describe`, both tested against
-`tests/unit/data/pep440_git_describe_vectors.txt`). The Linux build has no
-compiler wheel yet.
+`tests/unit/data/pep440_git_describe_vectors.txt`). Linux has the wheel and no archive.
 
 **The stdlib wheels.** The stdlib is a NatPy library project of its own,
 `runtime/python/natpy_stdlib/pyproject.toml`. `scons stdlib_wheels` runs, for
 each payload of its published variants whose target is this toolchain's host triple, or one of the leg's aliases
 (`wheel_support.STDLIB_LEG_ALIASES`): for LLVM-mingw, the browser (`web-wasm32`); for macOS, the iOS device and
-simulator targets, compiled by the same Apple Clang against the Xcode SDKs, located with `xcrun` (`packaging_support.apple_sdk_environment`), so that agent needs a full Xcode),
+simulator targets, compiled by the same Apple Clang against the Xcode SDKs, located with `xcrun` (`packaging_support.apple_sdk_environment`), so that agent needs a full Xcode); for Linux, the two Android ABIs, compiled by the NDK (`builder/ndk_support.py`),
 `natpy --project runtime/python/natpy_stdlib --variant <v> --emit wheel -o
 dist/natpy-stdlib --cxx $CXX --ar $AR` with the toolchain's environment, using the `natpy` the same
 build produced. The console, clang-cl and MSVC (`cl.exe`) variants are
@@ -254,7 +253,7 @@ METADATA) is the tag's PEP 440 version and public, each compiler wheel requires 
 the umbrella's extras (target and flavor extras), the umbrella carries the recipe file of this release and lists in its
 marker exactly the recipes the stdlib project publishes, every payload the umbrella requires was built, and no payload,
 extra or recipe is a console's. The wheels are then installed and used on clean machines, and only after that
-are they published, all at once: attached to the GitHub release, which the package index is then written from. A template variant (Linux, the consoles, MSVC) is `publish = false`; one that no job builds with
+are they published, all at once: attached to the GitHub release, which the package index is then written from. A template variant (Linux arm64, the consoles, MSVC) is `publish = false`; one that no job builds with
 `publish = true` makes the gate fail rather than ship an umbrella with a missing payload (an open question of
 [wheel-distribution.md](wheel-distribution.md#open-design-questions)).
 

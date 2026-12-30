@@ -351,6 +351,10 @@ def tool_failures(args) -> None:
     commands = scene.run(*shared, "--export-ldflag", "${NATPY_E2E_FLAG}", "--export-ldflag", "${NATPY_E2E_EMPTY}",
                          "--out-dir", "s1", sources=plain, NATPY_E2E_FLAG="-lspecial", NATPY_E2E_EMPTY="")
     check(with_arg(with_arg(commands, "-shared"), "-lspecial"), "a shared library links what it exports")
+    # An Android library links the static bundles and keeps them to itself (shared-libraries.md section 3f).
+    commands = scene.run(*shared, "--target", "android-x86_64", "--out-dir", "s3", "-o", "android/libs.so", sources=plain)
+    check(with_arg(with_arg(commands, "-shared"), "-Wl,--exclude-libs,ALL"), "an Android library exports no archive's symbols")
+    check(with_arg(with_arg(commands, "-c"), "-fPIC"), "its modules are position-independent")
 
 
 def blocked_outputs(args) -> None:
