@@ -4,9 +4,58 @@
 
 An ahead-of-time compiler that transpiles statically-typed Python modules into idiomatic, native C++.
 
-## Status
+## Quick start
 
-NatPy is under active implementation. The engineering specification is complete and lives in [`docs/`](docs/README.md); the compiler itself is being built incrementally.
+You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/) and a C++20 compiler, which NatPy hands the generated C++ to:
+
+| | Compiler |
+|---|---|
+| macOS | `xcode-select --install` |
+| Windows | `winget install MartinStorsjo.LLVM-MinGW.UCRT`, and a new Git Bash to run the commands below |
+| Linux x86_64 | Ubuntu 24.04: `sudo apt install clang-19 lld-19`, then `export PATH=/usr/lib/llvm-19/bin:$PATH`. Debian 13: `sudo apt install clang lld`. Fedora 41 or later: `sudo dnf install clang lld`. Elsewhere: Clang 19 or later with `ld.lld`, and glibc 2.39 or later |
+
+Then, in an empty directory:
+
+```bash
+mkdir -p src
+cat <<'EOF' > pyproject.toml
+[project]
+name = "hello"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["natpy-compiler"]
+
+[[tool.uv.index]]
+name = "natpy"
+url = "https://pypi.guayacan.studio/simple/"
+EOF
+cat <<'EOF' > src/hello.py
+def fib(n: int) -> int:
+    return n if n < 2 else fib(n - 1) + fib(n - 2)
+
+
+def __main__() -> int:          # the program starts here; the result is its exit code
+    print("Hello from NatPy!")
+    print(f"fib(35) = {fib(35)}")
+    return 0
+EOF
+uv sync
+uv run natpy -O3 -flto -I src --main hello -o hello src/hello.py
+./hello
+```
+
+`hello` is a native executable: it needs neither Python nor NatPy to run. The next steps -- type-checking, projects described in
+`pyproject.toml`, libraries -- are in the [user manual](docs/user-manual.md).
+
+## Goals
+
+### Features
+
+* 🚀 **Maximum performance**: Born to make Python as fast as low-level languages like Rust, C, C++.
+* 💡 **No learning curve**: CPython 3.14 syntax compatible.
+* 💻 **Multi-platform support**: Windows, Linux, macOS, Xbox, PS5, Android (any target with a C++20 compiler).
+* 🔋 **Runtime**: Zero dependency on CPython at all. Bring your binaries wherever you have a C++ compiler. Unfortunately it means some Python libraries won't work out of the box, like numpy. But we will implement ours soon.
+* 📈 **Optimizations**: No-GIL, No-JIT, real multi-threading, refcount elision, automatic borrowing, optional no-GC mode, zero-cost abstractions, generics programming, binary library distributions.
 
 ## Documentation
 
@@ -47,13 +96,7 @@ optimize = 3
 lto = true
 
 [tool.natpy.variants.android-arm64]
-target = "android-arm64-v8a"
-cxx = "${NDK_BIN}/aarch64-linux-android24-clang++"
-ar = "${NDK_BIN}/llvm-ar"
-lto-cache = false                 # the LTO-cache link flag is spelled for the host
-
-[tool.natpy.variants.android-arm64.env]
-NDK_BIN = "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/${NDK_HOST_TAG:-linux-x86_64}/bin"
+recipe = "natpy-stdlib:android-arm64-v8a"   # published with the stdlib; reads the NDK's programs from ${NDK_BIN}
 
 [tool.natpy.variants.ps5]
 target = "ps5"
@@ -91,7 +134,7 @@ harness uses). The same flags build a library bundle (including the stdlib) and 
 The stdlib is built for a target the same way: it is a project of its own, so
 `natpy --project runtime/python/natpy_stdlib --variant <variant>` builds both memory-model
 backends and merges them, as `scons stdlib_bundle` does for the host. Its `pyproject.toml` lists the
-host variants and `${SDK}`-driven templates for the consoles and Android, for their owners to complete.
+published variants and `${SDK}`-driven templates for the consoles, for their owners to complete.
 Consuming a bundle uses the same recipe, from the same variant:
 
 ```bash
@@ -103,7 +146,7 @@ Per-target sketches (the SDK environment — `INCLUDE`/`LIB`, NDK, SDK roots —
 - **Xbox (GDK, clang-cl)**: nothing for the consoles is published. With the GDK installed, build the stdlib payload yourself (`natpy --project runtime/python/natpy_stdlib --variant xbox-series-o0 --emit wheel`) and copy the `xbox-*` recipes of `runtime/python/natpy_stdlib/pyproject.toml` into your project; see [`project-config.md`](docs/04-compiler-internals/project-config.md) section 11.3.
 - **Windows ARM64**: `target = "windows-arm64-msvc"` with `cxx = ...\Hostx64\arm64\cl.exe` (MSVC), or `target = "windows-arm64-gnu"` with `cxx = "aarch64-w64-mingw32-clang++"` and `ar = "aarch64-w64-mingw32-llvm-ar"` (LLVM-mingw).
 - **PlayStation (clang)**: `target = "ps5"`, `cxx = <SDK>/bin/<vendor>-clang++`, `ar = <SDK>/bin/<vendor>-ar`, `ccflags = ["--sysroot=..."]`.
-- **Android (NDK)**: `target = "android-arm64-v8a"`, `cxx = $NDK/.../bin/aarch64-linux-android24-clang++`, `ar = $NDK/.../bin/llvm-ar`.
+- **Android (NDK)**: `recipe = "natpy-stdlib:android-arm64-v8a"`, or `android-x86_64` for the emulator (published), with `NDK_BIN` naming the `bin` directory of the NDK's Clang; `emit = "shared"` builds the one `.so` an app loads. See [`project-config.md`](docs/04-compiler-internals/project-config.md) section 11.2.
 - **Browser (Emscripten)**: `recipe = "natpy-stdlib:web"` (published: `target = "web-wasm32"`, `em++` and `emar` from `PATH`, WebAssembly exceptions) with `backends = ["no_gc"]` and an `output` ending in `.html`.
 
 Verified by building the full stdlib under a made-up triple with custom defines and linking an
