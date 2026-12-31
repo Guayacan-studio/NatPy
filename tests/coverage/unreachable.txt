@@ -80,3 +80,6 @@ src/driver/thread_pool_impl.h: system: pthread_create refuses only when the syst
 src/backend/process.cpp: system: CreatePipe refuses only when the system has no memory or handles left
     if (!CreatePipe(&read_handle, &write_handle, &inheritable, 0)) {
     return failed("cannot create a pipe: " + system_error_text(GetLastError()));
+
+runtime/python/natpy_stdlib/typing.py: invariant: a call of this function that can run does not compile
+    raise AssertionError("assert_never() is a compile-time check")

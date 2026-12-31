@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "../analysis/queries.h"
+#include "../sema/match_lowering.h"
 
 namespace natpy::codegen {
 
@@ -686,6 +687,18 @@ private:
         return std::nullopt;
     }
 
+    // Where the `if` is whose `else` holds only the next case of the same `match`, at `pos`: a declaration there would end
+    // the chain of `else if`, and C++ compilers limit how deep blocks nest.
+    std::optional<Pos> case_before(Pos pos) const {
+        const BlockInfo& info = blocks_.at(pos.block);
+        if (info.parent == nullptr || pos.block->children.size() != 1) return std::nullopt;
+        const TypedNode& next = pos.block->children[0];
+        const TypedNode& before = info.parent->children[static_cast<size_t>(info.parent_index)];
+        if (!next.ast->has(natpy::sema::kMatchCaseField) || next.ast->has(natpy::sema::kMatchFirstField)) return std::nullopt;
+        if (before.kind != TypedNodeKind::If) return std::nullopt;
+        return Pos{info.parent, info.parent_index};
+    }
+
     // The type of the first binding of `web`, else of any event of `name`, that has one: the arm of a conditional that
     // never runs has none.
     std::optional<ResolvedType> binding_type(const std::string& name, const std::vector<size_t>& web) const {
@@ -762,6 +775,7 @@ private:
             if (!loop.has_value()) break;
             pos = *loop;
         }
+        while (const std::optional<Pos> before = case_before(pos)) pos = *before;
 
         std::optional<ResolvedType> type;
         if (auto ann = annotated_.find(name); ann != annotated_.end()) type = ann->second->annotations.declared_type;

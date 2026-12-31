@@ -477,7 +477,14 @@ private:
                     emit_reads(b, &a, r);
                 }
             };
+            // `isinstance(x, C)` asks the object.
+            const bool tests_class = is_kind(&func, "Name") && name_read(&func) == "isinstance" && typed(expr) != nullptr &&
+                                     !typed(expr)->annotations.callee_name_rebound;
             for (const AstNode& a : expr->nodes("args")) {
+                if (tests_class && &a == &expr->list("args")[0].as_node() && a.kind() == "Name") {
+                    emit_reads(b, &a, ReadRole::Identity);
+                    continue;
+                }
                 emit_call_arg(a, a.kind() == "Starred" ? ReadRole::ContainerElement : arg_role);
             }
             for (const AstNode& kv : expr->nodes("keywords")) {
@@ -498,7 +505,9 @@ private:
         if (k == "NamedExpr") {
             // The value is stored into the target, whatever the walrus result is then used for: `(h := p).x` must not
             // let `p` borrow as a `T*` the `Ref` target could not be assigned from.
-            emit_reads(b, expr->child("value"), ReadRole::Plain);
+            // A pattern's read of an object that stays where it is takes only its address (Phase 3j).
+            const bool borrows = typed(expr) != nullptr && typed(expr)->annotations.storage != natpy::ir::TypedAnnotations::Storage::Owned;
+            emit_reads(b, expr->child("value"), borrows ? ReadRole::Identity : ReadRole::Plain);
             return;
         }
         if (k == "Attribute") {

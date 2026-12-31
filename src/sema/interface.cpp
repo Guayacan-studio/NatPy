@@ -1921,6 +1921,7 @@ ClassInterface resolve_class(const ClassDecl& cls, const std::string& own_module
     ci.cpp_includes = cls.cpp_includes;
     ci.emit_cpp = cls.emit_cpp;
     ci.is_final = cls.is_final;
+    ci.match_args = cls.match_args;
     for (const FunctionSig& m : cls.methods) {
         for (const std::string& name : m.super_calls) {
             if (std::find(ci.super_call_names.begin(), ci.super_call_names.end(), name) == ci.super_call_names.end()) {
@@ -2208,7 +2209,10 @@ std::string canonical_interface_string(const ResolvedInterface& iface, const Mod
             << ":iface=" << cls.is_interface << ":final=" << cls.is_final
             << ":fdnothrow=" << cls.field_defaults_nothrow << ":tglue=" << cls.trusted_glue << ":dataclass=" << cls.dataclass.present << ","
             << cls.dataclass.frozen << "," << cls.dataclass.eq << "," << cls.dataclass.order << ","
-            << cls.dataclass.unsafe_hash << "," << cls.dataclass.init << "," << cls.dataclass.repr << ":cpp_includes=";
+            << cls.dataclass.unsafe_hash << "," << cls.dataclass.init << "," << cls.dataclass.repr << "," << cls.dataclass.match_args
+            << ":match_args=" << cls.match_args.has_value();
+        for (const std::string& n : cls.match_args.value_or(std::vector<std::string>{})) out << "," << n;
+        out << ":cpp_includes=";
         write_includes(cls.cpp_includes);
         out << ":tparams=" << join_type_params(cls.type_params) << ":bases(";
         for (const ResolvedBase& b : cls.bases) out << canonical_type_id(b.id) << "=" << static_cast<int>(b.category) << ",";
@@ -2486,6 +2490,19 @@ std::vector<ResolvedParam> dataclass_init_params(const std::vector<ResolvedField
         params.push_back(std::move(p));
     }
     return params;
+}
+
+std::optional<std::vector<std::string>> class_match_args(const ClassInterface& ci, const ClassLookup& find_class) {
+    for (const TypeId& id : class_mro(ci.id, find_class)) {
+        const ClassInterface* cls = find_class(id);
+        if (cls == nullptr) continue;
+        if (cls->match_args.has_value()) return cls->match_args;
+        if (!cls->dataclass.present || !cls->dataclass.match_args) continue;
+        std::vector<std::string> names;
+        for (const ResolvedParam& p : dataclass_init_params(dataclass_fields(*cls, find_class), cls->id)) names.push_back(p.name);
+        return names;
+    }
+    return std::nullopt;
 }
 
 Constructor constructor_of(const ClassInterface& ci, const ClassLookup& find_class) {

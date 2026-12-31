@@ -43,6 +43,7 @@
 #include "../sema/checker.h"
 #include "../sema/interface.h"
 #include "../sema/interface_io.h"
+#include "../sema/match_lowering.h"
 #include "../sema/redefinitions.h"
 #include "atomic_file.h"
 #include "backend_build.h"
@@ -540,8 +541,12 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
     };
     // S5 of one module (pipeline.md "S5 -- Body type-check and lowering").
     auto check_module = [&](const std::string& dotted_name, std::vector<Diagnostic>& diagnostics) {
-        return natpy::sema::check_module_bodies(outlines.at(dotted_name), resolved_interfaces.at(dotted_name),
-                                                resolved_interfaces, diagnostics);
+        ModuleOutline& outline = outlines.at(dotted_name);
+        const ResolvedInterface& own = resolved_interfaces.at(dotted_name);
+        if (!natpy::sema::lower_match_statements(outline, own, resolved_interfaces, diagnostics)) {
+            return natpy::ir::TypedModule{};
+        }
+        return natpy::sema::check_module_bodies(outline, own, resolved_interfaces, diagnostics);
     };
 
     // What subclasses redefine, program-wide, on every class (redefinitions.h): S5 and S6 of every module read it.

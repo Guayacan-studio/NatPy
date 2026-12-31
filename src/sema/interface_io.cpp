@@ -93,7 +93,8 @@ namespace {
 //  44: DecoratorCustomArg::default_expr is written as any other default, and GenericAliasInfo::value always.
 //  45: ResolvedParam::default_type_args; a default that depends on a type parameter has a cell too.
 //  46: DecoratorSchema::bare_return.
-constexpr uint64_t kNtpiFormatVersion = 46;
+//  47: DataclassInfo::match_args and ClassInterface::match_args (pattern-matching.md §6).
+constexpr uint64_t kNtpiFormatVersion = 47;
 
 // A netstring-token writer: every atomic value is emitted as
 // "<byte-length>:<bytes>", so no delimiter character anywhere in a name,
@@ -696,6 +697,9 @@ void write_class(Writer& w, const ClassInterface& c) {
     w.boolean(c.dataclass.unsafe_hash);
     w.boolean(c.dataclass.init);
     w.boolean(c.dataclass.repr);
+    w.boolean(c.dataclass.match_args);  // format 47+
+    w.boolean(c.match_args.has_value());
+    w.vec(c.match_args.value_or(std::vector<std::string>{}), [](Writer& w2, const std::string& n) { w2.str(n); });
     w.boolean(c.is_interface);
     w.boolean(c.is_final);
     w.boolean(c.field_defaults_nothrow);  // format 28+
@@ -734,6 +738,10 @@ ClassInterface read_class(Reader& r) {
     c.dataclass.unsafe_hash = r.boolean();
     c.dataclass.init = r.boolean();
     c.dataclass.repr = r.boolean();
+    c.dataclass.match_args = r.boolean();  // format 47+
+    const bool has_match_args = r.boolean();
+    std::vector<std::string> match_args = r.vec<std::string>([](Reader& r2) { return r2.str(); });
+    if (has_match_args) c.match_args = std::move(match_args);
     c.is_interface = r.boolean();
     c.is_final = r.boolean();
     c.field_defaults_nothrow = r.boolean();  // format 28+

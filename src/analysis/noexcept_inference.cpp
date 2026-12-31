@@ -8,6 +8,7 @@
 #include <set>
 #include <vector>
 
+#include "../sema/match_lowering.h"
 #include "../sema/redefinitions.h"
 #include "../cli/config.h"
 #include "../codegen/noexcept_check.h"
@@ -243,6 +244,9 @@ private:
     }
 
     // `if x:` / `not x` / `x and y` on a value of type `t`.
+    bool condition_nothrow(const TypedNode& n) const {
+        return natpy::sema::binds_in_pattern(*n.ast) || truthiness_nothrow(n.type);
+    }
     bool truthiness_nothrow(const std::optional<ResolvedType>& t) const {
         if (!t.has_value() || t->is_type_param) return false;
         if (t->is_native_cpp || is_py_number(*t) || is_text(t->id) || is_builtin_container(t->id)) return true;
@@ -671,7 +675,7 @@ private:
             i += 2;
             for (size_t ifs = g.list("ifs").size(); ifs > 0; --ifs, ++i) {
                 e.merge(classify(n.children[i]));
-                if (!truthiness_nothrow(n.children[i].type)) e.raise("truthiness@" + span_text(n));
+                if (!condition_nothrow(n.children[i])) e.raise("truthiness@" + span_text(n));
             }
         }
         children_into(n, e, i);
@@ -772,7 +776,7 @@ private:
         }
         case TypedNodeKind::If:
         case TypedNodeKind::While:
-            if (!truthiness_nothrow(n.children[0].type)) e.raise("truthiness@" + span_text(n));
+            if (!condition_nothrow(n.children[0])) e.raise("truthiness@" + span_text(n));
             children_into(n, e);
             return e;
         case TypedNodeKind::For:
@@ -856,10 +860,10 @@ private:
             return e;
         case TypedNodeKind::IfExp:
             children_into(n, e);
-            if (!truthiness_nothrow(n.children[0].type)) e.raise("truthiness@" + span_text(n));
+            if (!condition_nothrow(n.children[0])) e.raise("truthiness@" + span_text(n));
             return e;
         case TypedNodeKind::Compare:
-            return classify_compare(n);
+            return a.constant_bool.has_value() ? e : classify_compare(n);  // a pattern's, decided at compile time
         case TypedNodeKind::Call:
             return classify_call(n);
         case TypedNodeKind::Subscript: {
@@ -868,7 +872,7 @@ private:
             if (a.fixed_tuple_slice.has_value()) return e;
             const AstNode& slice = n.ast->node("slice");
             bool tuple_get = base.has_value() && is_builtin_named(*base, "tuple") && slice.kind() == "Constant";
-            if (tuple_get) return e;
+            if (tuple_get || natpy::sema::read_in_range(*n.ast, base)) return e;
             if (slice.kind() == "Slice" && base.has_value() && !base->is_type_param &&
                 (is_builtin_named(*base, "list") || is_text(base->id) || is_builtin_named(*base, "tuple") ||
                  is_builtin_named(*base, "_VarTuple"))) {

@@ -54,7 +54,10 @@ public:
 
 private:
     void collect_cursors(const TypedNode& n) {
-        if (n.annotations.storage == TypedAnnotations::Storage::Borrow) cursors_.insert(name_of(n));
+        if (n.annotations.storage != TypedAnnotations::Storage::Owned) {
+            const natpy::frontend::AstNode& target = n.kind == TypedNodeKind::NamedExpr ? n.ast->node("target") : *n.ast;
+            cursors_.insert(target.string_field("id").value());
+        }
         for (const TypedNode& c : n.children) collect_cursors(c);
     }
 

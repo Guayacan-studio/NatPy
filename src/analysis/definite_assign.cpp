@@ -17,6 +17,7 @@
 #include "../frontend/glue_call.h"
 #include "../ir/typed_ir.h"
 #include "../sema/interface.h"
+#include "../sema/match_lowering.h"
 #include "../sema/redefinitions.h"
 #include "interface_lookup.h"
 #include "noexcept_inference.h"
@@ -598,10 +599,11 @@ private:
             }
         }
         expr(e, s);
-        if (!plain_truth(e)) may_raise(s);
+        const bool binds = natpy::sema::binds_in_pattern(e);
+        if (!binds && !plain_truth(e)) may_raise(s);
         State t = s;
         State f = s;
-        if (std::optional<bool> st = static_truth(e)) {
+        if (std::optional<bool> st = binds ? std::optional(true) : static_truth(e)) {
             (*st ? f : t).reach = false;
         }
         return {std::move(t), std::move(f)};
@@ -1013,6 +1015,18 @@ private:
     }
 };
 
+// What the cases of the `match` that ends `body` leave, for the message of a missing `return`; "" where they leave nothing.
+std::string untaken_values(const TypedNode& body) {
+    const TypedNode* last = body.children.empty() ? nullptr : &body.children.back();
+    while (last != nullptr && last->kind == natpy::ir::TypedNodeKind::If && last->ast->has(natpy::sema::kMatchCaseField)) {
+        if (last->children.size() < 3) {
+            return last->annotations.unmatched.empty() ? "" : "; its last 'match' has no case for " + last->annotations.unmatched;
+        }
+        last = &last->children[2].children.back();
+    }
+    return "";
+}
+
 }  // namespace
 
 void collect_scope_bindings(const AstNode& stmt, std::unordered_set<std::string>& out) {
@@ -1087,7 +1101,7 @@ bool check_definite_assignment(TypedModule& typed, const std::map<std::string, R
                    analyzer.end_reachable()) {
             diagnostics.emplace_back(Severity::Error, Stage::Check,
                                      "missing return statement: '" + rf->name +
-                                         "' can reach the end of its body without returning a value",
+                                         "' can reach the end of its body without returning a value" + untaken_values(tfb.body),
                                      rf->span);
             ok = false;
         }

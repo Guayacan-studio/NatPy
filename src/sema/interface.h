@@ -409,6 +409,7 @@ struct ClassInterface {
     // is not needed for *this* class (it only matters for a *subclass* of a
     // cpp_include-bearing base; see ClassInterface::bases resolution).
     std::vector<natpy::frontend::CppIncludeSpec> cpp_includes;
+    std::optional<std::vector<std::string>> match_args;  // the class's own `__match_args__` (class_match_args)
     // Class-body-level `__emit_cpp__("...")` raw text, propagated verbatim
     // from ClassDecl::emit_cpp in source order (docs/04-compiler-internals/
     // cpp-glue.md). Spliced into the generated class body by
@@ -732,6 +733,11 @@ void map_types(ResolvedFunction& fn, F&& f) {
     fn.return_type = f(fn.return_type);
     if (fn.element_type.has_value()) fn.element_type = f(*fn.element_type);
 }
+
+// The attributes that the positional sub-patterns of a class pattern `C(p, q)` test, in order (pattern-matching.md §6):
+// what `ci` or its nearest base writes as `__match_args__`, or, for a dataclass, the parameters of its `__init__`. nullopt
+// when no class of the chain gives any.
+std::optional<std::vector<std::string>> class_match_args(const ClassInterface& ci, const ClassLookup& find_class);
 
 // The parameters of the `__init__` a dataclass synthesizes from its `fields` (dataclass_fields), less the `init=False`
 // ones; `owner`, the class constructed, owns each default (ResolvedParam::dataclass_default_owner).
