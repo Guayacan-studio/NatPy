@@ -889,7 +889,8 @@ goes is decided up front, per function body (and per nested `def` body), by
 - Every other web gets an initializer-less declaration right before the first
   statement of that innermost enclosing block that touches it, lifted out of
   any loop whose back edge would otherwise reset a value still live at the top
-  of the loop (a value carried from one iteration to the next):
+  of the loop (a value carried from one iteration to the next), and out of the `else` that holds the next case of
+  a `match`, so that the cases stay one flat chain of `else if`:
 
 ```python
 # Python (NatPy source)
@@ -1174,7 +1175,8 @@ the end of its body: CPython would return `None` there, which the declared
 type does not allow, and its C++ would fall off the end of a non-`void`
 function (undefined behavior). The same path analysis decides it, so a
 `return`/`raise` on every path, a constant-true `while` without `break`, a
-`NoReturn` call or an exhaustive `if`/`elif`/`else` all satisfy it:
+`NoReturn` call, an exhaustive `if`/`elif`/`else` or a `match` whose cases leave no value
+([pattern-matching.md §9](pattern-matching.md)) all satisfy it:
 `missing return statement: 'f' can reach the end of its body without
 returning a value`. A generator (its end is the end of iteration), a `Protocol` member or an
 abstract method that is only declared (`...`, `pass`, a docstring), an `@overload` stub and an `@__opaque_body__` body are not

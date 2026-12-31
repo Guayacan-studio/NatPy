@@ -311,7 +311,27 @@ use `sorted(d)`, a `list`, or `collections.OrderedDict`.
 
 f-strings, `*args`/`**kwargs`, classes and inheritance, `@dataclass`, enums,
 generics (`class Box[T]`), generators, comprehensions, exceptions (including your
-own classes), `Final`, and real parallel threads (`threading`, no GIL).
+own classes), `match` / `case`, `Final`, and real parallel threads (`threading`, no GIL).
+
+`match` takes every pattern of Python. The compiler knows the subject's type, so a pattern that can never match is an
+error, and a function whose cases take every member of an enum needs no `return` after them:
+
+```python
+def area(s: Shape) -> float:
+    match s:
+        case Circle(r):
+            return 3.14159 * r * r
+        case Rect(w, h) if w == h:
+            return w * w
+        case Rect(w, h):
+            return w * h
+        case _:
+            return 0.0
+```
+
+End a `match` that must take every value with `case _: assert_never(x)` (`from typing import assert_never`): it does not
+compile while a value is left. A `list` or `dict` pattern needs a subject typed as one, so test an `object` with
+`isinstance(x, list[int])` first.
 
 A subset of the standard library is available: `abc`, `argparse`, `array`,
 `atexit`, `collections`, `copy`, `csv`, `dataclasses`, `datetime`, `enum`,
@@ -326,7 +346,7 @@ NatPy libraries can (§4).
 - The builtin `input()` is a compile error, and so is the builtin `open()`: write `from io import open` for
   text files (the usual `open(path, "r", encoding=...)`, usable in a `with`), `io.open_binary(path, "rb")`
   for binary ones, or `pathlib.Path.open()`.
-- `match` / `case` and `async` / `await` are compile errors.
+- `async` / `await` are compile errors.
 - `typing.NamedTuple`, `typing.TypedDict` and `collections.namedtuple`
   (use a frozen `@dataclass`, or a plain `tuple[...]`).
 - `enum.Flag` / `enum.IntFlag`, and enum members that hold objects or tuples

@@ -174,6 +174,7 @@ NatPy/
 │   │   ├── desugar_del / desugar_enum_cls / desugar_literal / desugar_method_alias / desugar_tstring / desugar_with / desugar_yield_from.{h,cpp}
 │   │   │                        #   AST-level lowerings of t-strings, `with` and `yield from`
 │   │   ├── canonical_markers.{h,cpp} # compiler decorators and dataclasses.field resolved through the imports
+│   │   ├── ast_build.h          #   the nodes the lowerings write
 │   │   ├── glue_call.{h,cpp}    #   the shape of an `__emit_cpp__` call
 │   │   └── outline.{h,cpp}      #   ModuleOutline extraction
 │   ├── graph/                   # S2.6 + S3
@@ -186,6 +187,7 @@ NatPy/
 │   │   ├── types.{h,cpp}        #   TypeId, value/reference/interface categorization
 │   │   ├── validate.{h,cpp}     #   modules.md §5 structural rules
 │   │   ├── checker.{h,cpp}      #   body type-check, narrowing, overloads (S5)
+│   │   ├── match_lowering.{h,cpp} # `match` as the `if` chain it means, between S4 and S5 (pattern-matching.md §1)
 │   │   ├── binding.{h,cpp}      #   call-site argument binding (functions-and-calls.md)
 │   │   ├── decorators.{h,cpp}   #   the shape of a user decorator definition (function-decorators.md)
 │   │   ├── settle_conversions.{h,cpp} # the slots of a display's elements (conversion-ir.md §3)
