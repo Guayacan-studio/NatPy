@@ -61,3 +61,22 @@ def shapes(n: int, p: Point, xs: list[int], d: dict[str, int], h: Hidden, q: Pla
     match q:
         case Plain(1):  # ERR 'Plain' takes no positional sub-patterns
             pass
+        case ValueError(1):  # ERR 'ValueError' accepts 0 positional sub-patterns (1 given)
+            pass
+
+
+class Failure(ValueError):
+    pass
+
+
+class Bare(object):
+    pass
+
+
+def lookups(b: Bare, f: Failure) -> None:
+    match b:
+        case Bare(nope=1):  # ERR 'Bare' object has no attribute 'nope', which this pattern tests
+            pass
+    match f:
+        case Failure(1):  # ERR 'Failure' takes no positional sub-patterns
+            pass

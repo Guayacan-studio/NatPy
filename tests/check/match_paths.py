@@ -24,6 +24,10 @@ def no_return(c: Color | None) -> int:  # ERR without returning a value; its las
             return 1
 
 
+def only_a_docstring() -> int:  # ERR 'only_a_docstring' can reach the end of its body without returning a value
+    """Ends in no `match`."""
+
+
 def no_return_in_a_case(c: Color) -> int:  # ERR 'no_return_in_a_case' can reach the end of its body without returning a value
     match c:
         case Color.RED:

@@ -703,6 +703,8 @@ files; this list exists so agents can spot them quickly:
   (pattern-matching.md §6)
 - **`typing.assert_never(x)` that can run is a compile error** naming what the `match` leaves, where CPython raises when it runs
   (pattern-matching.md §9)
+- **A class pattern reads its attributes one by one, as its tests reach them**, and a captured one after those tests -- CPython
+  reads all of them first; only a property or an `__eq__` with an effect can show it (pattern-matching.md §11)
 - **An `int` stored in a `float` slot is a `float`, and a `bool` stored in an `int` slot is an `int`** -- a parameter,
   field, element or variable of type `float` given `12` prints `12.0`, and one of type `int` given `True` prints `1`,
   where CPython keeps the object; an expression that is an int here and a float there (`n or 0.5`, an `object` tested

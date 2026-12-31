@@ -201,8 +201,9 @@ Decided in this order: speed, then no cost for what is not used, then CPython.
 - A pattern the subject's type rules out is an error (§2), and so is a sequence or mapping pattern on a type that does not
   say it is one (§4, §5), a class pattern on an attribute the class lacks (§6), and a generic class whose arguments the
   subject does not say (§6). CPython runs them.
-- `*rest` of a `Mapping` pattern (`**rest`) and the attributes a pattern reads are read in the order and as often as this
-  document says; PEP 634 leaves both open.
+- **Attributes are read one by one, as the tests reach them**, and what only a capture needs after all tests of its pattern
+  held. CPython reads every attribute a class pattern names before it tests the first. Only a property or an `__eq__` with
+  an effect can tell; PEP 634 leaves the order open. A `Mapping`'s keys are likewise asked one by one, not its `len`.
 - `__match_args__` is read at compile time: it must be written in the class body and cannot be read or changed at run time.
 - `complex` literals (`case 1+2j`) have no type here ([scope-triage.md](../05-stdlib/scope-triage.md)).
 
