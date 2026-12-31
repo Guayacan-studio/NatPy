@@ -1080,12 +1080,14 @@ class Generator:
         if known and self.chance(0.7):
             v = self.r.choice(known)
             subject, t = v.name, v.cur
+            narrower = t[0] == "opt"
         else:
             t = self.printed_type()
             subject = self.s(t, env, 1)
+            narrower = t not in (INT, BOOL, STR)
         out: list[str] = []
-        if t[0] == "opt":
-            # The expression may be of the type inside, and a pattern no value of its own type matches is an error.
+        if narrower:
+            # The expression may be of a narrower type, and a pattern no value of its own type matches is an error.
             name = self.fresh("v")
             out.append(f"{name}: {spell(t)} = {subject}")
             subject = name

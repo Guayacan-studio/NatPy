@@ -737,6 +737,22 @@ def replaces(p: Packet, data: bytes, first: Leaf) -> str:
     return f"{first.name} {last.name} {len(data)}"
 
 
+@dataclass
+class Crate:
+    packet: Packet
+
+
+def replaces_inside(c: Crate, data: bytes) -> str:
+    """A capture is bound while what holds it is still to be read."""
+    last = Leaf("start")
+    match c:
+        case Crate(packet=Packet(size=1, data=data, leaf=last)):
+            pass
+        case Crate(packet=Packet(leaf=Leaf() as last, data=data)):
+            pass
+    return f"{last.name} {len(data)}"
+
+
 def total[M: dict[str, int]](m: M) -> int:
     match m:
         case {"a": a, "b": b}:
@@ -777,6 +793,7 @@ def test_nested_and_decided() -> None:
     assert [spot_of(Spot(1)), spot_of(None), spot_of(Spot(7))] == ["one", "none", "7"]
     assert replaces(Packet(2, b"ab", a), b"", Leaf("f")) == "a start 2"
     assert replaces(Packet(1, b"abc", a), b"", Leaf("f")) == "f a 3"
+    assert [replaces_inside(Crate(Packet(n, b"abc", a)), b"") for n in (1, 2)] == ["a 3", "a 3"]
     assert [total({"a": 1, "b": 2}), total({"a": 5}), total({"c": 1})] == [3, 5, 0]
     assert is_b(Kind.B) and not is_b(Kind.A)
     xs = [1, 2, 3]
