@@ -6430,6 +6430,11 @@ private:
             }
             return;
         }
+        // `mod.C` is a plain name by now where `mod` has a `C`.
+        if (target.kind() == "Attribute" && target.node("value").kind() == "Name") {
+            const auto [module, iface] = imported_module(get_id(target.node("value")));
+            if (iface != nullptr) reject_missing_module_member(module, *iface, target.string_field("attr").value(), target.span());
+        }
         if (target.kind() != "Name") return;
         const std::string name = get_id(target);
         if (lookup_local(name).has_value() || own_.variables.count(name) != 0) {
@@ -6842,6 +6847,7 @@ private:
         // when overloaded) -- a fresh flow-sensitive narrowing environment per body, or a fact
         // established while checking one overload would leak into the next.
         narrow_env_.clear();
+        match_rest_.clear();
 
         std::set<std::string> globals;
         collect_declared_names(func_def.list("body"), NameBinding::Global, globals);
@@ -7233,6 +7239,7 @@ private:
         UnderscoreReadScope underscore_scope(function_reads_underscore_, function_reads_name(func_def, "_"));
         // Same per-overload-body reset as walk_free_function_body's identical comment.
         narrow_env_.clear();
+        match_rest_.clear();
         bool is_static = rf.is_static;
 
         // Method-level type params are stacked on top of the class-level ones
@@ -9693,6 +9700,15 @@ private:
         }
     }
 
+    // The class of the last class pattern, which the place that is bound after its test holds the object as.
+    std::optional<TypeId> pattern_class_;
+    void read_as_pattern_class(const AstNode& value, TypedNode& node) {
+        const std::optional<std::string> key = pattern_class_.has_value() ? narrowing_key_for_expr(value) : std::nullopt;
+        if (!key.has_value()) return;
+        const auto tested = narrow_env_.find(tested_class_key(*key, *pattern_class_));
+        if (tested != narrow_env_.end()) read_as(node, tested->second);
+    }
+
     std::vector<ResolvedType> tested_classes(const std::string& key) {
         std::vector<ResolvedType> out;
         const std::string prefix = key + ".<is ";
@@ -9742,10 +9758,11 @@ private:
     // `case Box(v)`: a pattern cannot write type arguments, so the subject's type decides them (pattern-matching.md §6): a
     // `Shape[int]` that is a `Box` is a `Box[int]`.
     bool infer_pattern_classes(const AstNode& classes, const std::optional<ResolvedType>& subject) {
+        if (!subject.has_value()) return false;  // reported where it was read
         bool known = true;
         for (const AstNode* cls : class_tuple_items(classes)) {
             pattern_classes_.erase(cls);
-            if (cls->kind() != "Name" || !subject.has_value()) continue;
+            if (cls->kind() != "Name") continue;
             const std::optional<TypeId> named = class_type_id_by_name(get_id(*cls));
             const ClassInterface* ci = named.has_value() ? find_class_interface(*named) : nullptr;
             if (ci == nullptr || ci->type_params.empty()) continue;
@@ -12701,6 +12718,7 @@ private:
             const std::string tname = get_id(target);
             if (const std::optional<ResolvedType> slot = lookup_local(tname)) expect_lambdas(value, *slot);
             TypedNode value_node = type_display_element(value);
+            if (match_role_of(expr) == match_role::kPlace) read_as_pattern_class(value, value_node);
             std::optional<ResolvedType> existing = lookup_local(tname);  // the value may bind it too
             if (!existing.has_value()) settle_none_slots(value_node);
             // A bare function name is left untyped on its own node (its use site types it), but the walrus
@@ -15410,13 +15428,14 @@ private:
         const std::optional<ResolvedType>& subject = node.children[0].type;
         const AstNode& value = *node.children[1].ast;
         if (!subject.has_value() || !node.children[1].type.has_value()) return;
+        if (role == match_role::kKey) return judge_pattern_key(node);
         const std::string shown = subject->is_none_marker ? "None" : "'" + type_identity_display(*subject) + "'";
         const bool may_be_none = subject->nullable || subject->is_none_marker || subject->is_type_param;
         if (role == match_role::kPresent) {
             if (!may_be_none) node.annotations.constant_bool = true;
         } else if (role == match_role::kSingleton && is_none_literal(value)) {
             if (!may_be_none) never_matches(node, node.children[0], value.span(), "a " + shown + " is never None");
-        } else if (diagnostics_.size() != first_refusal && role != match_role::kKey) {
+        } else if (diagnostics_.size() != first_refusal) {
             diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(first_refusal), diagnostics_.end());
             never_matches(node, node.children[0], value.span(),
                           role == match_role::kSingleton
@@ -15424,6 +15443,17 @@ private:
                                     "' tests identity, and the subject is " + shown
                               : "a " + shown + " never equals a '" + type_identity_display(*node.children[1].type) + "'");
         }
+    }
+
+    // `key in mapping`, which `mapping[key]` follows: the key has to be one that the mapping can hold.
+    void judge_pattern_key(TypedNode& node) {
+        const TypedNode& mapping = node.children[1];
+        const ResolvedType* bound = class_bound(*mapping.type);
+        const TypeId held = find_base_instantiation((bound != nullptr ? *bound : *mapping.type).id, "builtins", "_Mapping").value();
+        const TypedNode& key = node.children[0];
+        if (!assignability_mismatch(*key.type, type_from_id(held.args[0])).has_value()) return;
+        never_matches(node, mapping, key.ast->span(),
+                      "a '" + type_identity_display(*mapping.type) + "' has no '" + type_identity_display(*key.type) + "' key");
     }
 
     // Decides, from the subject's static type, whether it is a sequence or a mapping to a pattern (pattern-matching.md §4,
@@ -19323,8 +19353,9 @@ private:
                 read_as_declared_for_bool_test(node.children[0], *pos_ast[1]);
                 const std::optional<ResolvedType> operand_type = node.children[0].type;
                 const bool in_pattern = match_role_of(expr) == match_role::kClass;
-                if (in_pattern && !infer_pattern_classes(*pos_ast[1], operand_type)) {
-                    return make_primitive("bool");
+                if (in_pattern) {
+                    if (!infer_pattern_classes(*pos_ast[1], operand_type)) return make_primitive("bool");
+                    pattern_class_ = isinstance_class_target(*pos_ast[1]);
                 }
                 if (!name_is_shadowed && !reads_value) {
                     check_isinstance_class(*pos_ast[1]);

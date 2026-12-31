@@ -213,7 +213,7 @@ private:
         }
         return std::any_of(ci.bases.begin(), ci.bases.end(), [&](const ResolvedBase& b) {
             const ClassInterface* base = find_class(b.id);
-            return base == nullptr ? !b.id.module.empty() || b.id.name != "object" : has_member(*base, name);
+            return base == nullptr ? b.id.name != "object" : has_member(*base, name);
         });
     }
 
@@ -497,6 +497,8 @@ private:
                 return;
             }
             names = *declared;
+        } else if (!is_builtin_exception_name(id_of(cls))) {
+            return;  // no class: S5 says so
         }
         if (positional.size() > names.size()) {
             error(positional[names.size()].as_node().span(),
@@ -816,7 +818,7 @@ bool binds_in_pattern(const AstNode& node) {
 }
 
 bool read_in_range(const AstNode& subscript, const std::optional<ResolvedType>& base) {
-    return match_role_of(subscript) == match_role::kElement && base.has_value() && base->id.module == "builtins" &&
+    return match_role_of(subscript) == match_role::kElement && base->id.module == "builtins" &&
            (base->id.name == "list" || base->id.name == "_VarTuple");
 }
 
@@ -831,9 +833,7 @@ bool lower_match_statements(natpy::frontend::ModuleOutline& outline, const Resol
 void restore_captured_names(std::string& message) {
     const std::string suffix = kCaseSuffix;
     for (size_t at = message.find(suffix); at != std::string::npos; at = message.find(suffix, at)) {
-        size_t end = at + suffix.size();
-        while (end < message.size() && message[end] >= '0' && message[end] <= '9') ++end;
-        message.erase(at, end - at);
+        message.erase(at, message.find_first_not_of("0123456789", at + suffix.size()) - at);
     }
 }
 

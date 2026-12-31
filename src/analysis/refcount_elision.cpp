@@ -2278,14 +2278,9 @@ public:
 
 private:
     using Storage = TypedAnnotations::Storage;
-    // One condition of a case, or one capture its body starts with.
-    struct Step {
-        TypedNode* node = nullptr;
-        size_t at = 0;  // the case it is of
-    };
     struct Case {
-        std::vector<Step> tests;
-        std::vector<Step> captures;
+        std::vector<TypedNode*> tests;     // its conditions,
+        std::vector<TypedNode*> captures;  // and the captures its body starts with
     };
     struct Read {
         TypedNode* node = nullptr;  // the walrus, or the target of the assignment, that binds it
@@ -2313,17 +2308,17 @@ private:
         for (TypedNode& c : n.children) visit(c, in_loop || loops);
     }
 
-    static void add_tests(TypedNode& test, std::vector<Step>& out, size_t at) {
-        if (test.kind == natpy::ir::TypedNodeKind::BoolOp && natpy::sema::match_role_of(*test.ast).empty()) {
-            for (TypedNode& part : test.children) add_tests(part, out, at);
+    static void add_tests(TypedNode& test, std::vector<TypedNode*>& out) {
+        if (test.kind == natpy::ir::TypedNodeKind::BoolOp) {
+            for (TypedNode& part : test.children) add_tests(part, out);
         } else {
-            out.push_back({&test, at});
+            out.push_back(&test);
         }
     }
-    static void add_captures(TypedNode& block, std::vector<Step>& out, size_t at) {
+    static void add_captures(TypedNode& block, std::vector<TypedNode*>& out) {
         for (TypedNode& s : block.children) {
             if (natpy::sema::match_role_of(*s.ast) != natpy::sema::match_role::kCapture) return;
-            out.push_back({&s, at});
+            out.push_back(&s);
         }
     }
 
@@ -2333,8 +2328,8 @@ private:
         in_loop_ = in_loop;
         for (TypedNode* branch = &block.children[at]; branch != nullptr;) {
             Case c;
-            add_tests(branch->children[0], c.tests, cases_.size());
-            add_captures(branch->children[1], c.captures, cases_.size());
+            add_tests(branch->children[0], c.tests);
+            add_captures(branch->children[1], c.captures);
             cases_.push_back(std::move(c));
             TypedNode* rest = branch->children.size() > 2 ? &branch->children[2] : nullptr;
             branch = nullptr;
@@ -2344,7 +2339,7 @@ private:
                 branch = &next;
             } else {
                 cases_.emplace_back();
-                add_captures(*rest, cases_.back().captures, cases_.size() - 1);
+                add_captures(*rest, cases_.back().captures);
             }
         }
         std::vector<std::string> found;
@@ -2352,9 +2347,9 @@ private:
             add_candidate(block.children[i].children[0], block.children[i].children[1], found);
         }
         for (const Case& c : cases_) {
-            for (const Step& s : c.tests) {
-                if (natpy::sema::match_role_of(*s.node->ast) == natpy::sema::match_role::kPlace) {
-                    add_candidate(*s.node, s.node->children[0], found);
+            for (TypedNode* s : c.tests) {
+                if (natpy::sema::match_role_of(*s->ast) == natpy::sema::match_role::kPlace) {
+                    add_candidate(*s, s->children[0], found);
                 }
             }
         }
@@ -2377,7 +2372,7 @@ private:
 
     void add_candidate(TypedNode& target, const TypedNode& value, std::vector<std::string>& found) {
         const Storage storage = storage_for(value);
-        if (storage == Storage::Owned || target.annotations.walrus_unwrap) return;
+        if (storage == Storage::Owned) return;
         const std::string name = bound_name(target);
         borrowed_[name] = {&target, storage};
         found.push_back(name);
@@ -2385,7 +2380,6 @@ private:
 
     // How a local can stand for `value` without a copy of it.
     Storage storage_for(const TypedNode& value) const {
-        if (!value.type.has_value() || !value.annotations.conversions.empty()) return Storage::Owned;
         const ResolvedType& type = *value.type;
         if (value.kind == natpy::ir::TypedNodeKind::Name) {
             const std::string name = name_read(value.ast);
@@ -2393,9 +2387,12 @@ private:
             if (is_borrowable_ref_type(type)) return Storage::Borrow;
             // A value class, enums aside, is read where it lies; what `builtins` has is small, or boxed in more than one form.
             const ClassInterface* ci = type.nullable || type.id.module == "builtins" ? nullptr : find_class(interfaces_, type.id);
-            return ci != nullptr && ci->category == natpy::sema::TypeCategory::Value && ci->enum_kind == natpy::sema::EnumKind::None ? Storage::View : Storage::Owned;
+            if (ci == nullptr || ci->enum_kind != natpy::sema::EnumKind::None) return Storage::Owned;
+            if (ci->category == natpy::sema::TypeCategory::Value) return Storage::View;
+            // An abstract class; a generic one may be seen through a variance view, which only a handle keeps.
+            return type.id.args.empty() ? Storage::Borrow : Storage::Owned;
         }
-        if (type.is_none_marker || value.annotations.narrowed_from.has_value()) return Storage::Owned;
+        if (value.annotations.narrowed_from.has_value()) return Storage::Owned;
         // The value a key was found with is where the search left it.
         if (natpy::sema::match_role_of(*value.ast) == natpy::sema::match_role::kItem) {
             return is_builtin(value.children[0].type, {"dict"}) && is_place(*value.ast) ? Storage::View : Storage::Owned;
@@ -2419,13 +2416,8 @@ private:
         if (e.kind() != "Subscript") return false;
         const std::string role = natpy::sema::match_role_of(e);
         const std::optional<ResolvedType>& base = type_of(e.node("value"), types_);
-        const bool element = role == natpy::sema::match_role::kElement && is_builtin(base, {"list", "_VarTuple", "tuple"}) &&
-                             !is_bit_list(*base);
+        const bool element = role == natpy::sema::match_role::kElement && is_builtin(base, {"list", "_VarTuple", "tuple"});
         return (element || (role == natpy::sema::match_role::kItem && is_builtin(base, {"dict"}))) && is_place(e.node("value"));
-    }
-    // A `list[bool]` packs its items: none has an address.
-    static bool is_bit_list(const ResolvedType& t) {
-        return !is_builtin_named(t.id, "tuple") && is_builtin_named(t.id.args.at(0), "bool") && !t.id.args[0].nullable;
     }
 
     bool stays(const std::string& name) {
@@ -2436,25 +2428,22 @@ private:
             return true;
         }
         bool started = value == nullptr;  // the subject's copy is bound before the first case
-        size_t bound_in = 0;
         std::vector<const TypedNode*> before;  // what ran since the binding
         for (const Case& c : cases_) {
-            for (const Step& s : c.tests) {
+            for (TypedNode* s : c.tests) {
                 if (!started) {
-                    started = s.node == &target;
-                    bound_in = s.at;
+                    started = s == &target;
                     continue;
                 }
-                if (value != nullptr && s.at != bound_in) return true;
-                before.push_back(s.node);
-                if (mentions_name(*s.node->ast, name) && !all_quiet(before, before.size())) return false;
+                before.push_back(s);
+                if (mentions_name(*s->ast, name) && !all_quiet(before, before.size())) return false;
             }
             if (!started) continue;
             std::vector<const TypedNode*> path = before;
-            for (const Step& s : c.captures) {
-                path.push_back(s.node);
+            for (TypedNode* s : c.captures) {
+                path.push_back(s);
                 // What the last read's own capture replaces is released after it.
-                if (mentions_name(*s.node->ast, name) && !all_quiet(path, path.size() - 1)) return false;
+                if (mentions_name(*s->ast, name) && !all_quiet(path, path.size() - 1)) return false;
             }
             if (value != nullptr) return true;
         }
@@ -2497,12 +2486,12 @@ private:
         if (e.kind() != "Compare" || natpy::sema::match_role_of(e) != natpy::sema::match_role::kValue) return false;
         const auto is_enum = [&](const AstNode& n) {
             const std::optional<ResolvedType>& t = type_of(n, types_);
-            const ClassInterface* ci = t.has_value() && !t->is_type_param ? find_class(interfaces_, t->id) : nullptr;
+            const ClassInterface* ci = find_class(interfaces_, t->id);
             return ci != nullptr && ci->enum_kind != natpy::sema::EnumKind::None;
         };
         const AstNode& value = e.list("comparators")[0].as_node();
         const std::optional<ResolvedType>& left = type_of(e.node("left"), types_);
-        return is_enum(value) && (is_enum(e.node("left")) || (left.has_value() && is_inert_value(*left)));
+        return is_enum(value) && (is_enum(e.node("left")) || is_inert_value(*left));
     }
 
     bool releases_quietly(const TypedNode& step) const {
@@ -2512,9 +2501,8 @@ private:
         if (borrowed_.count(name) != 0) return true;
         const auto bound = bindings_.find(name);
         if (!in_loop_ && bound->second == 1 && params_.count(name) == 0) return true;  // it held nothing
-        const std::optional<ResolvedType>& held = walrus ? step.type : step.children[0].type;
-        const std::optional<ResolvedType>& type = held.has_value() ? held : step.children.back().type;
-        return type.has_value() && (is_inert_value(*type) || release_safe(type->id, interfaces_));
+        const ResolvedType& held = *(walrus ? step.type : step.children[0].type);
+        return is_inert_value(held) || release_safe(held.id, interfaces_);
     }
 };
 

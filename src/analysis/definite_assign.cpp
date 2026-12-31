@@ -1017,8 +1017,9 @@ private:
 
 // What the cases of the `match` that ends `body` leave, for the message of a missing `return`; "" where they leave nothing.
 std::string untaken_values(const TypedNode& body) {
-    const TypedNode* last = body.children.empty() ? nullptr : &body.children.back();
-    while (last != nullptr && last->kind == natpy::ir::TypedNodeKind::If && last->ast->has(natpy::sema::kMatchCaseField)) {
+    const TypedNode* last = &body;
+    if (!body.children.empty()) last = &body.children.back();
+    while (last->kind == natpy::ir::TypedNodeKind::If && last->ast->has(natpy::sema::kMatchCaseField)) {
         if (last->children.size() < 3) {
             return last->annotations.unmatched.empty() ? "" : "; its last 'match' has no case for " + last->annotations.unmatched;
         }

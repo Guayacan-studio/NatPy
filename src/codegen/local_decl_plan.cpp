@@ -693,9 +693,7 @@ private:
         const BlockInfo& info = blocks_.at(pos.block);
         if (info.parent == nullptr || pos.block->children.size() != 1) return std::nullopt;
         const TypedNode& next = pos.block->children[0];
-        const TypedNode& before = info.parent->children[static_cast<size_t>(info.parent_index)];
         if (!next.ast->has(natpy::sema::kMatchCaseField) || next.ast->has(natpy::sema::kMatchFirstField)) return std::nullopt;
-        if (before.kind != TypedNodeKind::If) return std::nullopt;
         return Pos{info.parent, info.parent_index};
     }
 

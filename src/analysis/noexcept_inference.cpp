@@ -245,7 +245,7 @@ private:
 
     // `if x:` / `not x` / `x and y` on a value of type `t`.
     bool condition_nothrow(const TypedNode& n) const {
-        return natpy::sema::binds_in_pattern(*n.ast) || truthiness_nothrow(n.type);
+        return truthiness_nothrow(n.type);
     }
     bool truthiness_nothrow(const std::optional<ResolvedType>& t) const {
         if (!t.has_value() || t->is_type_param) return false;

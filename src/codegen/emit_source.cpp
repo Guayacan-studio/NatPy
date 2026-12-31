@@ -1522,12 +1522,12 @@ public:
         if (is_borrowed_name(n)) return narrowed || natpy::sema::is_pattern_place(name_of(n)) ? std::optional(object_pointer(n)) : std::nullopt;
         if (!a.deref_borrow_read || a.gives_up()) return std::nullopt;
         const std::vector<Conversion>& steps = a.narrowing.steps();
-        const bool downcasts = narrowed && steps.size() == 1 && steps[0].kind == ConversionKind::Downcast && n.kind == TypedNodeKind::Name;
+        const bool downcasts = narrowed && steps.size() == 1 && steps[0].kind == ConversionKind::Downcast;
         const bool unwraps = narrowed && steps.size() == 1 && steps[0].kind == ConversionKind::Unwrap &&
                              !a.narrowed_from->is_type_param && !is_optional_storage(*a.narrowed_from);
         if (n.kind == TypedNodeKind::Name) {
             const std::string name = name_of(n);
-            if (!is_declared(name) || (is_substituted(name) && !natpy::sema::is_pattern_place(name))) return std::nullopt;
+            if (!is_declared(name) || is_substituted(name)) return std::nullopt;
             if (downcasts) return object_pointer(n);
             const bool deferred = deferred_storage(name) == DeferredStorage::NullableRef;
             if (narrowed ? !unwraps : !deferred) return std::nullopt;
@@ -6685,7 +6685,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // about, so don't reuse it outside a bare `if`/`while`/`assert`-style
     // condition slot.
     std::string emit_condition(const TypedNode& node) {
-        if (natpy::sema::binds_in_pattern(*node.ast)) return strip_one_paren_if_full(emit_pattern_bind(node));
         return truthy_expr(strip_one_paren_if_full(emit_expr(node)), node.type);
     }
 
@@ -8278,13 +8277,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         return text;
     }
-    // Whether every step of the narrowed read `n` leaves a pointer to the same object.
-    static bool narrows_pointer(const TypedNode& n) {
-        const std::vector<Conversion>& steps = n.annotations.narrowing.steps();
-        return std::all_of(steps.begin(), steps.end(), [](const Conversion& s) {
-            return s.kind == ConversionKind::Unwrap || s.kind == ConversionKind::Downcast;
-        });
-    }
     // The casts that every case so far of the `match` being written began with, and the locals that hold their results: a
     // later case for the same class reads it there.
     std::map<std::string, std::string> casts_of_cases_;
@@ -8296,7 +8288,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (first->kind == TypedNodeKind::BoolOp && is_kind(first->ast->child("op"), "And")) {
             const auto open = std::find_if(first->children.begin(), first->children.end(),
                                            [](const TypedNode& c) { return !decided_pattern_test(c).has_value(); });
-            first = open != first->children.end() ? &*open : nullptr;
+            first = &*open;  // a case that is wholly decided is not written
         }
         first_test_of_case_ = first;
     }
@@ -8304,24 +8296,20 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // The comparisons of a `match` that emit_text_search answers, as their text.
     std::map<const AstNode*, std::string> text_tests_;
 
-    // The string a pattern compares with, where the source says it.
+    // The string a pattern compares a `str` or a StrEnum's member with, where the source says it.
     std::optional<std::string> written_text(const TypedNode& n) {
         if (n.ast->kind() == "Constant") {
-            const AstValue& v = *n.ast->get("value");
-            return v.is_string() ? std::optional(v.as_string()) : std::nullopt;
+            return n.ast->get("value")->as_string();
         }
         if (!n.annotations.enum_member_access) return std::nullopt;
         const ClassInterface& ci = class_of(required(n.children[0].type, "type of an enum class").id.args.at(0));
-        if (ci.enum_kind != EnumKind::StrEnum) return std::nullopt;
         const std::string name = n.ast->string_field("attr").value_or("");
         return std::find_if(ci.enum_members.begin(), ci.enum_members.end(), [&](const auto& m) { return m.name == name; })->str_value;
     }
 
-    // A local that is a `str` or a StrEnum's member, or None, whatever a test proved of it.
+    // A local read as a `str` or a StrEnum's member. The pointer to it is null where the object is none (object_pointer).
     bool reads_text(const TypedNode& n) {
-        const std::vector<Conversion>& steps = n.annotations.narrowing.steps();
-        return (is_class(n.type, "builtins", "str") || (n.type.has_value() && enum_kind_of(*n.type) == EnumKind::StrEnum)) &&
-               std::none_of(steps.begin(), steps.end(), [](const Conversion& s) { return s.kind == ConversionKind::Downcast; });
+        return is_class(n.type, "builtins", "str") || enum_kind_of(*n.type) == EnumKind::StrEnum;
     }
 
     // A `match` that compares its subject with many strings looks for it among those of its length once, before the
@@ -8382,8 +8370,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (role == natpy::sema::match_role::kClass && bind.annotations.storage == TypedAnnotations::Storage::Borrow) {
             const std::vector<Conversion>& steps = value.annotations.narrowing.steps();
             const TypedNode& tested = test.children[0];
-            if (test.annotations.constant_bool.has_value() || test.annotations.isinstance_targets.size() != 1 ||
-                steps.size() != 1 || steps[0].kind != ConversionKind::Downcast || !narrows_pointer(tested)) {
+            if (steps.size() != 1 || steps[0].kind != ConversionKind::Downcast) {
                 return std::nullopt;
             }
             const std::string cast = "NatPy::rt::natpy_try_cast<" + class_text(*steps[0].to) + ">(" + object_pointer(tested) + ")";
@@ -10971,8 +10958,7 @@ private:
         if (func.string_field("id") != "list" || call.annotations.callee_name_rebound || call.children.size() != 1) return false;
         const TypedNode& arg = call.children[0];
         return arg.kind == TypedNodeKind::Subscript && arg.ast->node("slice").kind() == "Slice" &&
-               is_builtin_value(arg.children[0].type, {"list"}) && arg.type.has_value() && call.type.has_value() &&
-               arg.type->id == call.type->id;
+               is_builtin_value(arg.children[0].type, {"list"}) && arg.type->id == call.type->id;
     }
 
     std::string emit_call_of(const TypedNode& node) {
@@ -11163,7 +11149,7 @@ private:
                     operand_text == "this" ? operand_text
                     // A `T` may be a number, a tuple or a `@value_type`, tested as the object it boxes to.
                     : is_type_param(operand_type) ? "NatPy::rt::natpy_to_nullable_object(" + operand_text + ").get()"
-                    : tested.kind == TypedNodeKind::Name && is_declared(name_of(tested)) && narrows_pointer(tested) ? object_pointer(tested)
+                    : tested.kind == TypedNodeKind::Name && is_declared(name_of(tested)) ? object_pointer(tested)
                                                   : operand_text + ".get()";
                 // NTI tests (runtime-type-info.md §5) are null-safe and look through a variance view to the object
                 // it shows (generic-variance.md §6), so the raw pointer goes in as is.
