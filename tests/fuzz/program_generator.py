@@ -1083,7 +1083,13 @@ class Generator:
         else:
             t = self.printed_type()
             subject = self.s(t, env, 1)
-        out = [f"match {subject}:"]
+        out: list[str] = []
+        if t[0] == "opt":
+            # The expression may be of the type inside, and a pattern no value of its own type matches is an error.
+            name = self.fresh("v")
+            out.append(f"{name}: {spell(t)} = {subject}")
+            subject = name
+        out.append(f"match {subject}:")
         for last in [False] * self.r.randint(1, 3) + [True]:
             inner = env.inner()
             before = len(inner.vars)
