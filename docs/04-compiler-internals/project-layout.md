@@ -325,6 +325,7 @@ NatPy/
 │
 ├── bench/                       # programs measured against CPython (testing.md §10)
 ├── tools/                       # dev utilities
+│   ├── build_natpy_wasm.py      # natpy itself as WebAssembly (§4, "In a browser")
 │   ├── check_installed_wheels.py # installs a release's wheels and builds with them (release.yml)
 │   ├── coverage_gate.py         # judges the platforms' union against tests/coverage/, writes the badge (testing.md §11)
 │   ├── coverage_measure.py      #   from the profiles of a coverage=1 build to what this platform covered
@@ -478,6 +479,24 @@ end-to-end scripts pass there. CI runs them on Ubuntu x86_64 with clang 19 (§5)
 metadata (a container build's copy) passes `version=<v>` to stamp the version
 `git describe` would otherwise provide. Only the `test_*` aliases need the
 oracle's Python 3.14; building `natpy` and the stdlib does not.
+
+### In a browser — natpy as WebAssembly
+
+`scons web_compiler` builds natpy itself with Emscripten (`tools/build_natpy_wasm.py`) into
+`build/natpy-wasm/natpy.mjs` and `natpy.wasm`, for a page that compiles without a server. No release publishes it.
+
+- The page creates the module, writes the sources, `runtime/include/` and a `web-wasm32` stdlib bundle into its
+  in-memory file system, and calls `callMain` with natpy's arguments. `--check` and `-c` need nothing else.
+- A browser has no processes, so `run_process` (`src/backend/process.cpp`) calls
+  `Module.natpyRunProcess(argv, {cwd, env, unset})`, which runs the tool synchronously over the same files and returns
+  `{code, output}`, or `{error}` when it cannot. A page that supplies a C++ compiler this way gets full builds; without
+  the function natpy reports that it cannot run the compiler.
+- The host triple is `web-wasm32`. The parser's CPython sources are configured for 32 bits, without `mmap`, `dlopen` or
+  `fork`, at the end of `src/frontend/cpython_glue/pyconfig.h`.
+- natpy runs on one thread there: pass `-j 1`.
+
+`tests/web/compiler.mjs` checks this under Node with a stand-in for the C++ compiler; natpy's own test does not run a
+Clang built as WebAssembly.
 
 ### Portability rules the source obeys
 
@@ -675,7 +694,7 @@ GitHub Actions runs `scons` directly on hosted runners (`.github/workflows/ci.ym
 
 | Job | Runner | Toolchain | `scons test` arguments | Compiled besides |
 |---|---|---|---|---|
-| Windows x64 | `windows-2025` | LLVM-mingw clang | `target_platform=windows-desktop toolchain=mingw coverage=1` | `web_smoke`: the browser payload, and a program run under Node |
+| Windows x64 | `windows-2025` | LLVM-mingw clang | `target_platform=windows-desktop toolchain=mingw coverage=1` | `web_smoke web_compiler`: the browser payload, a program run under Node, and natpy itself as WebAssembly |
 | macOS arm64 | `macos-15` | Apple Clang | `target_platform=macos-desktop toolchain=clang coverage=1` | the `ios-*-o0` stdlib bundles |
 | Linux x64 | `ubuntu-24.04` | Clang 19 | `target_platform=linux-desktop coverage=1` | - |
 

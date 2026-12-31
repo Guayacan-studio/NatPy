@@ -518,3 +518,11 @@ _PyOS_SigintEvent(void)
     return NULL;
 }
 #endif
+
+#if defined(__EMSCRIPTEN__)
+/* Python/emscripten_signal.c polls the page for Ctrl+C; natpy only parses, so nothing is ever pending. */
+int Py_EMSCRIPTEN_SIGNAL_HANDLING = 0;
+int _Py_emscripten_signal_clock = 0;
+void _Py_CheckEmscriptenSignals(void) {}
+void _Py_CheckEmscriptenSignalsPeriodically(void) {}
+#endif

@@ -552,7 +552,10 @@ produce them, all under `dist/`:
   app gets them, `tests/android/host.c` loading the latter. With neither it fails.
 - **`scons web_smoke`** builds the `web-o0` bundle, compiles `tests/web/smoke.py` against it with the settings of
   the stdlib's `web` recipe and runs the program under the SDK's Node; it fails unless the program ends with its
-  sentinel line. It is the only check that executes WebAssembly (the fixture battery runs host binaries).
+  sentinel line. The fixture battery runs host binaries, so only this and `web_compiler` execute WebAssembly.
+- **`scons web_compiler`** builds natpy itself as WebAssembly (`tools/build_natpy_wasm.py`, into `build/natpy-wasm/`:
+  `natpy.mjs` and `natpy.wasm`) and runs `tests/web/compiler.mjs` under the SDK's Node with the `web-o0` bundle
+  (`docs/04-compiler-internals/project-layout.md` section 4, "In a browser"). A release does not publish it.
 - **`scons stdlib_umbrella_wheel`** writes the metadata-only `natpy-stdlib`
   wheel (`natpy --project runtime/python/natpy_stdlib --emit umbrella-wheel -o
   dist/natpy-stdlib`), whose extras name every published target and which carries
@@ -626,8 +629,8 @@ For a commit that reached `main` some other way, start the workflow by hand on `
 
   It needs no secret and no service, so it works the same for a fork. The macOS job, required to merge, judges its own
   platform the same way before that.
-- **Cross targets**, after the tests: Windows runs `scons web_smoke` (the browser payload, and a program run under
-  Node); macOS compiles the `ios-*-o0` stdlib payloads and runs nothing.
+- **Cross targets**, after the tests: Windows runs `scons web_smoke web_compiler` (the browser payload, a program run under
+  Node, and natpy itself as WebAssembly); macOS compiles the `ios-*-o0` stdlib payloads and runs nothing.
 
 - **Android** (Ubuntu, after the self-tests): `scons android_smoke` with an emulator of the oldest Android the recipes
   target.
