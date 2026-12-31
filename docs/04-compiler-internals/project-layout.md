@@ -206,6 +206,7 @@ NatPy/
 │   │   ├── cfg / ssa / liveness / escape.{h,cpp}
 │   │   │                        #   the S5.5 refcount-elision machinery (refcount-elision.md)
 │   │   ├── refcount_elision.{h,cpp} # S5.5
+│   │   ├── pattern_locals.h # the locals that hold what a pattern reads, for S5.5 to S6
 │   │   ├── conversion_verify.{h,cpp} # every value reaches its slot's type (conversion-ir.md §4)
 │   │   ├── operand_use.{h,cpp}  #   S5.9, what an expression does with its operands (ownership-ir.md)
 │   │   ├── ownership_verify.{h,cpp} # moves, borrows and uses agree (ownership-ir.md §7)

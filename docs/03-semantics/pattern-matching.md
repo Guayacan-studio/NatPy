@@ -52,7 +52,8 @@ variable are all values. `case None`, `case True` and `case False` test identity
 A literal or a member that matched proves that the subject is not `None`.
 
 **A pattern that no value of the subject's static type can match is an error** at the pattern (`case "a"` on an `int`,
-`case None` on a type without `None`, `case [a]` on a `str`), since it is a mistake in a typed program. In the body of one
+`case None` on a type without `None`, `case [a]` on a `str`), since it is a mistake in a typed program. The type is the
+declared one: after `v: C | None = C()`, `case None` is no error, only never true. In the body of one
 arm of a union or of an overload the same pattern is dead code instead, dropped at compile time ([unions.md](../01-type-system/unions.md)),
 which is what makes `match` the natural way to take a union apart:
 
@@ -183,8 +184,17 @@ Decided in this order: speed, then no cost for what is not used, then CPython.
   ([refcount-elision.md](../04-compiler-internals/refcount-elision.md), Phase 3j). A property, a user's `__eq__`,
   `__len__` or `__contains__`, or a guard that calls something makes the values read across it owned.
 - **A chain is emitted flat**, as `else if`, however many cases it has.
-- **No jump table.** The C++ compiler makes one out of a chain of integer or enum comparisons by itself. A chain of string
-  comparisons tests the length first, inline, and rarely reaches the bytes.
+- **Consecutive cases for one class share its cast.** The object is asked for each class once.
+- **Integers and enums get no jump table from NatPy**: the C++ compiler makes one out of such a chain by itself.
+- **Strings are searched by length.** A chain of string comparisons tests the length first, inline, and rarely reaches the
+  bytes. Where the cases of a `match` compare one subject with eight or more different literals (or `StrEnum` members), it is
+  searched once instead, by a `switch` over its length, and each case tests which one was found. With fewer the chain is as fast.
+- **A capture of a field borrows it** where nothing can store into that field while the capture is in use
+  ([store-effects.md](../04-compiler-internals/store-effects.md)), recursion included: walking a tree with `match` touches no
+  reference count.
+- **A value type is read where it lies**, also inside the box of an `object`.
+
+`bench/programs/patterns.py` compares each of these with the handwritten form.
 
 ## 11. Differences from CPython
 

@@ -8259,9 +8259,15 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const std::string target = walrus_target(node);
         switch (node.annotations.storage) {
             case TypedAnnotations::Storage::Borrow: return cpp_safe_identifier(target) + " = " + object_pointer(value);
-            case TypedAnnotations::Storage::View: return cpp_safe_identifier(target) + " = &" + emit_expr(value);
+            case TypedAnnotations::Storage::View: return cpp_safe_identifier(target) + " = &" + viewed_value(value);
             default: return resolved_name(target) + " = " + emit_stored_value_expr(value);
         }
+    }
+    // `n` where it lies: a value type tested to be in an `object` is read inside its box.
+    std::string viewed_value(const TypedNode& n) {
+        const std::vector<Conversion>& steps = n.annotations.narrowing.steps();
+        if (n.kind != TypedNodeKind::Name || steps.empty() || steps.back().kind != ConversionKind::FromObject) return emit_expr(n);
+        return "NatPy::rt::natpy_boxed_value<" + local_storage_of(*n.type) + ">(" + resolved_name(name_of(n)) + ".get())";
     }
     // The object the variable `n` refers to, at the class its reads were proved to have.
     std::string object_pointer(const TypedNode& n) {

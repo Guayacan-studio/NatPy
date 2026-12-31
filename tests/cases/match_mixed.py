@@ -1,6 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: `match` where several rules meet -- a user's own Sequence, array, generic lists, nested matches, a loop's `break`
-#   and `else`, a global subject, names that rebind the subject, tuple displays over fields, overload bodies
+#   and `else`, a global subject, names that rebind the subject, tuple displays over fields, overload bodies, value
+#   types inside an `object`
 # exercises: 03-semantics/pattern-matching.md
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from dataclasses import dataclass
 from enum import Enum, IntEnum
 from typing import Final, SupportsIndex, overload
 
+from natpy import value_type
 from test_registry import ITestRegistry
 
 LIMIT: Final = 3
@@ -275,7 +277,106 @@ def test_values() -> None:
     assert [real(0.0), real(1000.0), real(2.0)] == ["z", "k", "2.0"]
 
 
+class Suit(Enum):
+    A = 1
+    B = 2
+
+
+@dataclass
+class N:
+    x: int
+
+
+@value_type
+@dataclass(frozen=True)
+class P:
+    x: int
+    n: N | None
+
+
+@value_type
+@dataclass(frozen=True)
+class Q:
+    p: P
+    name: str
+
+
+def boxed(o: object) -> str:
+    match o:
+        case P(x, N(y)):
+            return f"P{x} {y}"
+        case P(x=3) as p:
+            return f"P3 {p.x}"
+        case Q(p=P(x=1, n=None), name=s):
+            return f"Q {s}"
+        case Q(name=s) as q:
+            return f"q {s} {q.p.x}"
+        case Suit() as k:
+            return k.name
+        case bool(b):
+            return f"b{b}"
+        case int(i):
+            return f"i{i}"
+        case float(f):
+            return f"f{f}"
+        case _:
+            return "?"
+
+
+def rebound_value(p: P) -> int:
+    match p:
+        case P(x=x, n=N(y)) as old:
+            p = P(x + 1, None)
+            return x + y + old.x + p.x
+        case P(x):
+            p = P(9, None)
+            return x + p.x
+
+
+def nested_value(q: Q | None) -> str:
+    match q:
+        case Q(P(x, None), s) if x > 0:
+            return f"{x}{s}"
+        case Q(P(n=N(x=v)), _):
+            return f"n{v}"
+        case Q():
+            return "q"
+        case None:
+            return "none"
+
+
+def assigned() -> str:
+    v: P | None = P(4, None)
+    out = ""
+    match v:
+        case None:
+            out += "none"
+        case P(x):
+            out += str(x)
+    n: int | None = None
+    match n:
+        case None:
+            out += "none"
+        case 3:
+            out += "3"
+        case _:
+            out += "?"
+    return out
+
+
+def test_value_types() -> None:
+    assert [boxed(P(1, N(2))), boxed(P(3, None)), boxed(P(8, None)), boxed(Q(P(1, None), "a")), boxed(Q(P(2, None), "b"))] == [
+        "P1 2", "P3 3", "?", "Q a", "q b 2"]
+    assert [boxed(Suit.B), boxed(True), boxed(4), boxed(2.5), boxed("s")] == ["B", "bTrue", "i4", "f2.5", "?"]
+    assert [rebound_value(P(1, N(5))), rebound_value(P(2, None))] == [9, 11]
+    assert [nested_value(Q(P(1, None), "z")), nested_value(Q(P(0, N(6)), "z")), nested_value(Q(P(0, None), "")),
+            nested_value(None)] == ["1z", "n6", "q", "none"]
+    # What the variable was given does not make a pattern of its declared type a mistake.
+    assert assigned() == "4none"
+
+
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_subjects, test_subjects.__name__)
     registry.add_test_method(test_sequences, test_sequences.__name__)
+    registry.add_test_method(test_value_types, test_value_types.__name__)
     registry.add_test_method(test_values, test_values.__name__)

@@ -15395,9 +15395,11 @@ private:
 
     // A pattern that no value of the subject's type matches: a mistake, unless this is the body of one arm of a union or of
     // an overload, which another arm's pattern is dead in.
-    void never_matches(TypedNode& node, const SourceSpan& span, const std::string& why) {
+    // Only the declared type of `subject` makes that a mistake: what the program did before the `match`, and the cases before
+    // this one, may well have left less.
+    void never_matches(TypedNode& node, const TypedNode& subject, const SourceSpan& span, const std::string& why) {
         node.annotations.constant_bool = false;
-        if (overload_param_types_.empty()) {
+        if (overload_param_types_.empty() && !subject.annotations.narrowed_from.has_value()) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check, "this pattern never matches: " + why, span);
         }
     }
@@ -15413,10 +15415,10 @@ private:
         if (role == match_role::kPresent) {
             if (!may_be_none) node.annotations.constant_bool = true;
         } else if (role == match_role::kSingleton && is_none_literal(value)) {
-            if (!may_be_none) never_matches(node, value.span(), "a " + shown + " is never None");
+            if (!may_be_none) never_matches(node, node.children[0], value.span(), "a " + shown + " is never None");
         } else if (diagnostics_.size() != first_refusal && role != match_role::kKey) {
             diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(first_refusal), diagnostics_.end());
-            never_matches(node, value.span(),
+            never_matches(node, node.children[0], value.span(),
                           role == match_role::kSingleton
                               ? "'case " + std::string(value.get("value")->as_bool() ? "True" : "False") +
                                     "' tests identity, and the subject is " + shown
@@ -15430,7 +15432,8 @@ private:
         const bool mapping = role == match_role::kMapping;
         const AstNode& operand = expr.node("left").list("args")[0].as_node();
         const size_t mark = diagnostics_.size();
-        const std::optional<ResolvedType> held = type_expr(operand).type;
+        const TypedNode read = type_expr(operand);
+        const std::optional<ResolvedType>& held = read.type;
         diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
         if (!held.has_value()) return false;  // reported where the subject was read
         const ResolvedType* bound = class_bound(*held);
@@ -15440,7 +15443,7 @@ private:
         if (!mapping && is_fixed_tuple_type(type)) {
             const std::string wanted = std::to_string(expr.list("comparators")[0].as_node().get("value")->as_int());
             if (has_tested_length(type, wanted + (expr.list("ops")[0].as_node().kind() == "GtE" ? "+" : ""))) return true;
-            never_matches(decided, expr.span(), "a " + shown + " has " + std::to_string(type.id.args.size()) + " items");
+            never_matches(decided, read, expr.span(), "a " + shown + " has " + std::to_string(type.id.args.size()) + " items");
             return false;
         }
         if (find_base_instantiation(type.id, "builtins", mapping ? "_Mapping" : "_Sequence").has_value() &&
@@ -15456,7 +15459,7 @@ private:
                                       expr.span());
             return false;
         }
-        never_matches(decided, expr.span(), "a " + shown + (mapping ? " is no mapping" : is_text_type(type) ? " is no sequence to a pattern" : " is no sequence"));
+        never_matches(decided, read, expr.span(), "a " + shown + (mapping ? " is no mapping" : is_text_type(type) ? " is no sequence to a pattern" : " is no sequence"));
         return false;
     }
 
@@ -19333,7 +19336,7 @@ private:
                         check_bare_container_isinstance(*pos_ast[0], operand_type, *pos_ast[1]);
                         check_function_isinstance(node.children[0], *pos_ast[1]);
                     } else if (in_pattern && !*node.annotations.constant_bool) {
-                        never_matches(node, pos_ast[1]->span(), "a '" + type_identity_display(*operand_type) + "' is no instance of it");
+                        never_matches(node, node.children[0], pos_ast[1]->span(), "a '" + type_identity_display(*operand_type) + "' is no instance of it");
                     }
                 }
                 // A class tuple is lowered class by class from its own

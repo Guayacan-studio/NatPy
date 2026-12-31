@@ -467,8 +467,7 @@ private:
         }
 
         const bool reads = std::any_of(attributes.begin(), attributes.end(), [](const auto& a) { return !is_wildcard(*a.second); });
-        // A value type is read where it is, instead of copied.
-        if ((!reads && !captured) || ci == nullptr || ci->category == TypeCategory::Value) return test_attributes(attributes, held, tests);
+        if ((!reads && !captured) || ci == nullptr) return test_attributes(attributes, held, tests);
         return test_attributes(attributes, hold_anew(tests, held, p.span()), tests);
     }
 

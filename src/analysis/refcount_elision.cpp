@@ -2389,8 +2389,11 @@ private:
         const ResolvedType& type = *value.type;
         if (value.kind == natpy::ir::TypedNodeKind::Name) {
             const std::string name = name_read(value.ast);
-            if (is_borrowable_ref_type(type) && held_by_local(name)) return Storage::Borrow;
-            return Storage::Owned;
+            if (!held_by_local(name)) return Storage::Owned;
+            if (is_borrowable_ref_type(type)) return Storage::Borrow;
+            // A value class, enums aside, is read where it lies; what `builtins` has is small, or boxed in more than one form.
+            const ClassInterface* ci = type.nullable || type.id.module == "builtins" ? nullptr : find_class(interfaces_, type.id);
+            return ci != nullptr && ci->category == natpy::sema::TypeCategory::Value && ci->enum_kind == natpy::sema::EnumKind::None ? Storage::View : Storage::Owned;
         }
         if (type.is_none_marker || value.annotations.narrowed_from.has_value()) return Storage::Owned;
         // The value a key was found with is where the search left it.
