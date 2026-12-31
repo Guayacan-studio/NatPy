@@ -142,7 +142,8 @@ matches across TUs and shared-library images on every C++ runtime
 It is thrown in one place only, `natpy_throw_carrier`, which the `builtins` owner defines outside every precompiled
 header: on the MSVC ABI the C++ runtime copies an exception it stores in a `std::exception_ptr` (the `finally`
 lowering below) through the copy constructor recorded at the throw site, and Clang leaves that record out of a throw
-it reads from a PCH, which would copy the carrier's `Ref` bitwise.
+it reads from a PCH, which would copy the carrier's `Ref` bitwise. A handler copies the exception and never moves it: a
+`std::exception_ptr` (a future's `result()`, native code) throws the same carrier again, possibly on several threads.
 
 ```python
 # Python (NatPy source)
@@ -160,7 +161,7 @@ NatPy::rt::NullableRef<NatPy::rt::Exception> __natpy_exc0;
 try {
     Ref<builtins::str> val = my_dict->__getitem__(/* "missing_key" */);
 } catch (NatPy::rt::NatpyThrown& __natpy_thrown) {
-    __natpy_exc0 = std::move(__natpy_thrown.exc);
+    __natpy_exc0 = __natpy_thrown.exc;   // a copy: the carrier may be thrown again
 } catch (...) {
     __natpy_exc0 = NatPy::rt::natpy_translate_foreign();   // §7
 }

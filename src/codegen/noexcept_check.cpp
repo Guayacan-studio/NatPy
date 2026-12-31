@@ -52,7 +52,7 @@ size_t parse_try_statement(const std::string& code, size_t i, std::vector<Handle
         if (code[k] != '{') return i;
         i = skip_group(code, k, '{', '}');
         handlers.push_back({k, i});
-        static const std::string stores[] = {"= std::current_exception()", "= std::move(__natpy_thrown.exc)",
+        static const std::string stores[] = {"= std::current_exception()", "= __natpy_thrown.exc",
                                              "= NatPy::rt::natpy_translate_foreign()"};
         for (const std::string& store : stores) {
             for (size_t at = code.find(store, k); at != std::string::npos && at < i; at = code.find(store, at + 1)) {

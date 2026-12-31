@@ -1660,6 +1660,26 @@ def main() -> None:
     )
     env.AlwaysBuild(web_smoke_cmd)
 
+    # `web_compiler`: natpy itself as WebAssembly, for a page that compiles in the browser, and its test under Node.
+    def _run_web_compiler(target, source, env):  # noqa: ANN001, ARG001
+        try:
+            out = packaging_support.run_web_compiler(
+                plan, repo_root, natpy_version, GetOption("num_jobs"), dict(env["ENV"]))
+        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+            print(f"[web_compiler] failed: {error}", file=sys.stderr)
+            return 1
+        print(f"[web_compiler] tests/web/compiler.mjs passed; natpy.mjs and natpy.wasm are in {out}")
+        return None
+
+    web_compiler_cmd = env.Alias(
+        "web_compiler",
+        [executable, str(stdlib_pyproject), str(repo_root / "tests" / "web" / "compiler.mjs")],
+        _run_web_compiler,
+    )
+    env.AlwaysBuild(web_compiler_cmd)
+    # Both build the `web-o0` bundle in the same directory: a shared side effect keeps SCons from running them together.
+    env.SideEffect(str(repo_root / "build" / "natpy-stdlib" / "web-o0.serial"), [web_smoke_cmd, web_compiler_cmd])
+
     # `android_smoke`: the check that runs Android programs and a library (tests/android/), on this machine and on the
     # device `ANDROID_SERIAL` names, against the `android-*-o0` stdlib payloads it builds first.
     def _run_android_smoke(target, source, env):  # noqa: ANN001, ARG001

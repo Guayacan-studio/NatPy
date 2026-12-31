@@ -67,7 +67,9 @@ std::string host_triple(backend::WindowsToolchain windows_toolchain) {
     return "windows-x86_64-gnu";
 #else
     (void)windows_toolchain;
-#if defined(__x86_64__)
+#if defined(__EMSCRIPTEN__)
+    return "web-wasm32";
+#elif defined(__x86_64__)
     return "linux-x86_64";
 #elif defined(__aarch64__)
     return "linux-arm64";

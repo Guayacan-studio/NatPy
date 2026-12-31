@@ -8,6 +8,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 from pathlib import Path
@@ -637,6 +638,25 @@ def run_web_smoke(plan: NativeBuildPlan, repo_root: Path, process_env: dict[str,
         raise RuntimeError(
             f"tests/web/smoke.py failed under {node} (exit {result.returncode}):\n{result.stdout}{result.stderr}"
         )
+
+
+def run_web_compiler(plan: NativeBuildPlan, repo_root: Path, version: str, jobs: int, process_env: dict[str, str]) -> Path:
+    """Build natpy itself as WebAssembly (tools/build_natpy_wasm.py) and drive it under the Node of the Emscripten SDK
+    as a page does (tests/web/compiler.mjs), with the `web-o0` stdlib bundle. Returns the directory of `natpy.mjs` and
+    `natpy.wasm`."""
+    emsdk_root = emscripten_support.prepare_emsdk(process_env)
+    environment = emscripten_support.emscripten_environment(emsdk_root, process_env)
+    out = repo_root / "build" / "natpy-wasm"
+    run_cmd(
+        [sys.executable, str(repo_root / "tools" / "build_natpy_wasm.py"), "--out", str(out), "--version", version,
+         "-j", str(jobs)],
+        cwd=repo_root, env={**environment, emscripten_support.EMSDK_ROOT_ENV: str(emsdk_root)},
+    )
+    bundle = build_stdlib_bundle(plan.directories.executable_file, repo_root, WEB_SMOKE_VARIANT, environment)
+    node = emscripten_support.resolve_node(emsdk_root)
+    run_cmd([str(node), str(repo_root / "tests" / "web" / "compiler.mjs"), str(out), str(bundle)], cwd=repo_root,
+            env=environment)
+    return out
 
 
 ANDROID_SMOKE_SENTINEL = "android smoke: ok"

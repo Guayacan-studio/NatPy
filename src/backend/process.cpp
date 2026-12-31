@@ -7,6 +7,11 @@
 
 #include "process.h"
 #include "../cli/terminal.h"
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+
+#include "../frontend/json.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -723,7 +728,55 @@ std::string current_executable_path(const std::string& argv0) {
     return executable_path_from_os().value_or(executable_path_from_argv0(argv0));
 }
 
-#if !defined(_WIN32)
+#if defined(__EMSCRIPTEN__)
+
+// A browser has no processes: the page that hosts natpy runs the tool itself, synchronously, as another WebAssembly
+// module over the same file system. `Module.natpyRunProcess(argv, {cwd, env, unset})` returns `{code, output}`, or
+// `{error}` when it has no such program. `output` holds what the tool wrote, stdout and stderr together.
+EM_JS(char*, natpy_host_run_process, (const char* request, int* exit_code, int* could_not_start), {
+    const run = Module["natpyRunProcess"];
+    let result;
+    try {
+        const { argv, ...options } = JSON.parse(UTF8ToString(request));
+        result = run ? run(argv, options) : { error: "this page runs no external tools" };
+    } catch (e) {
+        result = { error: String((e && e.message) || e) };
+    }
+    HEAP32[exit_code >> 2] = result.error ? 127 : result.code;
+    HEAP32[could_not_start >> 2] = result.error ? 1 : 0;
+    return stringToNewUTF8(result.error || result.output || "");
+});
+
+ProcessResult run_process(const std::vector<std::string>& argv, const ProcessOptions& options) {
+    log_command(options.verbose, argv);
+    if (argv.empty() || argv[0].empty()) return failed("no program to run");
+    using frontend::json::json_quote;
+    std::string request = "{\"argv\":[";
+    for (std::size_t i = 0; i < argv.size(); ++i) request += (i ? "," : "") + json_quote(argv[i]);
+    request += "],\"cwd\":" + json_quote(options.cwd) + ",\"env\":{";
+    for (std::size_t i = 0; i < options.env.size(); ++i) {
+        request += (i ? "," : "") + json_quote(options.env[i].first) + ":" + json_quote(options.env[i].second);
+    }
+    request += "},\"unset\":[";
+    for (std::size_t i = 0; i < options.unset_env.size(); ++i) {
+        request += (i ? "," : "") + json_quote(options.unset_env[i]);
+    }
+    request += "]}";
+    ProcessResult result;
+    int could_not_start = 0;
+    char* text = natpy_host_run_process(request.c_str(), &result.exit_code, &could_not_start);
+    if (could_not_start != 0) {
+        result = failed("cannot execute '" + argv[0] + "': " + text);
+    } else if (options.capture_output) {
+        result.output = text;
+    } else {
+        std::cout << text << std::flush;
+    }
+    std::free(text);
+    return result;
+}
+
+#elif !defined(_WIN32)
 
 ProcessResult run_process(const std::vector<std::string>& argv, const ProcessOptions& options) {
     log_command(options.verbose, argv);

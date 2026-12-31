@@ -90,7 +90,7 @@ void test_skipped_regions() {
     // exception); a raise of anything else counts.
     const std::string dispatch =
         "NatPy::rt::NullableRef<NatPy::rt::Exception> __natpy_exc0;\ntry { g(); }\n"
-        "catch (NatPy::rt::NatpyThrown& __natpy_thrown) { __natpy_exc0 = std::move(__natpy_thrown.exc); }\n"
+        "catch (NatPy::rt::NatpyThrown& __natpy_thrown) { __natpy_exc0 = __natpy_thrown.exc; }\n"
         "catch (...) { __natpy_exc0 = NatPy::rt::natpy_translate_foreign(); }\n"
         "if (__natpy_exc0) {\n  if (NatPy::rt::natpy_isa<E>(__natpy_exc0.operator->())) { h(); }\n";
     NATPY_CHECK(!check(dispatch + "  else { NatPy::rt::natpy_reraise(__natpy_exc0); }\n}").has_value());

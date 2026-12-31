@@ -50,7 +50,7 @@ jobs:
           - id: windows
             runner: windows-2025
             scons: target_platform=windows-desktop toolchain=mingw coverage=1
-            cross: web_smoke
+            cross: web_smoke web_compiler
           - id: macos
             runner: macos-15
             scons: target_platform=macos-desktop toolchain=clang coverage=1
