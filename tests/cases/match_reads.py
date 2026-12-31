@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from enum import Enum, IntEnum, StrEnum
 from typing import ClassVar, Final, Protocol, runtime_checkable
 
+from natpy import value_type
 from test_registry import ITestRegistry
 
 
@@ -625,6 +626,22 @@ def tagged(t: Tagged) -> str:
             return "?"
 
 
+def ignored_values(t: tuple[bool, dict[str, str], list[int]], d: dict[str, list[str]]) -> str:
+    """A key whose value is `_` is only looked for, whatever is read next."""
+    match t:
+        case (True, {"a": x, "b": _}, [_, y]):
+            return x + str(y)
+        case (_, {"b": _}, [z, *_]):
+            return "b" + str(z)
+        case _:
+            pass
+    match d:
+        case {"k": _, "l": [first]}:
+            return first
+        case _:
+            return "?"
+
+
 def data_of(p: Pair) -> int:
     if p.both is None:
         return -1
@@ -644,6 +661,90 @@ def rebinds(p: Pair, leaf: Leaf) -> str:
         case Pair(left=last):
             pass
     return leaf.name + last.name
+
+
+@value_type
+@dataclass
+class Spot:
+    x: int
+
+
+class Known:
+    """Values that a pattern names: a container, a tuple, one that may be None."""
+    ITEMS: ClassVar[list[int]] = [1, 2]
+    ORIGIN: ClassVar[tuple[int, int]] = (0, 0)
+    MAYBE: ClassVar[int | None] = 3
+    RAW: ClassVar[bytes] = b"raw"
+
+
+def known(xs: list[int] | None, t: tuple[int, int] | None, n: int | None, b: bytes | None) -> str:
+    out = ""
+    match xs:
+        case Known.ITEMS:
+            out += "items "
+        case _:
+            out += "- "
+    match t:
+        case Known.ORIGIN:
+            out += "origin "
+        case _:
+            out += "- "
+    match n:
+        case Known.MAYBE:
+            out += "maybe "
+        case _:
+            out += "- "
+    match b:
+        case Known.RAW:
+            out += "raw" + str(len(b))
+        case _:
+            out += "-"
+    return out
+
+
+def spot_of(s: Spot | None) -> str:
+    match s:
+        case Spot(x=1):
+            return "one"
+        case whole if whole is None:
+            return "none"
+        case Spot(x=x):
+            return str(x)
+        case _:
+            return "?"
+
+
+@dataclass
+class Packet:
+    size: int
+    data: bytes
+    leaf: Leaf
+
+
+def replaces(p: Packet, data: bytes, first: Leaf) -> str:
+    """Captures that replace what may run no code when it goes, and what may."""
+    last = Leaf("start")
+    match p:
+        case Packet(size=Level.HIGH, data=data, leaf=first):
+            pass
+        case Packet(leaf=Leaf() as last, data=data):
+            pass
+    match p:
+        case Packet(leaf=Leaf(maybe=None) as last, size=Level.LOW, data=data):
+            pass
+        case _:
+            pass
+    return f"{first.name} {last.name} {len(data)}"
+
+
+def total[M: dict[str, int]](m: M) -> int:
+    match m:
+        case {"a": a, "b": b}:
+            return a + b
+        case {"a": a}:
+            return a
+        case _:
+            return 0
 
 
 def is_b[T](x: T) -> bool:
@@ -668,7 +769,15 @@ def test_nested_and_decided() -> None:
     assert [narrowed(Pair(a)), narrowed(Pair(a, b, both=a)), narrowed(Pair(a, a, both=b))] == ["none", "bA", "aB"]
     assert [rebinds(Pair(a, b), Leaf("p")), rebinds(Pair(b), Leaf("p"))] == ["ab", "pb"]
     assert [tagged(Tagged(a, Kind.B)), tagged(Tagged(a, 1)), tagged(Tagged(b, Kind.A)), tagged(Tagged(b, "s"))] == ["a", "low a", "low b", "?"]
+    assert ignored_values((True, {"a": "x", "b": ""}, [1, 2]), {}) == "x2" and ignored_values((False, {"b": ""}, [3]), {}) == "b3"
+    assert ignored_values((True, {}, []), {"k": [], "l": ["f"]}) == "f" and ignored_values((True, {}, []), {"k": []}) == "?"
     assert [data_of(Pair(a)), data_of(Pair(a, both=a)), data_of(Pair(a, both=Leaf("d", data=b"abc")))] == [-1, 0, 3]
+    assert known([1, 2], (0, 0), 3, b"raw") == "items origin maybe raw3" and known(None, None, None, None) == "- - - -"
+    assert known([1], (0, 1), 4, b"r") == "- - - -"
+    assert [spot_of(Spot(1)), spot_of(None), spot_of(Spot(7))] == ["one", "none", "7"]
+    assert replaces(Packet(2, b"ab", a), b"", Leaf("f")) == "a start 2"
+    assert replaces(Packet(1, b"abc", a), b"", Leaf("f")) == "f a 3"
+    assert [total({"a": 1, "b": 2}), total({"a": 5}), total({"c": 1})] == [3, 5, 0]
     assert is_b(Kind.B) and not is_b(Kind.A)
     xs = [1, 2, 3]
     rest: list[object] = list(xs[1:])

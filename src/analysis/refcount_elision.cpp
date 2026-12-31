@@ -2395,7 +2395,7 @@ private:
         if (value.annotations.narrowed_from.has_value()) return Storage::Owned;
         // The value a key was found with is where the search left it.
         if (natpy::sema::match_role_of(*value.ast) == natpy::sema::match_role::kItem) {
-            return is_builtin(value.children[0].type, {"dict"}) && is_place(*value.ast) ? Storage::View : Storage::Owned;
+            return is_place(*value.ast) ? Storage::View : Storage::Owned;
         }
         // A number costs no more to copy than to point at.
         const bool scalar = type.category == natpy::sema::TypeCategory::Value && is_inert_value(type);
@@ -2406,18 +2406,16 @@ private:
         return params_.count(name) != 0 || bindings_.count(name) != 0;
     }
 
-    // A field, or an element of a builtin container, reached from a local through fields and elements only.
+    // A field reached from a local, or what a pattern reads of a builtin container, which a local always holds
+    // (match_lowering.cpp). A field of what a call returns goes with it.
     bool is_place(const AstNode& e) const {
         if (e.kind() == "Name") return true;
-        if (type_of(e, types_)->nullable && typed(e, types_).annotations.narrowed_from.has_value()) return false;
-        if (e.kind() == "Attribute") {
-            return accessed_field(e, types_, interfaces_) != nullptr && is_place(e.node("value"));
-        }
+        if (e.kind() == "Attribute") return accessed_field(e, types_, interfaces_) != nullptr && is_place(e.node("value"));
         if (e.kind() != "Subscript") return false;
         const std::string role = natpy::sema::match_role_of(e);
         const std::optional<ResolvedType>& base = type_of(e.node("value"), types_);
-        const bool element = role == natpy::sema::match_role::kElement && is_builtin(base, {"list", "_VarTuple", "tuple"});
-        return (element || (role == natpy::sema::match_role::kItem && is_builtin(base, {"dict"}))) && is_place(e.node("value"));
+        if (role == natpy::sema::match_role::kElement) return is_builtin(base, {"list", "_VarTuple", "tuple"});
+        return role == natpy::sema::match_role::kItem && is_builtin(base, {"dict"});
     }
 
     bool stays(const std::string& name) {

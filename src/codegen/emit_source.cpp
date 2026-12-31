@@ -8379,7 +8379,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (&test == first_test_of_case_) casts_of_cases_.emplace(cast, local);
             return "(" + local + " = " + found + ") != nullptr";
         }
-        if (role == natpy::sema::match_role::kKey && bind.annotations.storage == TypedAnnotations::Storage::View) {
+        // After `{"k": _}` the next place is another value's.
+        if (role == natpy::sema::match_role::kKey && natpy::sema::match_role_of(*value.ast) == natpy::sema::match_role::kItem &&
+            bind.annotations.storage == TypedAnnotations::Storage::View) {
             const std::string dict = object_of(value.children[0], emit_expr(value.children[0]));
             return "(" + local + " = " + dict + "->natpy_find(" + emit_dict_key(value.children[1]) + ")) != nullptr";
         }

@@ -147,6 +147,27 @@ def members(c: Color) -> None:
             pass
 
 
+class Outer:
+    inner: int = 0
+
+
+def dotted(n: int | None, d: dict[str, int] | None) -> None:
+    match n:
+        case Missing.VALUE:  # ERR name 'Missing' is not defined
+            pass
+    match d:
+        case Outer.inner.C():  # ERR 'C' is not a class of a module here
+            pass
+        case Outer.C():  # ERR 'C' is not a class of a module here
+            pass
+
+
+def bounded_key[M: dict[str, int]](m: M) -> None:
+    match m:
+        case {1: _}:  # ERR this pattern never matches
+            pass
+
+
 def display(n: int, m: int) -> None:
     match n, m:
         case (_,):  # ERR this pattern never matches: a 'tuple[int, int]' has 2 items

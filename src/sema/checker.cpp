@@ -6431,9 +6431,15 @@ private:
             return;
         }
         // `mod.C` is a plain name by now where `mod` has a `C`.
-        if (target.kind() == "Attribute" && target.node("value").kind() == "Name") {
-            const auto [module, iface] = imported_module(get_id(target.node("value")));
-            if (iface != nullptr) reject_missing_module_member(module, *iface, target.string_field("attr").value(), target.span());
+        if (target.kind() == "Attribute") {
+            const std::string attr = target.string_field("attr").value();
+            const AstNode& owner = target.node("value");
+            const auto [module, iface] = imported_module(owner.kind() == "Name" ? get_id(owner) : "");
+            if (iface == nullptr) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check, "'" + attr + "' is not a class of a module here", target.span());
+            } else {
+                reject_missing_module_member(module, *iface, attr, target.span());
+            }
         }
         if (target.kind() != "Name") return;
         const std::string name = get_id(target);
@@ -19205,7 +19211,7 @@ private:
         }
         if (func.kind() == "Attribute" && reject_function_attribute(func)) return std::nullopt;
 
-        if (pos_ast.size() == 1 && (names_import(func, "typing", "assert_never") || names_import(func, "typing_extensions", "assert_never"))) {
+        if (pos_ast.size() == 1 && names_import(func, "typing", "assert_never")) {
             reached_assert_never(*pos_ast[0], expr.span());
         }
         if (names_functools_partial(func)) {

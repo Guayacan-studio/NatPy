@@ -95,7 +95,8 @@ says, so one on them never matches (§2).
 ## 5. Mappings
 
 `{"k": p, **rest}` takes a subject whose type derives from `Mapping`, with the same rule for `object`. Keys the pattern does
-not name do not matter, so `{}` takes every mapping. On a builtin `dict` a key is searched once, for its presence and its
+not name do not matter, so `{}` takes every mapping. A key that the mapping's type cannot hold (`{1: _}` on
+a `dict[str, int]`) never matches (§2). On a builtin `dict` a key is searched once, for its presence and its
 value together; another `Mapping` is asked `__contains__` and `__getitem__`. `**rest` is a new `dict` without the named keys.
 
 ## 6. Classes
