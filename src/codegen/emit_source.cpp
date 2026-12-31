@@ -10880,7 +10880,8 @@ private:
             // type-checked expression, and reading the rest straight off
             // `x`. `x` is evaluated once, then the overrides in source order (CPython's order; C++
             // leaves constructor-argument order unspecified), so both bind to locals of an IIFE unless
-            // `x` is a plain name, at most one override exists and no override can rebind it.
+            // `x` is a plain name, at most one override exists and no override can rebind it. A name given up
+            // here is read once too: a nullable local is empty after its first move.
             const std::optional<ResolvedType>& arg_type = node.children[0].type;
             const ClassInterface& ci = class_of(arg_type);
             bool arg_is_value = is_value(arg_type);
@@ -10890,7 +10891,8 @@ private:
             const std::string class_name =
                 render_class_name(arg_type->id) + render_generic_args(arg_type->id, own_.dotted_name, &ctx_);
             bool inline_form = node.children[0].ast->kind() == "Name" &&
-                               node.children.size() <= 2 && !node.annotations.replace_override_rebinds;
+                               node.children.size() <= 2 && !node.annotations.replace_override_rebinds &&
+                               (arg_is_value || !node.children[0].annotations.gives_up());
             std::string instance_text = inline_form ? emit_expr(node.children[0]) : "__natpy_replaced";
             std::string prologue;
             if (!inline_form) prologue = "auto __natpy_replaced = " + emit_expr(node.children[0]) + "; ";
