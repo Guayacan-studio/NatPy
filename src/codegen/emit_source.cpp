@@ -7800,15 +7800,14 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 "[](" + comma_list(params) + ") { return " + generator_as("_Iterator", call, /*place=*/false) + "; }";
         }
         // A refcount-elided (Borrowed) receiver is a bare `Class*`; the callable outlives the borrow, so it
-        // holds an owning handle, the type `recv_type` names.
+        // holds an owning handle, the type `recv_type` names. A narrowed one is already read as a handle.
         std::string owned_recv = recv;
         if (recv == "this" && !raw_self) {
             owned_recv = ci->is_value_type ? "(*this)" : "NatPy::rt::natpy_self_ref(this)";
         }
         const TypedNode& recv_node = node.children[0];
         if (reaches_member_by_shape(recv_node.type)) owned_recv = emit_stored_value_expr(recv_node);
-        if (recv != "this" && recv_node.kind == TypedNodeKind::Name &&
-            is_borrowed(recv_node.ast->string_field("id").value_or(""))) {
+        if (recv != "this" && is_borrowed_name(recv_node) && !recv_node.annotations.narrowed_from.has_value()) {
             owned_recv = "NatPy::rt::natpy_borrow_to_owned(" + recv + ")";
         }
         return "NatPy::rt::natpy_make_bound_method<NatPy::rt::natpy_type_hash(\"" + attr + "\"), " + member_ptr + ", " + recv_type + ", " + ret_type +
