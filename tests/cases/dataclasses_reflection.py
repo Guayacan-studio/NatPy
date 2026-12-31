@@ -206,6 +206,31 @@ def test_replace() -> None:
     assert rows[0].tag == 0
 
 
+def person_or_none(age: int) -> Person | None:
+    return Person('Eve', age) if age > 0 else None
+
+
+def replaced_at_its_last_use(kind: int, item: object) -> str:
+    person = person_or_none(kind)
+    if person is None:
+        return 'none'
+    if kind == 1:
+        return replace(person, age=60).name
+    if kind == 2:
+        return replace(person).name
+    if isinstance(item, Person):
+        return replace(item, age=person.age).name
+    return 'other'
+
+
+def test_replace_of_a_narrowed_name() -> None:
+    assert [replaced_at_its_last_use(kind, Person('Fay', 1)) for kind in range(4)] == ['none', 'Eve', 'Eve', 'Fay']
+
+    adults = [person for age in range(6) if (person := Person('Gus', age)).age > 3]
+    for person in adults:
+        assert replace(person, age=0).name == 'Gus'
+
+
 # ---- asdict ----
 
 def test_asdict() -> None:
@@ -226,4 +251,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_is_dataclass, test_is_dataclass.__name__)
     registry.add_test_method(test_astuple, test_astuple.__name__)
     registry.add_test_method(test_replace, test_replace.__name__)
+    registry.add_test_method(test_replace_of_a_narrowed_name, test_replace_of_a_narrowed_name.__name__)
     registry.add_test_method(test_asdict, test_asdict.__name__)
