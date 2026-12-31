@@ -233,19 +233,19 @@ def either(o: object | None) -> str:
 
 
 @runtime_checkable
-class Named(Protocol):
-    def name(self) -> str: ...
+class PatternNamed(Protocol):
+    def pattern_name(self) -> str: ...
 
 
 class Dog:
-    def name(self) -> str:
+    def pattern_name(self) -> str:
         return "dog"
 
 
 def called(o: object) -> str:
     match o:
-        case Named() as n:
-            return n.name()
+        case PatternNamed() as n:
+            return n.pattern_name()
         case _:
             return ""
 

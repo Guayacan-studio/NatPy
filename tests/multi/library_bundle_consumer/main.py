@@ -15,5 +15,10 @@ def __main__() -> int:
     assert Grid.row_key() == "row"
     assert Grid.AP.row == "row"
     assert Grid.AP.column == "column"
+    match p:
+        case Point(4, x):
+            assert x == 3
+        case _:
+            assert False, "the positions of Point are those of its __match_args__"
     print(p.total())
     return 0

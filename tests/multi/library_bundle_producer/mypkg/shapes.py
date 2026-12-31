@@ -11,6 +11,7 @@ from typing import final
 
 
 class Point:
+    __match_args__ = ("y", "x")  # crosses the bundle boundary (.ntpi format 47)
     x: int
     y: int
 
