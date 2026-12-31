@@ -1,12 +1,12 @@
 # natpy-test: kind=case expect=run
 # summary: `match` where several rules meet -- a user's own Sequence, array, generic lists, nested matches, a loop's `break`
 #   and `else`, a global subject, names that rebind the subject, tuple displays over fields, overload bodies, value
-#   types inside an `object`
+#   types inside an `object`, bound methods of what a pattern reads
 # exercises: 03-semantics/pattern-matching.md
 
 from __future__ import annotations
 from array import array
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from enum import Enum, IntEnum
 from typing import Final, SupportsIndex, overload
@@ -246,6 +246,53 @@ def real(f: float) -> str:
             return str(v)
 
 
+@dataclass
+class Acc:
+    n: int
+    next: Acc | None = None
+
+    def add(self, k: int) -> int:
+        self.n += k
+        return self.n
+
+
+def method_of(o: object) -> Callable[[int], int] | None:
+    match o:
+        case Acc(add=f):
+            return f
+        case _:
+            return None
+
+
+def method_of_known(a: Acc | None) -> Callable[[int], int] | None:
+    match a:
+        case Acc(next=Acc(add=f)):
+            return f
+        case Acc() as c:
+            return c.add
+        case None:
+            return None
+
+
+def method_of_field(a: Acc) -> Callable[[int], int]:
+    match a:
+        case Acc(next=Acc() as inner):
+            return inner.add
+        case Acc(add=f):
+            return f
+
+
+def test_bound_methods() -> None:
+    f = method_of(Acc(1))
+    assert f is not None and f(2) == 3 and f(2) == 5
+    assert method_of("x") is None and method_of_known(None) is None
+    g = method_of_known(Acc(1, Acc(10)))
+    h = method_of_known(Acc(1))
+    assert g is not None and h is not None
+    assert [g(1), g(1), h(1), h(1)] == [11, 12, 2, 3]
+    assert method_of_field(Acc(1, Acc(20)))(1) == 21 and method_of_field(Acc(5))(1) == 6
+
+
 def test_subjects() -> None:
     assert [pair(None, True), pair(None, False), pair(Sub(4), True), pair(Base(5), False), pair(Base(5), True)] == [
         "none true", "rest", "sub 4", "base 5", "rest"]
@@ -376,6 +423,7 @@ def test_value_types() -> None:
 
 
 def test_discovery(registry: ITestRegistry) -> None:
+    registry.add_test_method(test_bound_methods, test_bound_methods.__name__)
     registry.add_test_method(test_subjects, test_subjects.__name__)
     registry.add_test_method(test_sequences, test_sequences.__name__)
     registry.add_test_method(test_value_types, test_value_types.__name__)

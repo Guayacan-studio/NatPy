@@ -6897,7 +6897,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     const std::string storage = node.kind == TypedNodeKind::Name ? resolved_name(name_of(node)) : text;
                     if (std::optional<std::string> pointer = lent_pointer(node, storage)) lent_[&node] = *pointer;
                 }
-                if (is_borrowed_name(node) && (node.annotations.narrowed_from.has_value() || natpy::sema::is_pattern_place(name_of(node)))) {
+                if (is_borrowed_name(node) && !reads_bare_pointer(node)) {
                     return borrowed_as_handle(node);
                 }
                 if (!is_prebound_walrus && node.annotations.narrowed_from.has_value()) {
@@ -7881,7 +7881,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         const TypedNode& recv_node = node.children[0];
         if (reaches_member_by_shape(recv_node.type)) owned_recv = emit_stored_value_expr(recv_node);
-        if (recv != "this" && is_borrowed_name(recv_node) && !recv_node.annotations.narrowed_from.has_value()) {
+        if (recv != "this" && reads_bare_pointer(recv_node)) {
             owned_recv = "NatPy::rt::natpy_borrow_to_owned(" + recv + ")";
         }
         return "NatPy::rt::natpy_make_bound_method<NatPy::rt::natpy_type_hash(\"" + attr + "\"), " + member_ptr + ", " + recv_type + ", " + ret_type +
@@ -13534,6 +13534,10 @@ private:
         return n.kind == TypedNodeKind::Name ? n.ast->string_field("id").value_or("") : "";
     }
     bool is_borrowed_name(const TypedNode& n) { return !name_of(n).empty() && is_borrowed(name_of(n)); }
+    // One whose read is that pointer: a narrowed one, and what a pattern holds, are read as handles (borrowed_as_handle).
+    bool reads_bare_pointer(const TypedNode& n) {
+        return is_borrowed_name(n) && !n.annotations.narrowed_from.has_value() && !natpy::sema::is_pattern_place(name_of(n));
+    }
     // The owning handle a `T*` parameter proved non-null is read as where a value is asked for (object_of drops it).
     std::string borrowed_as_handle(const TypedNode& n) {
         return "NatPy::rt::natpy_borrow_to_owned(" + object_pointer(n) + ")";
@@ -13541,7 +13545,7 @@ private:
     // The raw pointer of `text`, an operand of `is` that is an object.
     std::string identity_pointer(const TypedNode& n, const std::string& text) {
         if (is_type_param(n.type)) return wrap_box(text, n.type) + ".get()";
-        if (is_bare_self_or_cls_name(n) || (is_borrowed_name(n) && !n.annotations.narrowed_from.has_value() && !natpy::sema::is_pattern_place(name_of(n)))) {
+        if (is_bare_self_or_cls_name(n) || reads_bare_pointer(n)) {
             return text;
         }
         const std::string* pointer = lent_to_consumer(n);
