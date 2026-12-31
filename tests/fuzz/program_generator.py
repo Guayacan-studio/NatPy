@@ -1041,6 +1041,8 @@ class Generator:
 
     def narrow(self, env: Env, d: int) -> list[str]:
         """A test that proves something, and code that relies on it."""
+        if self.chance(0.4):
+            return self.matched(env, d)
         inner = env.inner()
         opts = [v for v in inner.vars if v.cur[0] == "opt"]
         objs = [v for v in inner.vars if v.cur == OBJ or v.cur[0] == "cls" and len(self.subclasses(v.cur)) > 1]
@@ -1071,6 +1073,90 @@ class Generator:
             return [f"if isinstance({v.name}, {spell(to)}){more}:",
                     *self.indent([self.printed(to, v.name), *self.block(inner, d - 1, 2)])]
         return self.declare(env)
+
+    def matched(self, env: Env, d: int) -> list[str]:
+        """A `match` of a variable or an expression."""
+        known = [v for v in env.vars if v.cur[0] not in ("fn", "set")]
+        if known and self.chance(0.7):
+            v = self.r.choice(known)
+            subject, t = v.name, v.cur
+        else:
+            t = self.printed_type()
+            subject = self.s(t, env, 1)
+        out = [f"match {subject}:"]
+        for last in [False] * self.r.randint(1, 3) + [True]:
+            inner = env.inner()
+            before = len(inner.vars)
+            text, certain = self.pattern(t, inner, 2)
+            if last and not certain:
+                text = "_"
+                del inner.vars[before:]
+            guard = f" if {self.cond(inner, 1)}" if certain and not last or self.chance(0.2) and not last else ""
+            captured = [self.printed(v.cur, v.name) for v in inner.vars[before:]]
+            body = [*captured, *self.block(inner, 0 if len(captured) > 2 else d - 1, 1)]
+            out += self.indent([f"case {text}{guard}:", *self.indent(body)])
+        return out
+
+    def pattern(self, t: Type, inner: Env, d: int) -> tuple[str, bool]:
+        """A pattern for a value of type `t`, whose captures it adds to `inner`, and whether it takes every one."""
+        if d > 0 and self.chance(0.75):
+            made = self.structure(t, inner, d)
+            if made:
+                return made
+        if self.chance(0.3):
+            return "_", True
+        name = self.fresh("m")
+        inner.add(name, t, True)
+        return name, True
+
+    def structure(self, t: Type, inner: Env, d: int) -> tuple[str, bool] | None:
+        r = self.r
+        literals = {"int": ("0", "1", "-2", "7"), "float": ("0.0", "1.5", "-2.0"), "bool": ("True", "False"),
+                    "str": ("''", "'a'", "'b c'")}
+        if t[0] == "opt":
+            made = self.structure(t[1], inner, d) if self.chance(0.7) else None
+            return (made[0], False) if made else ("None", False)
+        if t[0] in literals:
+            picked = r.sample(literals[t[0]], r.randint(1, 2))
+            return " | ".join(picked), len(picked) == 2 and t == BOOL
+        if t[0] == "cls" or t == OBJ:
+            classes = self.subclasses(t) if t[0] == "cls" else self.classes
+            if not classes:
+                return None
+            c = r.choice(classes)
+            fields = c.all("fields")
+            tested = r.sample(fields, r.randint(0, min(2, len(fields))))
+            if c.kind != "plain" and self.chance(0.5):
+                parts = [self.pattern(ft, inner, d - 1) for _, ft, _ in c.init[:r.randint(0, len(c.init))]]
+                text = f"{c.name}({', '.join(p for p, _ in parts)})"
+            else:
+                parts = [self.pattern(ft, inner, d - 1) for _, ft in tested]
+                text = f"{c.name}({', '.join(f'{f}={p}' for (f, _), (p, _) in zip(tested, parts))})"
+            if self.chance(0.3):
+                name = self.fresh("m")
+                inner.add(name, ("cls", c.name), True)
+                text += f" as {name}"
+            return text, t == ("cls", c.name) and all(certain for _, certain in parts)
+        if t[0] == "tuple":
+            parts = [self.pattern(a, inner, d - 1) for a in t[1:]]
+            return f"({', '.join(p for p, _ in parts)},)", all(certain for _, certain in parts)
+        if t[0] == "list":
+            items = [self.pattern(t[1], inner, d - 1)[0] for _ in range(r.randint(0, 2))]
+            if self.chance(0.5):
+                name = "_" if self.chance(0.4) else self.fresh("m")
+                if name != "_":
+                    inner.add(name, t, True)
+                items.insert(r.randint(0, len(items)), f"*{name}")
+            return f"[{', '.join(items)}]", False
+        if t[0] == "dict" and t[1] in (INT, STR):
+            keys = r.sample(literals[t[1][0]], r.randint(0, 2))
+            entries = [f"{k}: {self.pattern(t[2], inner, d - 1)[0]}" for k in keys]
+            if self.chance(0.4):
+                name = self.fresh("m")
+                inner.add(name, t, True)
+                entries.append(f"**{name}")
+            return "{" + ", ".join(entries) + "}", False
+        return None
 
     @staticmethod
     def widen(env: Env) -> None:

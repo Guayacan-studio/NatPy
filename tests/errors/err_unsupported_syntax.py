@@ -1,9 +1,8 @@
 # natpy-test: kind=error expect=error error-stage=parse
 # summary: syntax NatPy has no lowering for is rejected up front instead of being dropped or rewritten --
-#          `match`, every async form (`async def`/`for`/`with`, async comprehensions, `await`), and an
+#          every async form (`async def`/`for`/`with`, async comprehensions, `await`), and an
 #          import or a class declared inside a function
-# exercises: 03-semantics/pattern-matching.md, 03-semantics/dunder-methods.md, 03-semantics/modules.md
-# expect-error: 'match' statements are not supported
+# exercises: 03-semantics/dunder-methods.md, 03-semantics/modules.md
 # expect-error: 'async def' is not supported
 # expect-error: 'async for' is not supported
 # expect-error: 'async with' is not supported
@@ -20,14 +19,6 @@ class Ctx:
 
     def __exit__(self, a: object, b: object, c: object) -> None:
         pass
-
-
-def matcher(x: int) -> int:
-    match x:
-        case 3:
-            return 1
-        case _:
-            return 0
 
 
 async def coroutine(xs: list[int]) -> int:
