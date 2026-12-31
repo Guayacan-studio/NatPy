@@ -10,12 +10,16 @@ of natpy already produced that way, `--stdlib-bundle`), then compiles and runs p
     `dict`), a generic class, `math` and `collections` through the bundle;
   * `tests/multi/stdlib_bundle_shadow/` -- a project module shadows a same-named bundled module.
 
+On Windows it also checks that the archives ask for no 128-bit helper of compiler-rt: LLVM-mingw links them, but a
+Clang build for the MSVC ABI, which compiles the same sources, does not.
+
 Usage:
     python3 tests/harness/test_stdlib_bundle_e2e.py --natpy build/natpy
 """
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -28,6 +32,18 @@ SHADOW_SRC = REPO_ROOT / "tests" / "multi" / "stdlib_bundle_shadow"
 DEFAULT_WORKDIR = REPO_ROOT / ".natpy-test-work" / "stdlib-bundle-e2e"
 
 TAG = "test_stdlib_bundle_e2e"
+
+
+# The 128-bit integer helpers of compiler-rt that Clang calls instead of emitting the operation.
+COMPILER_RT_128 = re.compile(
+    rb"__(?:u?div|u?mod)ti3|__u?divmodti4|__mul[ov]?ti[34]|__float(?:un)?ti[sdxt]f|__fix(?:uns)?[sdxt]fti")
+
+
+def compiler_rt_calls(bundle_dir: Path) -> list[str]:
+    """Every compiler-rt 128-bit helper named by an archive of the bundle. An `o0` archive holds native objects, whose
+    symbol tables spell the names; one of LTO bitcode might not."""
+    return [f"{archive.relative_to(bundle_dir)}: {name.decode()}" for archive in sorted((bundle_dir / "lib").rglob("*.a"))
+            for name in sorted(set(COMPILER_RT_128.findall(archive.read_bytes())))]
 
 
 def build_and_run(args, workdir: Path, bundle_dir: Path, name: str, src: Path, inputs: list[str],
@@ -70,6 +86,10 @@ def main(argv: list[str]) -> int:
             return 1
     if not (bundle_dir / "interfaces" / "builtins.ntpi").is_file():
         print("FAIL: no interfaces/builtins.ntpi in the stdlib bundle")
+        return 1
+
+    if sys.platform == "win32" and (calls := compiler_rt_calls(bundle_dir)):
+        print("FAIL: the stdlib needs compiler-rt, which no Clang build for the MSVC ABI links:\n" + "\n".join(calls))
         return 1
 
     if not build_and_run(args, workdir, bundle_dir, "consumer", CONSUMER_SRC, ["main.py"], no_gc=False):
