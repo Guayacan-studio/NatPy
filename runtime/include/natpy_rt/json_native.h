@@ -340,6 +340,28 @@ inline StringFault scan_string(std::string_view text, int64_t& pos, std::string_
     }
 }
 
+// NATPY_RT_JSON_DIV128: whether `div128` exists. For the MSVC ABI, Clang leaves a 128-bit division to a compiler-rt
+// function that nothing links, so x86-64 uses the processor's own instruction, which is also the faster way elsewhere.
+// ARM64EC defines `__x86_64__` too, without having the instruction.
+#if defined(__x86_64__) && !defined(__arm64ec__) && defined(__SIZEOF_INT128__)
+#define NATPY_RT_JSON_DIV128 1
+// `dividend / divisor`, which must fit in 64 bits, with its lowest bit set when there is a remainder.
+inline uint64_t div128(unsigned __int128 dividend, uint64_t divisor) noexcept {
+    uint64_t quotient = static_cast<uint64_t>(dividend);
+    uint64_t remainder = static_cast<uint64_t>(dividend >> 64);
+    __asm__("divq %2" : "+a"(quotient), "+d"(remainder) : "r"(divisor) : "cc");
+    return quotient | (remainder != 0);
+}
+#elif defined(__SIZEOF_INT128__) && !defined(_MSC_VER)
+#define NATPY_RT_JSON_DIV128 1
+inline uint64_t div128(unsigned __int128 dividend, uint64_t divisor) noexcept {
+    const uint64_t quotient = static_cast<uint64_t>(dividend / divisor);
+    return quotient | (static_cast<unsigned __int128>(quotient) * divisor != dividend);
+}
+#else
+#define NATPY_RT_JSON_DIV128 0
+#endif
+
 // The double nearest to `mantissa * 10**scale`, for a mantissa of at most 18 digits, when it takes no more than
 // integer arithmetic to get it exactly right; false otherwise.
 inline bool exact_double(uint64_t mantissa, int64_t scale, double& out) noexcept {
@@ -357,15 +379,13 @@ inline bool exact_double(uint64_t mantissa, int64_t scale, double& out) noexcept
         return true;
     }
 #endif
-#if defined(__SIZEOF_INT128__)
+#if NATPY_RT_JSON_DIV128
     if (scale < 0 && scale >= -18) {
         // A quotient of 62 to 64 bits whose lowest bit also stands for the remainder: converting it rounds once,
         // correctly, and the power of two that scales it back is exact.
         const uint64_t divisor = static_cast<uint64_t>(powers[-scale]);
         const int shift = 63 - std::bit_width(mantissa) + std::bit_width(divisor);
-        const unsigned __int128 dividend = static_cast<unsigned __int128>(mantissa) << shift;
-        uint64_t quotient = static_cast<uint64_t>(dividend / divisor);
-        if (static_cast<unsigned __int128>(quotient) * divisor != dividend) quotient |= 1;
+        const uint64_t quotient = div128(static_cast<unsigned __int128>(mantissa) << shift, divisor);
         out = std::ldexp(static_cast<double>(quotient), -shift);
         return true;
     }

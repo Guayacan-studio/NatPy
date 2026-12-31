@@ -492,6 +492,11 @@ def test_numbers() -> None:
     for text in ["0.1", "3.14159", "8.5e-07", "1e+22", "1e+23", "5e-324", "1.7976931348623157e+308",
                  "9007199254740993.0", "0.30000000000000004", "123456.789012345678", "2.2250738585072014e-308"]:
         assert float_of(text) == float(text) and float_of("-" + text) == -float(text)
+    # Mantissas over 2**53 with every scale from -1 to -18: exact quotients and rounded ones.
+    for digits in ["900719925474099300", "999999999999999999", "123456789012345678", "500000000000000000", "288230376151711744"]:
+        for places in range(1, 19):
+            text = "0." + digits if places == 18 else digits[:18 - places] + "." + digits[18 - places:]
+            assert float_of(text) == float(text), text
     floats: list[object | None] = [1e16, 1e-7, 100.0, -0.0]
     assert json.dumps(floats) == "[1e+16, 1e-07, 100.0, -0.0]"
 
