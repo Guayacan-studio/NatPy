@@ -342,7 +342,8 @@ inline StringFault scan_string(std::string_view text, int64_t& pos, std::string_
 
 // NATPY_RT_JSON_DIV128: whether `div128` exists. For the MSVC ABI, Clang leaves a 128-bit division to a compiler-rt
 // function that nothing links, so x86-64 uses the processor's own instruction, which is also the faster way elsewhere.
-#if defined(__x86_64__) && defined(__SIZEOF_INT128__)
+// ARM64EC defines `__x86_64__` too, without having the instruction.
+#if defined(__x86_64__) && !defined(__arm64ec__) && defined(__SIZEOF_INT128__)
 #define NATPY_RT_JSON_DIV128 1
 // `dividend / divisor`, which must fit in 64 bits, with its lowest bit set when there is a remainder.
 inline uint64_t div128(unsigned __int128 dividend, uint64_t divisor) noexcept {
