@@ -1,6 +1,6 @@
 # natpy-test: kind=case expect=run
 # summary: concurrent.futures -- ThreadPoolExecutor.map/submit/shutdown/`with`, Future
-#          result/exception/done (an exception keeps its class across the thread), a
+#          result/exception/done (an exception keeps its class across the thread, and every result() raises it), a
 #          result(timeout) TimeoutError on a task blocked by an Event, wait() with
 #          ALL_COMPLETED/FIRST_COMPLETED/FIRST_EXCEPTION, as_completed(), `-> None` callables
 #          (map yields Nones, a `Future[None]` annotation, `is None`/`== None` on their results),
@@ -91,6 +91,34 @@ def test_submit_result_exception_done() -> None:
         assert False
     except RuntimeError as e:
         assert str(e) == "cannot schedule new futures after shutdown"
+
+
+def test_an_error_reaches_every_handler() -> None:
+    with ThreadPoolExecutor(1) as ex:
+        bad = ex.submit(lambda: _fail_on_three(3))
+        caught = 0
+        for _ in range(3):
+            try:
+                bad.result()
+            except KeyError as e:
+                assert e is bad.exception()
+                caught += 1
+
+        # A clause that does not match passes it on.
+        try:
+            try:
+                bad.result()
+            except ValueError:
+                assert False
+        except Exception:
+            caught += 1
+
+        try:
+            bad.result()
+        except (ValueError, KeyError):
+            caught += 1
+
+    assert caught == 5
 
 
 def test_none_returning_callables() -> None:
@@ -247,6 +275,7 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_map_preserves_order, test_map_preserves_order.__name__)
     registry.add_test_method(test_map_reraises_at_the_failing_item, test_map_reraises_at_the_failing_item.__name__)
     registry.add_test_method(test_submit_result_exception_done, test_submit_result_exception_done.__name__)
+    registry.add_test_method(test_an_error_reaches_every_handler, test_an_error_reaches_every_handler.__name__)
     registry.add_test_method(test_none_returning_callables, test_none_returning_callables.__name__)
     registry.add_test_method(test_result_timeout, test_result_timeout.__name__)
     registry.add_test_method(test_wait_modes, test_wait_modes.__name__)

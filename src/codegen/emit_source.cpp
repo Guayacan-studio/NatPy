@@ -5913,7 +5913,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (!completed_flag.empty()) out << ind(indent + 1) << completed_flag << " = true;\n";
         ++idx;
         out << ind(indent) << "} catch (NatPy::rt::NatpyThrown& __natpy_thrown) {\n";
-        out << ind(indent + 1) << exc << " = std::move(__natpy_thrown.exc);\n";
+        // Copied, never moved: a std::exception_ptr (a future's result()) throws the same carrier again.
+        out << ind(indent + 1) << exc << " = __natpy_thrown.exc;\n";
         if (!signal.empty()) {
             out << ind(indent) << "} catch (const NatPy::rt::GeneratorExitSignal&) {\n";
             out << ind(indent + 1) << signal << " = std::current_exception();\n";
