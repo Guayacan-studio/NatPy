@@ -6435,10 +6435,11 @@ private:
             const std::string attr = target.string_field("attr").value();
             const AstNode& owner = target.node("value");
             const auto [module, iface] = imported_module(owner.kind() == "Name" ? get_id(owner) : "");
-            if (iface == nullptr) {
-                diagnostics_.emplace_back(Severity::Error, Stage::Check, "'" + attr + "' is not a class of a module here", target.span());
-            } else {
+            DiagnosticSink reported;
+            if (iface != nullptr) {
                 reject_missing_module_member(module, *iface, attr, target.span());
+            } else if (!resolver_.resolve(&target, reported).has_value()) {  // `cython.char` is a type of no interface
+                diagnostics_.emplace_back(Severity::Error, Stage::Check, "'" + attr + "' is not a class of a module here", target.span());
             }
         }
         if (target.kind() != "Name") return;
