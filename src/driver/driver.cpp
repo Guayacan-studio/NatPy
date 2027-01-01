@@ -24,10 +24,12 @@
 #include "../analysis/ownership_verify.h"
 #include "../analysis/refcount_elision.h"
 #include "../analysis/store_effects.h"
+#include "../codegen/coroutine_bodies.h"
 #include "../codegen/emit_header.h"
 #include "../codegen/emit_source.h"
 #include "../codegen/type_mapping.h"
 #include "../discovery/module_map.h"
+#include "../frontend/desugar_async.h"
 #include "../frontend/desugar_del.h"
 #include "../frontend/desugar_method_alias.h"
 #include "../frontend/desugar_tstring.h"
@@ -266,7 +268,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
                                                                         : natpy::frontend::AstBridge::Native,
                                           config.verbose, find_ast_dump_script(executable_path),
                                           entry.display_path);
-        // Before any desugaring: `async with` would otherwise become a plain `with`.
+        // Before any desugaring, which leaves no trace of where an `await` or an `async with` stood.
         if (!ast.has_value() || natpy::frontend::reject_unsupported_syntax(*ast, r.diagnostics)) {
             r.failed = true;
             verbose_log(config, "  S1: parse FAILED for " + dotted_name);
@@ -275,6 +277,8 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         // t-strings lower to plain `Template(...)` calls before the outline, so the
         // synthesized `import string.templatelib` joins the import graph (strings.md §9).
         natpy::frontend::desugar_template_strings(*ast);
+        // Likewise `import _async` (async.md §2).
+        natpy::frontend::desugar_async(*ast, dotted_name);
         natpy::frontend::desugar_method_aliases(*ast);
         natpy::frontend::desugar_del_targets(*ast);
         verbose_log(config, "  S2: extracting outline for " + dotted_name);
@@ -917,12 +921,19 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         hash.field(text);
         return hash.hex();
     };
+    // What C++ has two functions for (codegen/coroutine_bodies.h), which no interface file records.
+    std::map<std::string, ResolvedInterface> with_bodies;
+    if (natpy::codegen::any_async(resolved_interfaces)) {
+        with_bodies = resolved_interfaces;
+        natpy::codegen::add_coroutine_bodies(with_bodies);
+    }
+    const std::map<std::string, ResolvedInterface>& emitted_interfaces = with_bodies.empty() ? resolved_interfaces : with_bodies;
     parallel_for(indices_of(emitted_modules.size()), jobs, [&](std::size_t i) {
         const std::string& dotted_name = emitted_modules[i];
         if (reused_modules.count(dotted_name) != 0) return;  // its files are the ones the last build emitted
         verbose_log(config, "  S6: emitting " + dotted_name);
         const ModuleOutline& outline = outlines.at(dotted_name);
-        const ResolvedInterface& iface = resolved_interfaces.at(dotted_name);
+        const ResolvedInterface& iface = emitted_interfaces.at(dotted_name);
         const natpy::ir::TypedModule& typed = typed_modules.at(dotted_name);
         EmitResult& r = emit_results[i];
         // The per-class `type` descriptor definitions travel from S6a to S6b: emit_header declares them, emit_source
@@ -932,11 +943,11 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         try {
             r.header_hash = write_module_file(
                 r, natpy::codegen::module_header_relpath(dotted_name),
-                natpy::codegen::emit_header(iface, outline, resolved_interfaces, typed, line_directives,
+                natpy::codegen::emit_header(iface, outline, emitted_interfaces, typed, line_directives,
                                             &type_descriptor_defs, config.lib_name, config.forward_decl_imports));
             r.source_hash = write_module_file(
                 r, natpy::codegen::module_source_relpath(dotted_name),
-                natpy::codegen::emit_source(typed, iface, outline, resolved_interfaces, line_directives,
+                natpy::codegen::emit_source(typed, iface, outline, emitted_interfaces, line_directives,
                                             type_descriptor_defs, config.forward_decl_imports));
         } catch (const std::exception& e) {
             r.error = e.what();

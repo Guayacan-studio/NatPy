@@ -506,6 +506,7 @@ std::string cpp_storage_type(const ResolvedType& type, const std::string& curren
     // A value whose only type is `None` (`x = None` with nothing else assigned, `None or None`) is
     // held as an always-null `object | None`: that is what it prints, compares and boxes as.
     if (type.is_none_marker) return "NatPy::rt::NullableRef<NatPy::rt::object>";
+    if (is_core_type(type.id, natpy::sema::kCoroStartType)) return "NatPy::rt::CoroStart";
     if (std::optional<ResolvedType> erased = erase_enum_resolved_type(type, ctx)) {
         return cpp_storage_type(*erased, current_module, ctx);
     }
@@ -615,6 +616,7 @@ std::string cpp_param_type(const ResolvedType& type, const std::string& current_
         return cpp_param_type(*erased, current_module, ctx);
     }
     if (type.is_type_param) return cpp_storage_type(type, current_module, ctx);  // see cpp_storage_type's matching comment
+    if (is_core_type(type.id, natpy::sema::kCoroStartType)) return cpp_storage_type(type, current_module, ctx);
     // A numeric scalar and a pointer, the types of the `cython` module itself, pass by value.
     if (type.is_native_cpp && (!native_scalar_cpp_type(type).empty() || type.id.module == "cython")) {
         return cpp_storage_type(type, current_module, ctx);

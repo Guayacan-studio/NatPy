@@ -17,6 +17,7 @@
 
 #include "../codegen/cpp_text.h"
 #include "../codegen/type_mapping.h"
+#include "../frontend/desugar_async.h"
 #include "../frontend/glue_call.h"
 #include "binding.h"
 #include "instantiation_growth.h"
@@ -38,6 +39,7 @@ using natpy::frontend::AstNode;
 using natpy::frontend::AstValue;
 using natpy::frontend::NameBinding;
 using natpy::frontend::is_none_literal;
+using natpy::frontend::kAsyncModule;
 using natpy::frontend::ModuleOutline;
 using namespace natpy::ir;
 using ComparePair = TypedAnnotations::ComparePair;
@@ -6841,6 +6843,12 @@ private:
         }
     }
 
+    // What the `return` statements of `rf` give: for an `async def`, the result of the coroutine.
+    static ResolvedType body_return_type(const ResolvedFunction& rf) {
+        if (!rf.is_async || rf.is_async_generator) return rf.return_type;
+        return rf.body_returns_none() ? make_none_marker() : *rf.element_type;
+    }
+
     void walk_free_function_body(const AstNode& func_def, const ResolvedFunction& rf, const std::string& name,
                                  TypedModule& mod) {
         method_class_ = nullptr;
@@ -6884,11 +6892,11 @@ private:
         self_type_stack_.emplace_back(std::nullopt);
         receiver_name_stack_.emplace_back();
         receiver_is_classmethod_stack_.push_back(false);
-        return_type_stack_.emplace_back(rf.return_type);
+        return_type_stack_.emplace_back(body_return_type(rf));
         function_stack_.push_back(&rf);
         native_mutable_params_stack_.emplace_back();
         FunctionJumpScope jump_scope(loop_depth_, finally_loop_base_, yield_forbidden_depth_);
-        yield_type_stack_.emplace_back(rf.is_generator ? rf.element_type : std::nullopt);
+        yield_type_stack_.emplace_back(rf.yield_type());
         bind_resolved_params(func_def, &rf);
         if (has_opaque_body_decorator(func_def)) ++opaque_body_depth_;
         check_signature_bounds(rf, func_def.span());
@@ -7293,11 +7301,11 @@ private:
         receiver_name_stack_.push_back(receiver_name);
         receiver_is_classmethod_stack_.push_back(rf.is_classmethod);
         bind_resolved_params(func_def, &rf);
-        return_type_stack_.emplace_back(rf.return_type);
+        return_type_stack_.emplace_back(body_return_type(rf));
         function_stack_.push_back(&rf);
         native_mutable_params_stack_.emplace_back();
         FunctionJumpScope jump_scope(loop_depth_, finally_loop_base_, yield_forbidden_depth_);
-        yield_type_stack_.emplace_back(rf.is_generator ? rf.element_type : std::nullopt);
+        yield_type_stack_.emplace_back(rf.yield_type());
         {
             std::set<std::string> globals;
             collect_declared_names(func_def.list("body"), NameBinding::Global, globals);
@@ -7538,20 +7546,26 @@ private:
             if (const std::optional<bool> is_with = stmt.bool_field("__natpy_with_marker"); is_with.value_or(false)) {
                 std::string cm_name = stmt.string_field("__natpy_with_cm_name").value_or("");
                 std::optional<ResolvedType> cm_type = lookup_local(cm_name);
+                const bool async = stmt.int_field(natpy::frontend::kIsAsyncField).value_or(0) != 0;
                 bool declares_both = false;
                 if (cm_type.has_value()) {
                     if (const ClassInterface* ci = find_class_interface(cm_type->id)) {
-                        const ResolvedFunction* exit_fn = find_method_in_class_or_bases(*ci, "__exit__");
-                        declares_both = find_method_in_class_or_bases(*ci, "__enter__") != nullptr && exit_fn != nullptr;
-                        if (exit_fn != nullptr) node.annotations.with_exit_returns_none = exit_fn->returns_none;
+                        const ResolvedFunction* exit_fn = find_method_in_class_or_bases(*ci, async ? "__aexit__" : "__exit__");
+                        declares_both =
+                            find_method_in_class_or_bases(*ci, async ? "__aenter__" : "__enter__") != nullptr && exit_fn != nullptr;
+                        if (exit_fn != nullptr) {
+                            node.annotations.with_exit_returns_none =
+                                exit_fn->is_async ? exit_fn->body_returns_none() : exit_fn->returns_none;
+                        }
                     }
                 }
                 if (!declares_both) {
                     diagnostics_.emplace_back(
                         Severity::Error, Stage::Check,
-                        "'with' statement target" +
+                        std::string(async ? "'async with'" : "'with'") + " statement target" +
                             (cm_type.has_value() ? " of type '" + cm_type->id.name + "'" : "") +
-                            " must declare both '__enter__' and '__exit__' (dunder-methods.md §9)",
+                            (async ? " must declare both '__aenter__' and '__aexit__' (async.md §6)"
+                                   : " must declare both '__enter__' and '__exit__' (dunder-methods.md §9)"),
                         stmt.span());
                 }
             }
@@ -12227,6 +12241,10 @@ private:
         // an `-> object` signature (plan-properties.md Phase C).
         std::optional<ResolvedType> nested_return;
         if (const AstNode* returns = stmt.child("returns")) nested_return = resolver_.resolve(returns, diagnostics_);
+        if (stmt.has(natpy::frontend::kIsAsyncField) && nested_return.has_value()) {  // the body returns what an `await` gives
+            const TypeId result = nested_return->id.args[0];
+            nested_return = result == none_value_type_id() ? make_none_marker() : type_from_id(result);
+        }
         return_type_stack_.emplace_back(nested_return);
         yield_type_stack_.emplace_back(std::nullopt);
         FunctionJumpScope jump_scope(loop_depth_, finally_loop_base_, yield_forbidden_depth_);
@@ -12339,6 +12357,8 @@ private:
         node.ast = &expr;
         node.span = expr.span();
         const std::string& k = expr.kind();
+        if (expr.has(natpy::frontend::kAsyncItemsField) && settle_async_items(expr)) return type_expr(expr);
+        if (expr.has(natpy::frontend::kGatherField)) settle_gather(expr);
         if (may_run_user_code(expr, is_store)) ++narrow_effects_;
 
         if (k == "Constant") {
@@ -12708,6 +12728,12 @@ private:
                       "yield y') is not supported, NatPy generators do not implement .send()",
                 expr.span());
             node.kind = TypedNodeKind::Other;
+        } else if (k == "Await") {
+            node.kind = TypedNodeKind::Await;
+            TypedNode awaited = type_expr(expr.node("value"));
+            node.type = awaited_type(awaited, expr.span());
+            node.children.push_back(std::move(awaited));
+            ++narrow_effects_;
         } else if (k == "NamedExpr") {
             // `(name := value)` -- Python's grammar only ever allows a bare
             // Name as the walrus target, so `target` below is always a Name
@@ -12976,8 +13002,6 @@ private:
             {"globals", "there are no runtime namespaces to reflect over"},
             {"locals", "there are no runtime namespaces to reflect over"},
             {"__import__", "imports are resolved at compile time"},
-            {"aiter", "async iteration is not implemented"},
-            {"anext", "async iteration is not implemented"},
             {"breakpoint", "there is no interactive debugger hook"},
             {"help", "there is no interactive help system"},
             {"input", "interactive input is not implemented"},
@@ -12988,10 +13012,7 @@ private:
              "NotImplemented -- return the result (False from '__eq__' for an unrelated type) or raise TypeError"},
             {"exit", "use sys.exit or return from __main__"},
             {"quit", "use sys.exit or return from __main__"},
-            {"ExceptionGroup", "exception groups (and `except*`) are not supported"},
-            {"BaseExceptionGroup", "exception groups (and `except*`) are not supported"},
             {"KeyboardInterrupt", "there is no BaseException hierarchy; no signal is delivered as an exception"},
-            {"StopAsyncIteration", "async iteration is not implemented"},
             {"EnvironmentError", "it is an alias of OSError: use OSError"},
             {"IOError", "it is an alias of OSError: use OSError"},
             {"BlockingIOError", "this OSError subclass is not provided: catch OSError"},
@@ -16436,7 +16457,8 @@ private:
             infer_call_type_param_bindings(fn, node, *node.annotations.call_binding);
         const bool defaulted = std::all_of(fn.type_params.begin(), fn.type_params.end(),
                                            [](const ResolvedTypeParam& tp) { return tp.default_value.has_value(); });
-        if (bindings.empty() && (fn.is_generator || defaulted || mentions_type_param(fn.return_type.id))) return std::nullopt;
+        // An `async def` is its own: what no argument says does not come from where the result of an `await` goes.
+        if (bindings.empty() && !fn.is_async && (fn.is_generator || defaulted || mentions_type_param(fn.return_type.id))) return std::nullopt;
         std::vector<TypeId> concrete_args;
         concrete_args.reserve(fn.type_params.size());
         // Every parameter bound from an argument (or carrying a declared
@@ -17532,6 +17554,8 @@ private:
                                       receiver_id);
         }
         node.annotations.never_returns = fn.is_noreturn;
+        // A method with type parameters that subclasses redefine is reached through the slot of its plain form.
+        node.annotations.calls_async = fn.is_async && !fn.is_async_generator && !fn.dispatches && !fn.has_static_slot;
         if (!fn.overloads.empty()) {
             std::optional<size_t> chosen = select_overload(fn, expr, pos_ast, kw_args);
             if (!chosen.has_value()) return std::nullopt;
@@ -17593,6 +17617,99 @@ private:
             open_calls_.insert_or_assign(&expr, fn);
         }
         return fn.return_type;
+    }
+
+    // `_Pulled(ITER.__aiter__())`: an async generator gives its items itself, so the whole becomes ITER (async.md §7). True
+    // once `call` is ITER.
+    bool settle_async_items(const AstNode& call) {
+        const AstNode& source = call.list("args")[0].as_node().node("func").node("value");
+        const std::optional<ResolvedType> type = type_ahead(source);
+        if (!type.has_value()) return false;
+        if (type->nullable || type->is_generator || type->is_none_marker ||
+            !find_base_instantiation(type->id, kAsyncModule, "AsyncIterable").has_value()) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "'async for' needs an object with an '__aiter__', and '" + shown_type(*type) +
+                                          "' has none (async.md §7)",
+                                      source.span());
+            return false;
+        }
+        // Each overload of a function types this one tree, and ITER may be another type in the next.
+        if (type->id.name != "_AsyncGenerator" || function_stack_.back()->is_overload) return false;
+        AstNode& whole = const_cast<AstNode&>(call);
+        AstNode inner = std::move(const_cast<AstNode&>(source));
+        whole = std::move(inner);
+        return true;
+    }
+
+    // The type of `expr`, which is typed again where it belongs: nothing is reported.
+    std::optional<ResolvedType> type_ahead(const AstNode& expr) {
+        const size_t reported = diagnostics_.size();
+        std::optional<ResolvedType> type = type_expr(expr).type;
+        const bool failed = diagnostics_.size() != reported;
+        diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(reported), diagnostics_.end());
+        return failed ? std::nullopt : type;
+    }
+
+    // `asyncio.gather(a, b)`: a `list[T]` where every awaitable gives a `T`, and otherwise a tuple, by the function of
+    // asyncio.py for so many (async.md §10).
+    void settle_gather(const AstNode& call) {
+        constexpr size_t kMost = 8;
+        for (const AstNode& k : call.nodes("keywords")) {
+            if (k.string_field("arg") != "return_exceptions") continue;
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "'return_exceptions' decides the type of the result: write True or False here (async.md §10)",
+                                      k.node("value").span());
+        }
+        const natpy::frontend::NodeRange args = call.nodes("args");
+        std::vector<TypeId> results;
+        for (const AstNode& arg : args) {
+            if (arg.kind() == "Starred") return;
+            const std::optional<ResolvedType> type = type_ahead(arg);
+            const std::optional<TypeId> base = type.has_value() && !type->nullable && !type->is_generator
+                                                   ? find_base_instantiation(type->id, kAsyncModule, "Awaitable")
+                                                   : std::nullopt;
+            if (!base.has_value()) return;  // the call itself reports it
+            results.push_back(base->args[0]);
+        }
+        const bool same = std::all_of(results.begin(), results.end(), [&](const TypeId& r) { return same_slots(r, results[0]); });
+        if (!same && results.size() > kMost) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "'gather' takes at most " + std::to_string(kMost) +
+                                          " awaitables whose results have different types; gather them in groups (async.md §10)",
+                                      call.span());
+            return;
+        }
+        AstNode& func = const_cast<AstNode&>(call).field("func").as_node_mutable();
+        const std::string name = same ? "gather" : "_gather" + std::to_string(results.size());
+        if (gathers_.emplace(&call, name).first->second != name) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "this 'gather' gives a list in one overload of the function and a tuple in another: gather in a "
+                                      "function of each overload (async.md §10)",
+                                      call.span());
+        }
+        func.field("attr") = AstValue(name);
+    }
+    std::map<const AstNode*, std::string> gathers_;
+
+    // The result of `await operand` (async.md §4): the `T` of its `Awaitable[T]`. nullopt once reported.
+    std::optional<ResolvedType> awaited_type(TypedNode& operand, const SourceSpan& span) {
+        if (!operand.type.has_value()) return std::nullopt;
+        const ResolvedType& t = *operand.type;
+        const auto refuse = [&](const std::string& why) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check, why, span);
+            return std::nullopt;
+        };
+        if (t.is_none_marker) return refuse("None cannot be awaited: what is called here is no 'async def'");
+        if (t.nullable) {
+            return refuse("'" + shown_type(t) + "' may be None here: compare it with None before 'await' (nullability.md §4)");
+        }
+        const std::optional<TypeId> base =
+            t.is_generator || t.is_native_cpp ? std::nullopt
+                                              : find_base_instantiation(t.id, kAsyncModule, "Awaitable");
+        if (!base.has_value()) return refuse("'" + shown_type(t) + "' is not awaitable: it has no '__await__' (async.md §4)");
+        operand.annotations.awaited_directly = operand.annotations.calls_async;
+        if (base->args[0].module == "builtins" && base->args[0].name == "_NoneType") return make_none_marker();
+        return type_from_id(base->args[0]);
     }
 
     // A call on a `Callable[[Args...], R]`-typed *field* (not a method) --

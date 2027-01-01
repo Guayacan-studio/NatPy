@@ -2099,7 +2099,7 @@ void compute_loop_safe(std::map<std::string, TypedModule>& typed_modules, Interf
     for (auto& [module_name, tm] : typed_modules) {
         for (auto& [qname, tfb] : tm.functions) {
             ResolvedFunction& rf = function_of(interfaces, tm.dotted_name + "::" + qname);
-            rf.loop_safe = !rf.is_generator && !rf.is_abstract && !rf.is_lru_cached && rf.type_params.empty() &&
+            rf.loop_safe = !rf.suspends() && !rf.is_abstract && !rf.is_lru_cached && rf.type_params.empty() &&
                            rf.name != "__init__" && rf.name != "__del__" &&
                            (rf.returns_none || value_ok(rf.return_type)) &&
                            std::all_of(rf.params.begin(), rf.params.end(), [&](const natpy::sema::ResolvedParam& p) {
@@ -2641,7 +2641,7 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
             std::vector<std::pair<std::string, TypedNode*>> param_reads;
             int moves = insert_moves(cfg, live, tfb, types, patterns.borrows(), moved_vars, param_reads);
             std::unordered_set<std::string> cursor_sources;
-            int cursors = insert_cursors(cfg, types, narrowed, moved_vars, rf.is_generator, cursor_sources);
+            int cursors = insert_cursors(cfg, types, narrowed, moved_vars, rf.suspends(), cursor_sources);
             for (auto& [param, read] : param_reads) {
                 if (cursor_sources.count(param) == 0) param_moves.push_back({read, tm.dotted_name, qname, param});
             }
@@ -2656,7 +2656,7 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
             // Phase 5: a read of a frame-bound local through a NullableRef may dereference it without the
             // retaining `unwrap()` (see mark_deref_borrow_reads). A generator keeps its locals in the coroutine
             // frame and a suspension inside the full-expression would outlive the raw pointer, so it is out.
-            if (!rf.is_generator) {
+            if (!rf.suspends()) {
                 std::unordered_set<std::string> walrus;
                 for (const TypedNode& stmt : tfb.body.children) {
                     collect_walrus_targets(*stmt.ast, walrus);
@@ -2683,7 +2683,7 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
             // An overload's parameters are one C++ overload's of several sharing a
             // name; borrowing is keyed by name, so every overload stays Owned.
             // A generator's frame outlives the call that created it: a borrowed `T*` would dangle.
-            if (rf.is_overload || rf.is_generator || !is_eligible_fn(rf, owner, interfaces) ||
+            if (rf.is_overload || rf.suspends() || !is_eligible_fn(rf, owner, interfaces) ||
                 address_taken->methods.count(key) != 0 ||
                 (owner == nullptr && address_taken->free_functions.count(qname) != 0)) {
                 continue;

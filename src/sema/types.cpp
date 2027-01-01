@@ -1,5 +1,7 @@
 #include "types.h"
 
+#include "../frontend/desugar_async.h"
+
 #include <algorithm>
 #include <functional>
 #include <map>
@@ -1101,7 +1103,14 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
         }
         args.push_back(r->is_none_marker && form != "Callable" ? TypeId{"builtins", "_NoneType", {}} : r->id);
     };
-    if (slice.kind() == "Tuple") {
+    // `Coroutine[Any, Any, T]` and `AsyncGenerator[T, None]`, CPython's spellings: nothing is sent into one here, so the
+    // class has one argument (async.md §3).
+    const bool is_async = origin.first == natpy::frontend::kAsyncModule;
+    if (is_async && origin.second == "Coroutine" && elts.size() == 3) {
+        push_arg(elts[2].as_node());
+    } else if (is_async && origin.second == "AsyncGenerator" && elts.size() == 2) {
+        push_arg(elts[0].as_node());
+    } else if (slice.kind() == "Tuple") {
         for (const AstNode& elt : slice.nodes("elts")) push_arg(elt);
     } else {
         push_arg(slice);

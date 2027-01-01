@@ -1,5 +1,7 @@
 #include "outline.h"
 
+#include "desugar_async.h"
+
 #include "canonical_markers.h"
 #include "desugar_enum_cls.h"
 #include "desugar_literal.h"
@@ -549,7 +551,10 @@ FunctionSig extract_function_sig(const AstNode& func_def, const std::set<std::st
         }
     }
     sig.return_type = func_def.child("returns");
-    sig.is_generator = function_body_contains_yield(func_def);
+    sig.is_async = is_async_def(func_def);
+    const bool yields = function_body_contains_yield(func_def);
+    sig.is_generator = yields && !sig.is_async;
+    sig.is_async_generator = yields && sig.is_async;
     for (const AstNode& v : func_def.nodes("body")) {
         collect_super_calls(v, sig.super_calls);
     }

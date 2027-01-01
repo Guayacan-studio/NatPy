@@ -34,7 +34,7 @@ inline bool is_stub_body(const ir::TypedNode& block) {
 }
 // Whether that body raises NotImplementedError: a function that returns a value has none to return at its end.
 inline bool stub_body_raises(const sema::ResolvedFunction& rf, const ir::TypedNode& block) {
-    return !rf.returns_none && !rf.is_generator && is_stub_body(block);
+    return !rf.body_returns_none() && is_stub_body(block);
 }
 
 // `waves` is the import graph's topological order; a module of `typed_modules` reads every module it imports

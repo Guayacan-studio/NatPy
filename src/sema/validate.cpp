@@ -90,8 +90,14 @@ void check_value_type_property_getter_only(const ModuleOutline& outline, Diagnos
 // first parameter -- positional, like CPython's self/cls convention, not a
 // reserved name) must carry a type annotation (S5's own contract:
 // "parameters are not inferred").
-void check_params(const std::vector<Param>& params, bool has_receiver, TypeResolver& resolver,
-                   DiagnosticSink& diagnostics) {
+void check_params(const std::vector<Param>& params, bool has_receiver, const std::vector<natpy::frontend::TypeParamInfo>& own,
+                   TypeResolver& resolver, DiagnosticSink& diagnostics) {
+    // `def f[T = None](x: T = None)`: a call without `x` has no other T than None.
+    const auto defaults_to_none = [&](const ResolvedType& type) {
+        return type.is_type_param && std::any_of(own.begin(), own.end(), [&](const natpy::frontend::TypeParamInfo& p) {
+                   return p.name == type.id.name && p.default_value != nullptr && is_none_literal(*p.default_value);
+               });
+    };
     for (size_t i = 0; i < params.size(); ++i) {
         const Param& param = params[i];
         if (i == 0 && has_receiver) continue;
@@ -111,7 +117,7 @@ void check_params(const std::vector<Param>& params, bool has_receiver, TypeResol
         DiagnosticSink scratch;  // don't double-report "unresolved type" here; resolve_interface's own
                                   // signature computation already reports that once.
         std::optional<ResolvedType> resolved = resolver.resolve(param.type, scratch);
-        if (!resolved.has_value() || resolved->nullable || resolved->is_none_marker) continue;
+        if (!resolved.has_value() || resolved->nullable || resolved->is_none_marker || defaults_to_none(*resolved)) continue;
 
         const std::string type = type_id_display(resolved->id, /*with_nullable=*/false);
         diagnostics.emplace_back(Severity::Error, Stage::Resolve,
@@ -133,13 +139,13 @@ void check_all_functions(const ModuleOutline& outline, TypeResolver& resolver, D
     };
     for (const FunctionSig& fn : outline.functions) {
         activate(fn.type_params, {});
-        check_params(fn.params, /*has_receiver=*/false, resolver, diagnostics);
+        check_params(fn.params, /*has_receiver=*/false, fn.type_params, resolver, diagnostics);
     }
     for (const ClassDecl& cls : outline.classes) {
         for (const FunctionSig& method : cls.methods) {
             bool has_receiver = !method.is_static;
             activate(method.type_params, cls.type_params);
-            check_params(method.params, has_receiver, resolver, diagnostics);
+            check_params(method.params, has_receiver, method.type_params, resolver, diagnostics);
         }
     }
     resolver.clear_active_type_params();

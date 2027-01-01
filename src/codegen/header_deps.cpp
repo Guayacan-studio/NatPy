@@ -403,7 +403,7 @@ public:
             (void)name;
             const bool header_body = !fn.type_params.empty() || fn.is_inline;
             signature(fn, header_body);
-            if (header_body) {
+            if (header_body && !fn.is_coroutine_body) {  // whose statements are those of its function
                 // An overloaded function has a body per signature, and none of its own.
                 if (fn.overloads.empty()) closure_.body(typed_.functions.at(fn.name));
                 for (const ResolvedFunction& ov : fn.overloads) {

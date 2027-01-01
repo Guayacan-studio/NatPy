@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "../diagnostics/diagnostic.h"
+#include "../frontend/desugar_async.h"
 #include "../frontend/ast.h"
 #include "../frontend/glue_call.h"
 #include "../ir/typed_ir.h"
@@ -862,6 +863,7 @@ private:
             nested.run();
             // A nested def returning a value must not fall off its end either (check_definite_assignment).
             const AstNode* returns = n.child("returns");  // none: it returns nothing
+            if (n.has(natpy::frontend::kIsAsyncField)) returns = &returns->node("slice");  // `_Coroutine[T]`
             if (nested.end_reachable() && returns != nullptr && !natpy::frontend::is_none_literal(*returns)) {
                 shared_.missing_returns.push_back(&n);
             }
@@ -1097,7 +1099,7 @@ bool check_definite_assignment(TypedModule& typed, const std::map<std::string, R
                                          rf->span);
                 ok = false;
             }
-        } else if (!rf->returns_none && !rf->is_generator && !rf->is_overload &&
+        } else if (!rf->body_returns_none() && !rf->is_overload &&
                    !((rf->is_abstract || (owner != nullptr && owner->is_protocol)) && is_stub_body(tfb.body)) &&
                    analyzer.end_reachable()) {
             diagnostics.emplace_back(Severity::Error, Stage::Check,

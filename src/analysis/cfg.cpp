@@ -528,6 +528,11 @@ private:
             emit_reads(b, expr->child("slice"), ReadRole::Plain);
             return;
         }
+        if (k == "Await") {
+            emit_reads(b, expr->child("value"), ReadRole::Plain);
+            wire_exception_edges(b);
+            return;
+        }
         if (k == "Yield") {
             // The consumer gets the value: a last use gives it up, and it leaves the frame.
             emit_reads(b, expr->child("value"), ReadRole::StoreRHS);

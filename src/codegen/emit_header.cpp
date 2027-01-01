@@ -324,6 +324,10 @@ std::string render_return_type(const ResolvedFunction& fn, const std::string& cu
         ResolvedType elem = fn.element_type.value_or(ResolvedType{TypeId{"", "object", {}}, TypeCategory::Reference});
         return "NatPy::rt::GeneratorImpl<" + cpp_storage_type(elem, current_module, ctx) + ">";
     }
+    if (fn.is_coroutine_body) {
+        return std::string(fn.is_async_generator ? "NatPy::rt::AsyncGeneratorImpl<" : "NatPy::rt::CoroutineImpl<") +
+               cpp_storage_type(*fn.element_type, current_module, ctx) + ">";
+    }
     if (fn.returns_none) return "void";
     return cpp_storage_type(fn.return_type, current_module, ctx);
 }

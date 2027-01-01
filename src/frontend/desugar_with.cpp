@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "ast_build.h"
+#include "desugar_async.h"
 
 namespace natpy::frontend {
 
@@ -55,6 +56,18 @@ public:
 
 private:
     size_t counter_ = 0;
+    bool is_async_ = false;  // the statement being rewritten is an `async with`
+
+    // `cm.__enter__(args)`, or `await cm.__aenter__(args)`; `name` is "enter" or "exit".
+    AstNode protocol_call(const std::string& cm, const std::string& name, std::vector<AstValue> args, const SourceSpan& span) const {
+        const std::string method = (is_async_ ? "__a" : "__") + name + "__";
+        AstNode call = make_call(node_val(make_attribute(node_val(make_name(cm, "Load", span)), method, "Load", span)),
+                                 std::move(args), span);
+        if (!is_async_) return call;
+        AstNode await("Await", span);
+        await.set_field("value", node_val(std::move(call)));
+        return await;
+    }
 
     std::string fresh(const std::string& prefix) { return prefix + std::to_string(counter_++); }
 
@@ -76,6 +89,7 @@ private:
                 continue;
             }
             const SourceSpan span = stmt.span();
+            is_async_ = stmt.int_field(kIsAsyncField).value_or(0) != 0;
             for (AstValue& replacement : build_with_chain(stmt.field("items").as_list_mutable(), 0,
                                                           std::move(stmt.field("body").as_list_mutable()), span)) {
                 out.push_back(std::move(replacement));
@@ -130,9 +144,7 @@ private:
             node_val(make_assign(node_val(make_name(cm, "Store", span)), std::move(context_expr), span)));
 
         // NAME = __with_cm_N.__enter__()  /  __with_cm_N.__enter__()
-        AstNode enter_call =
-            make_call(node_val(make_attribute(node_val(make_name(cm, "Load", span)), "__enter__", "Load", span)),
-                      {}, span);
+        AstNode enter_call = protocol_call(cm, "enter", {}, span);
         if (optional_vars.is_node()) {
             out.push_back(node_val(make_assign(std::move(optional_vars), node_val(std::move(enter_call)), span)));
         } else {
@@ -153,9 +165,7 @@ private:
             node_val(make_call(node_val(make_name("type", "Load", span)), std::move(type_call_args), span)));
         exit_exc_args.push_back(node_val(make_name(exc, "Load", span)));
         exit_exc_args.push_back(node_val(make_constant(AstValue(), span)));
-        AstNode exit_exc_call =
-            make_call(node_val(make_attribute(node_val(make_name(cm, "Load", span)), "__exit__", "Load", span)),
-                      std::move(exit_exc_args), span);
+        AstNode exit_exc_call = protocol_call(cm, "exit", std::move(exit_exc_args), span);
         std::vector<AstValue> raise_body;
         raise_body.push_back(node_val(make_bare_raise(span)));
         AstNode if_not_exit =
@@ -176,9 +186,7 @@ private:
         exit_clean_args.push_back(node_val(make_constant(AstValue(), span)));
         exit_clean_args.push_back(node_val(make_constant(AstValue(), span)));
         exit_clean_args.push_back(node_val(make_constant(AstValue(), span)));
-        AstNode exit_clean_call =
-            make_call(node_val(make_attribute(node_val(make_name(cm, "Load", span)), "__exit__", "Load", span)),
-                      std::move(exit_clean_args), span);
+        AstNode exit_clean_call = protocol_call(cm, "exit", std::move(exit_clean_args), span);
         std::vector<AstValue> clean_if_body;
         clean_if_body.push_back(node_val(make_expr_stmt(node_val(std::move(exit_clean_call)), span)));
         std::vector<AstValue> finalbody;
@@ -187,6 +195,7 @@ private:
 
         AstNode try_node = make_try(std::move(body), std::move(handlers), std::move(finalbody), span);
         try_node.set_field(kWithMarkerField, AstValue(true));
+        if (is_async_) try_node.set_field(kIsAsyncField, AstValue(int64_t{1}));
         try_node.set_field(kWithCmNameField, AstValue(cm));
         out.push_back(node_val(std::move(try_node)));
 

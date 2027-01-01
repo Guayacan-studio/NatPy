@@ -207,6 +207,9 @@ enum class TypedNodeKind {
                 // Python). See checker.cpp's type_expr and emit_source.cpp's
                 // emit_named_expr.
 
+    Await,  // `await <expr>` (async.md §4); children = [the awaitable]. `type` is its result, the None marker for
+            // an awaitable of None.
+
     Other,  // anything not modeled above; `ast` still points at the real node
 };
 
@@ -395,6 +398,10 @@ struct TypedAnnotations {
     // Try node from a desugared `with`: the context manager's `__exit__` is declared `-> None`,
     // so it can never swallow an exception.
     bool with_exit_returns_none = false;
+    // A Call bound to an `async def`, whose coroutine starts inside an `await` of it; and the operand of one
+    // (`awaited_directly`), for which no Coroutine object is made (async.md §4).
+    bool calls_async = false;
+    bool awaited_directly = false;
     std::optional<CallBindingPlan> call_binding;
     // A call of a nested `def` bound by parameter (control-flow.md §2): per parameter in declaration order, its
     // name and the index of its argument among the call's children, or nullopt when it takes the default the

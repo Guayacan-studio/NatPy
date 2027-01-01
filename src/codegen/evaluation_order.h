@@ -105,6 +105,9 @@ bool reads_length(const natpy::ir::TypedNode& call);
 bool is_super_zero_arg_call_ast(const natpy::frontend::AstNode* expr);
 
 // Whether a container display carries a PEP 448 `*src`/`**src` entry (checker.cpp's Unpack nodes, collections.md §10).
+// Whether evaluating `n` awaits.
+bool contains_await(const natpy::ir::TypedNode& n);
+
 bool display_has_unpack(const natpy::ir::TypedNode& node);
 
 // The strings `a`, `b`, `c`, ... of `a + b + c + ...`, which is built in one go; empty when `n` is no sum of plain `str`s.
