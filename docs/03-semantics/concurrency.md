@@ -10,10 +10,10 @@
 
 A `threading.Thread` is a real operating-system thread: `start()` spawns a
 `std::thread` whose body invokes the thread object's virtual `run()`
-method. There is no green-thread / coroutine scheduler. Generators lower to
-C++20 coroutines ([control-flow.md §3](control-flow.md)), but that is a
-suspendable-iterator mechanism, not a concurrency runtime, and is
-unrelated to this model.
+method. Many tasks on one thread, which give each other control at an `await`, are
+`asyncio`'s ([async.md](async.md)): its loop runs on whichever thread starts
+it, `asyncio.to_thread` hands work to the threads of this model, and
+`call_soon_threadsafe` is how one of them reaches a loop.
 
 | Python | C++ backing |
 |---|---|

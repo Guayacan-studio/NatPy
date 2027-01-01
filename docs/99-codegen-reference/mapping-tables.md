@@ -248,6 +248,19 @@ excN = natpy_translate_foreign(); }` (a foreign C++ exception becomes the NatPy 
 | `yield`/`yield from` in an `except:`/`finally:` body (generator) | compile error -- rejected at check time (control-flow.md §3a) |
 | `yield` in the `try:` body of a `finally` / bare-`except:` try | `co_yield NatPy::rt::natpy_protected_yield(e)` (resumed with `GeneratorExitSignal` on close) |
 
+### `async` / `await` ([async.md](../03-semantics/async.md))
+
+| Python | C++ |
+|---|---|
+| `async def f(x: int) -> T` | `Ref<_Coroutine<T>> f(int64_t x)`, which makes the object, and `CoroutineImpl<T> __natpy_coro_f(CoroStart, int64_t x)`, the body |
+| `async def g() -> AsyncIterator[T]` with a `yield` | the same with `_AsyncGenerator<T>` and `AsyncGeneratorImpl<T>` |
+| `return e` / `yield e` in one | `co_return e;` / `co_yield e;` |
+| `await f(x)` | `(co_await __natpy_coro_f(CoroStart::Now, x))`; `o.m(x)` on a receiver that outlives it: `CoroStart::NowBorrowed` |
+| `await c`, any other awaitable | `(co_await c->__natpy_coro___await__(CoroStart::Now))`, `co_await` of the coroutine that a `_Coroutine<T>` holds |
+| `async with E as x:` | the `with` of `__aenter__` / `__aexit__`, each awaited |
+| `async for x in E:` | `while (co_await it->...) { ... }` over `_natpy_next()` of an async generator, or `__anext__` through `_Pulled` |
+| `asyncio.gather(a, b)` | `gather(...)` for one result type, `_gather2(...)` for several |
+
 ## 7. Modules reference
 
 | User source | Transpiled C++ |

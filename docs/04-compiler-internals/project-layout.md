@@ -171,6 +171,7 @@ NatPy/
 │   │   ├── json.{h,cpp}         #   the JSON reader of the AST dump
 │   │   ├── ast.{h,cpp}          #   thin views over the resulting AST
 │   │   ├── unsupported_syntax.{h,cpp} # rejects syntax NatPy has no lowering for (right after S1)
+│   │   ├── desugar_async.{h,cpp} #  `async def`, `async for` and `async with` in plain terms (async.md §2)
 │   │   ├── desugar_del / desugar_enum_cls / desugar_literal / desugar_method_alias / desugar_tstring / desugar_with / desugar_yield_from.{h,cpp}
 │   │   │                        #   AST-level lowerings of t-strings, `with` and `yield from`
 │   │   ├── canonical_markers.{h,cpp} # compiler decorators and dataclasses.field resolved through the imports

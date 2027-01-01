@@ -149,13 +149,17 @@ The document map:
   `with`/`__enter__`/`__exit__`), the dunders excluded from the language
   because they need dynamic/reflective behavior NatPy's static model can't
   provide (descriptors, `__getattr__`/`__setattr__`, pickle/copy, generics
-  introspection), and the ones deferred behind an unimplemented prerequisite
-  (async dunders).
+  introspection), and where those of async and pattern matching are specified.
 - [`docs/03-semantics/control-flow.md`](docs/03-semantics/control-flow.md) —
   range-based `for` loops, by-value-only lambda/closure capture (mutate-
   after-capture and self-recursive nested closures are compile errors),
   nested `def`, list/dict/set comprehensions, and function-scoped locals,
   the walrus and loop/`try` `else:` clauses across C++ block scopes.
+- [`docs/03-semantics/async.md`](docs/03-semantics/async.md) —
+  `async`/`await` and `asyncio`: the rewriting before S2 (`src/frontend/desugar_async.cpp`), the two C++ functions of an
+  `async def` (`src/codegen/coroutine_bodies.h`), the coroutines and their driver (`natpy_rt/async.h`, outside
+  `natpy.h` and the PCH), async generators, the event loop in CPython's order, `gather` typed by its arguments, cancellation,
+  threads, and `loop.run_hosted` for user interfaces and the browser.
 - [`docs/03-semantics/concurrency.md`](docs/03-semantics/concurrency.md) —
   native OS threads (`threading.Thread` → `std::thread`; `Lock`/`RLock`/
   `Event`/`Condition`/`Semaphore`/`Barrier` → the matching C++ primitives),
@@ -761,6 +765,21 @@ files; this list exists so agents can spot them quickly:
   error, where CPython reads and assigns the module variable (control-flow.md §2a)
 - **No GIL** — `threading.Thread` is a real `std::thread` and Python code runs
   in genuine parallel, unlike CPython's GIL-serialized threads (concurrency.md)
+- **A coroutine that is called and not awaited is a compile error** as a statement (`f()`) or a condition, where CPython
+  warns when it runs (async.md §3)
+- **`asyncio.gather` gives a tuple when its results have different types** (at most 8 awaitables), and a `list` when they
+  have one; `return_exceptions=True` gives a `list[object | None]` and has to be a literal (async.md §10)
+- **`asyncio.CancelledError` derives from `Exception`**, and an `except Exception` of a module that uses async lets it pass, as
+  CPython's does; in a module without async it catches it (async.md §11)
+- **`ExceptionGroup` is a plain class without `except*`** -- loop over `e.exceptions` (async.md §11)
+- **The callables given to an event loop, `asyncio.to_thread` and `run_in_executor` take no arguments**, an exception handler
+  is `handler(loop, message, exception)`, and `current_task()` / `all_tasks()` give tasks without their result type (async.md §9)
+- **An async generator left half-way by an exception is closed when its event loop ends**, not when its last reference goes;
+  `break` and `return` close it as CPython does, and `aclose()` at once (async.md §7)
+- **Asynchronous generator expressions, nested async generators and decorators whose wrapper is an `async def` are compile
+  errors** (async.md §3, §8)
+- **`asyncio.run` raises `RuntimeError` in a browser page once it would have to wait** -- `loop.run_hosted()`, which CPython has
+  not, runs the loop on the page (async.md §14)
 - **`ThreadPoolExecutor.submit` takes a zero-argument callable and `map` a single
   iterable** -- bind arguments with a lambda or `functools.partial`, `zip` several
   iterables (concurrency.md §6)

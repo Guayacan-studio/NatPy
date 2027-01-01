@@ -1,10 +1,11 @@
 # The program `scons web_smoke` compiles for the browser target (`web-wasm32`) and runs under Node: what a
 # WebAssembly build can get wrong without failing to compile -- the exception model every object has to share, the C
-# source archived into the stdlib bundle, generators, the in-memory file system -- checked by the program itself.
-# `__main__` is the entry point of a NatPy program; under CPython, `python -c "import smoke; smoke.__main__()"`
-# runs the same checks.
+# source archived into the stdlib bundle, generators, the in-memory file system, an event loop that the page's drives
+# (async.md §14, which CPython has not) -- checked by the program itself. Its last line comes from that loop, after
+# `__main__` returned.
 from __future__ import annotations
 
+import asyncio
 import zlib
 from dataclasses import dataclass
 from io import open
@@ -55,6 +56,32 @@ def squares(limit: int) -> Iterator[int]:
         n += 1
 
 
+async def turns(n: int) -> int:
+    for _ in range(n):
+        await asyncio.sleep(0)
+    return n
+
+
+async def tasks() -> None:
+    assert await asyncio.gather(turns(3), turns(1)) == [3, 1]
+    try:
+        async with asyncio.TaskGroup() as group:
+            group.create_task(turns(100))
+            checked_div(1, 0)
+    except ExceptionGroup as errors:
+        assert str(errors.exceptions[0]) == "division by zero"
+
+
+async def on_the_page(loop: asyncio.AbstractEventLoop) -> None:
+    start = loop.time()
+    await asyncio.sleep(0.02)
+    assert loop.time() - start >= 0.015
+    done: asyncio.Future[int] = loop.create_future()
+    loop.call_later(0.005, lambda: done.set_result(7))
+    assert await asyncio.wait_for(done, 5) == 7
+    print("web smoke: ok")
+
+
 def __main__() -> int:
     assert unwinding() == ["finally", "division by zero", "index", "key"]
 
@@ -87,5 +114,14 @@ def __main__() -> int:
     with open("smoke.txt", encoding="utf-8") as handle:
         assert handle.read() == "line\n"
 
-    print("web smoke: ok")
+    asyncio.run(tasks())
+    try:
+        asyncio.run(asyncio.sleep(0.01))
+        assert False
+    except RuntimeError as error:
+        assert "cannot wait" in str(error)
+    loop = asyncio.new_event_loop()
+    loop.create_task(on_the_page(loop))
+    loop.run_hosted()
+    print("returned")
     return 0

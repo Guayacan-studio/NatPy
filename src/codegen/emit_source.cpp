@@ -6671,6 +6671,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const std::vector<Conversion>& steps = node.annotations.conversions.steps();
         for (auto step = steps.rbegin(); converts(node) && step != steps.rend(); ++step) {
             if (step->to.has_value()) return storage_of(step->to);
+            if (step->kind == ConversionKind::Box) {
+                ResolvedType object{TypeId{"", "object", {}}, TypeCategory::Reference, /*nullable=*/false, /*is_none_marker=*/false};
+                object.set_nullable(!node.type.has_value() || node.type->nullable || node.type->is_none_marker);
+                return storage_of(object);
+            }
         }
         return storage_of(node.type);
     }
@@ -13476,8 +13481,10 @@ private:
                 };
             };
             // The loop's own `return` gives the call's value, so nothing may convert it on the way out.
-            if ((own_prelude_in_lambda_ && node.annotations.conversions.empty()) || returned_ == &node) {
-                own_prelude_->add(loops("", decided("return " + decides + ";")));
+            // A lambda that awaits is a coroutine, which the loop cannot know yet.
+            if ((own_prelude_in_lambda_ && node.annotations.conversions.empty() && !current_function_is_coroutine_) ||
+                returned_ == &node) {
+                own_prelude_->add(loops("", decided(std::string(return_keyword()) + " " + decides + ";")));
                 return otherwise;
             }
             if (comp->ast->list("generators").size() > 1) {

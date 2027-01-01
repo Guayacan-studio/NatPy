@@ -1471,6 +1471,8 @@ def main() -> None:
             ("natpy_runtime_containers_test", repo_root / "tests" / "unit" / "runtime_containers_test.cpp"),
             # What the runtime does with any object: text, exceptions, type tables, tuples, threads.
             ("natpy_runtime_objects_test", repo_root / "tests" / "unit" / "runtime_objects_test.cpp"),
+            # Coroutines and their driver (runtime/include/natpy_rt/async.h).
+            ("natpy_async_test", repo_root / "tests" / "unit" / "async_test.cpp"),
             # The stdlib's glue to the platform: refused system calls and malformed text.
             ("natpy_runtime_native_test", repo_root / "tests" / "unit" / "runtime_native_test.cpp"),
             # The no-GC storage of a list of handles (runtime/include/natpy_rt/detail/ref_list_storage.h).

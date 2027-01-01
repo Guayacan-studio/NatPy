@@ -207,8 +207,8 @@ escape), and every read of which is a bare `->`
 dereference (roles `MethodReceiver` / `AttrBase` / `SubscriptBase` / `IterSource`) or an operand of `is` / `is not`
 (`Identity`), which compares the pointer. S6b
 emits `T* c = p.get();` (or `T* c = this;` for `self`) — no handle, no
-counter traffic; every `c->...` read is unchanged. Disabled in generator
-bodies (a borrow into the coroutine frame can dangle after suspension).
+counter traffic; every `c->...` read is unchanged. Disabled in the
+bodies of generators and `async def`s (a borrow into the coroutine frame can dangle after suspension).
 
 When the parameter is *not* reused, Phase 2's `std::move` into the local
 wins instead — equally good.

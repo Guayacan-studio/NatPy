@@ -37,7 +37,6 @@ A use of a CPython builtin that NatPy does not provide is a compile error that n
 | `memoryview` | It aliases raw memory under several layouts, which the static memory model has no place for. |
 | `complex` | There is no complex number type; nothing has needed one. |
 | `NotImplemented` | Operators are dispatched at compile time, so an operand cannot hand over to the other one at run time. |
-| `aiter`, `anext` | Async iteration is not implemented. |
 | `open` | `builtins` cannot import `io`: write `from io import open`. |
 | `input`, `help`, `breakpoint`, `exit`, `quit`, `copyright`, `credits`, `license` | They serve an interactive interpreter; a program ends with `sys.exit`. |
 
@@ -67,6 +66,7 @@ is to be a ring buffer over a `list`, for constant-time operations at both ends.
 | CPython module | Why it is not in the stdlib | Use instead |
 |---|---|---|
 | `socket`, `http.client`, `urllib.request`, `urllib.error` | Network I/O is OS surface, and TLS needs a library to bind. | A native library through [cpp-glue.md](../04-compiler-internals/cpp-glue.md); `urllib.parse` builds the URLs. |
+| `asyncio`'s streams, transports, subprocesses and signals, `contextvars`, event loop policies | They stand on sockets and processes, which are OS surface; context variables and policies have had no use. `asyncio` has the rest ([async.md](../03-semantics/async.md) §9). | `asyncio.to_thread` around a blocking call; a native library that reports through `call_soon_threadsafe`. |
 | `subprocess` | Starting processes and piping to them is OS surface. | `os.popen(cmd).read()`. |
 | `webbrowser` | It launches a shell handler. | The platform's API through glue. |
 | `inspect`, `importlib` | Reflection and dynamic loading have no meaning in a statically compiled program. | A list of functions or classes that the module itself declares. |

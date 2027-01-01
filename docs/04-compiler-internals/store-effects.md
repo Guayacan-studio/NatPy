@@ -72,6 +72,7 @@ locals borrow, and the reverse: every candidate of S5.5's Phase 3i is taken to b
 summaries refute own from then on, and it is solved again until none is refuted ([refcount-elision.md](refcount-elision.md),
 Phase 3i).
 
+- **`await`.** Other tasks run meanwhile, so it may store anything ([async.md §15](../03-semantics/async.md)).
 - **Stores.** `x.f = v`, `x.f op= v`, `del x.f`: `f` (a `self_field` through the
   receiver). `name = v` / a walrus on a `global` name: that module variable. A
   property setter, `__setitem__`, an in-place dunder: their callee.

@@ -132,6 +132,10 @@ compile-time error, as on any other fully-known class.
 > everything a block throws outside a generator
 > ([noexcept-inference.md](../04-compiler-internals/noexcept-inference.md) §6).
 
+> **`CancelledError`.** In CPython `asyncio.CancelledError` is a `BaseException`, so that `except Exception` does not stop a
+> cancellation. Here it derives from `Exception`, and an `except Exception` of a module that uses async lets it pass
+> ([async.md §11](../03-semantics/async.md)).
+
 ## 2. Transpiling `try` / `except`
 
 Every NatPy exception is thrown as **one** C++ type, the carrier `NatpyThrown` (`exceptions.h`), which holds the raised

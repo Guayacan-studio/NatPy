@@ -17748,7 +17748,9 @@ private:
             if (!base.has_value()) return true;  // the call itself reports it
             results.push_back(base->args[0]);
         }
-        const bool same = std::all_of(results.begin(), results.end(), [&](const TypeId& r) { return same_slots(r, results[0]); });
+        const bool same = std::all_of(results.begin(), results.end(), [&](const TypeId& r) {
+            return r.nullable == results[0].nullable && same_slots(r, results[0]);
+        });
         if (!same && results.size() > kMost) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "'gather' takes at most " + std::to_string(kMost) +

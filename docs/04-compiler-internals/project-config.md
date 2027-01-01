@@ -1602,7 +1602,8 @@ The stdlib payload comes with the `web-wasm32` extra (`natpy-compiler[web-wasm32
 `-fwasm-exceptions`, so a C or C++ library the program links (built with CMake or a makefile, outside natpy) has to be
 compiled with the same flag, or the link fails on its `setjmp`/`longjmp` or exception symbols. The page's event loop
 owns the only thread: a `__main__` that loops forever freezes the tab, so a program with a frame loop hands the frame
-to `emscripten_set_main_loop` (through `__emit_cpp__`) and returns. What Emscripten offers the link line -- a preloaded
+to `emscripten_set_main_loop` (through `__emit_cpp__`) and returns. An `asyncio` program starts its loop with
+`loop.run_hosted()` instead of `asyncio.run`, which would have to wait ([async.md §14](../03-semantics/async.md)). What Emscripten offers the link line -- a preloaded
 file system, a page template, exported runtime methods -- goes in `binary-ldflags`.
 
 ## 12. Published recipes
