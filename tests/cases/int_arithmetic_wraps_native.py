@@ -91,6 +91,23 @@ def wraps_native(u: uint64_t, n: int) -> int:
     return z + 1
 
 
+def wraps_index(d: list[int], lo: int, hi: int, w: int) -> int:
+    best = 0
+    for i in range(lo, hi):
+        best = max(best, d[i * w + 1])
+    return best
+
+
+def wraps_beside_an_empty_loop(d: list[int], h: int, w: int, n: int) -> int:
+    last = 0
+    for r in range(h):
+        at = r * w
+        for c in range(n):
+            last = max(last, d[at + c])
+        last = at
+    return last
+
+
 def plain_glue_arguments() -> int:
     a = 1
     b = __emit_cpp__[int]("v + 1", v=a)
@@ -109,6 +126,10 @@ def check() -> None:
     assert wraps_glue_in_closure() == MIN
     assert wraps_address() == MIN
     assert wraps_native(cython.cast(uint64_t, -1), MAX) == MIN and wraps_native(1, 2) == 45
+    # 4 * 2**62 wraps to 0: the region's guard fails, and the copy with the checks reads d[1].
+    assert wraps_index([3, 8, 5], 4, 5, 4611686018427387904) == 8 and wraps_index([3, 8, 5], 0, 1, MAX) == 8
+    # The guard of `d[at + c]` holds, since its loop never runs: `at` still wraps.
+    assert wraps_beside_an_empty_loop([1], 3, 4611686018427387904, 0) == MIN
     assert plain_glue_arguments() == 2
 
 

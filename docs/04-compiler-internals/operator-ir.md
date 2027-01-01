@@ -91,6 +91,28 @@ An index guard of a frozen region ([refcount-elision.md](refcount-elision.md)) i
 evaluated when the region starts, ahead of the tests around the index, so its text
 never relies on what S5.10 found.
 
+**Behind such a guard** the index itself is plain, whatever its names hold:
+`natpy_index_box_ok` has computed it at every corner of its loops' box and found no
+overflow. Each operation in it is affine in the loop variables, since a product
+varies on one side at most (`i * i` has no guard), so its extremes are at those
+corners and every value between them fits too. S5.5 marks the operations
+(`TypedAnnotations::hoist_key`) and S6b writes them plain in the copy of the region
+where the guard holds; the other copy keeps the wrapping ones:
+
+```cpp
+if (NATPY_BUILTIN_EXPECT(rt::natpy_index_box_ok<2>(...), 1)) {
+    ... __lb_x[((r - 1) * w + c)] ...
+} else {
+    ... __lb_x[rt::natpy_normalize_and_check_index(rt::natpy_iadd(rt::natpy_imul(r - 1, w), c), ...)] ...
+}
+```
+
+Only the index's own operations are marked. They run inside every loop of the box, so
+a guard that holds because one of those loops is empty says nothing of anything that
+runs. The same expression elsewhere in the body, or the right-hand side of a local
+that the index reads (`at = r * w` before the loop that reads `d[at + c]`), may run
+when that loop does not, and keeps what S5.10 knows of it.
+
 ```python
 def first_over(xs: list[int], limit: int) -> int:
     i = 0

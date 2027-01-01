@@ -1234,6 +1234,11 @@ public:
         return node.annotations.list_index_in_range ||
                (node.annotations.list_index_guarded && guarded_hoists_.count(lb) != 0);
     }
+    // Whether `n`, an operation of an index, is emitted where the guard that bounds its result holds.
+    bool guard_bounds(const TypedNode& n) const {
+        const auto* h = hoisted_list(n.annotations.hoist_key);
+        return h != nullptr && guarded_hoists_.count(h->first) != 0;
+    }
     const std::pair<std::string, std::string>* hoisted_list(const std::string& name) const {
         for (auto it = hoisted_lists_.rbegin(); it != hoisted_lists_.rend(); ++it) {
             if (it->first == name) return &it->second;
@@ -8347,7 +8352,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return "static_cast<bool>(" + lhs + " " + binop_symbol(op) + " " + rhs + ")";
             case Arithmetic::Int: {
                 if (op == "LShift" || op == "RShift" || additive) {
-                    if (int_range_of(op, values_of(l), values_of(r)).has_value()) {
+                    if (int_range_of(op, values_of(l), values_of(r)).has_value() || guard_bounds(node)) {
                         // One operand at least is an `int64_t` in C++, a literal by its spelling if need be: a `bool` and a
                         // plain literal compute as `int`.
                         const std::string a = plain_int_literal(lhs);
@@ -8893,7 +8898,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
             const std::string plain = plain_int_literal(operand);
             if (plain != operand && plain[0] != '-') return render_int_literal(-std::stoll(plain));
-            if (values_of(node.children[0]).lo != std::numeric_limits<int64_t>::min()) return "(-" + operand + ")";
+            if (values_of(node.children[0]).lo != std::numeric_limits<int64_t>::min() || guard_bounds(node)) return "(-" + operand + ")";
             return "NatPy::rt::natpy_ineg(" + operand + ")";
         }
         if (opkind == "USub") return "(-" + operand + ")";

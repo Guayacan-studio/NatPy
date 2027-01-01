@@ -561,7 +561,8 @@ NatPy::rt::natpy_index_box_ok<2>(static_cast<int64_t>(__ln_pixels), {INT64_C(0),
 ```
 
 evaluating the index at the `2^K` corners with overflow detection (`natpy_ck`, `loops.h`), proves every index the
-loops can reach in `[0, len)` with no wrap: the wrapping arithmetic the loop computes then equals the exact one. A
+loops can reach in `[0, len)` with no wrap: the wrapping arithmetic the loop computes then equals the exact one, and the
+index's own operations are written as C++'s (`__lb_x[((r - 1) * w + c)]`, [operator-ir.md §4](operator-ir.md#4-what-an-int-can-hold)). A
 loop that never runs reaches no point (true). Up to 8 guards per region, 3 variables per guard. The guards join the
 Phase 3d constants in the region's single test (`region_box_guards`); the copy where they hold reads the guarded
 indexes unchecked, the other copy is the checked loop. A failed guard therefore never raises: the checked copy

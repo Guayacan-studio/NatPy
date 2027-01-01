@@ -124,6 +124,9 @@ LIBRARY_BUNDLE_E2E_SCRIPTS = [
     # Same shape again: S5.10 -- plain arithmetic where int locals are known to stay within 64 bits
     # (tests/cases/int_arithmetic_fits.py and int_arithmetic_wraps_native.py run the same functions).
     HARNESS_DIR / "test_local_ints_e2e.py",
+    # Same shape again: plain arithmetic in the indexes a region's entry guard covers
+    # (tests/cases/refcount_frozen_index_arithmetic.py runs the same functions).
+    HARNESS_DIR / "test_index_arithmetic_e2e.py",
     # Same shape again: the S5.7 noexcept verdicts and the emitted noexcept they decide.
     HARNESS_DIR / "test_noexcept_inference_e2e.py",
     # Same shape again: the S5.8 store-effects summaries and the field / module-variable reads they pin.

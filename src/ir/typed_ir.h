@@ -1066,7 +1066,9 @@ struct TypedAnnotations {
     // its copy emitted when every guard holds are unchecked.
     std::vector<RegionHoist> region_hoists;
     std::vector<IndexBoxGuard> region_box_guards;
-    // On a subscript reading or writing a RegionHoist: its key.
+    // On a subscript reading or writing a RegionHoist: its key. On a `+`, `-`, `*` or unary `-` of an index that an
+    // IndexBoxGuard covers: the guard's `hoist`. The node runs only inside the guard's loops, so where that guard holds its
+    // result fits in 64 bits (operator-ir.md §4).
     std::string hoist_key;
     // On a range `for` inside a frozen region, or the region itself: a positive literal step, a constant stop of
     // at most 8 and a start that is constant once every enclosing such loop is unrolled (a literal, or the
