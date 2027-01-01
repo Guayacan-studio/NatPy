@@ -40,7 +40,7 @@ bool opens_lambda(const std::string& code, size_t i) {
     size_t word = prev;
     while (word > 0 && is_ident_char(code[word - 1])) --word;
     const std::string_view keyword(code.data() + word, prev - word);
-    return keyword == "return" || keyword == "co_return" || keyword == "co_yield" || keyword == "throw";
+    return keyword == "return" || keyword == "co_return" || keyword == "co_await" || keyword == "co_yield" || keyword == "throw";
 }
 
 }  // namespace
@@ -397,6 +397,38 @@ std::string strip_capture_default(std::string text) {
     }
     for (auto it = erased.rbegin(); it != erased.rend(); ++it) text.erase(it->first, it->second - it->first);
     return text;
+}
+
+bool awaits_in_plain_lambda(const std::string& text) {
+    static const std::string kAwait = "co_await ";
+    if (text.find(kAwait) == std::string::npos) return false;
+    const std::string code = blank_comments_and_literals(text);
+    std::vector<std::pair<size_t, size_t>> pending;  // as in strip_capture_default, with where the introducer starts
+    std::vector<bool> plain{false};                  // per open `{`, whether the innermost lambda around it is no coroutine
+    size_t nesting = 0;
+    for (size_t i = 0; i < code.size(); ++i) {
+        const char c = code[i];
+        if (c == '[' && opens_lambda(code, i)) pending.emplace_back(i, nesting);
+        if (c == '(' || c == '[') {
+            ++nesting;
+        } else if (c == ')' || c == ']') {
+            --nesting;
+        } else if (c == '{') {
+            const bool body = !pending.empty() && pending.back().second == nesting;
+            if (!body) {
+                plain.push_back(plain.back());
+                continue;
+            }
+            const size_t start = pending.back().first;
+            pending.pop_back();
+            plain.push_back(code.substr(start, i - start).find("-> NatPy::rt::CoroutineImpl<") == std::string::npos);
+        } else if (c == '}') {
+            plain.pop_back();
+        } else if (plain.back() && code.compare(i, kAwait.size(), kAwait) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool retarget_this(std::string& text, const std::string& handle) {

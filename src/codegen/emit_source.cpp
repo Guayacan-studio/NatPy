@@ -1282,6 +1282,8 @@ public:
     // Expressions written without hoists, and operands not given up, because their lowering cannot (render_with_operands).
     std::set<const TypedNode*> unordered_;
     std::set<const TypedNode*> read_twice_;
+    // Expressions whose C++ has its operands in a lambda: one that awaits is a statement ahead of them.
+    std::set<const TypedNode*> awaits_ahead_;
     // The statements of the expression being rendered itself, after its operands'.
     Prelude* own_prelude_ = nullptr;
     // Whether they end up in a lambda of that expression alone.
@@ -6558,7 +6560,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             (node.annotations.is_next_call && node.children[0].kind == TypedNodeKind::ListComp) ||
             !arguments_before_items(node).empty();
         if (!orders_itself && unordered_.count(&node) == 0 && !forced_call_receiver_text_.has_value()) {
-            group.operands = evaluation_order().operands(node);
+            group.operands = evaluation_order().operands(node, awaits_ahead_.count(&node) != 0);
         }
         for (Operand& o : group.operands) {
             if (o.temporary == Operand::Temporary::Given && read_twice_.count(o.node) != 0) o.temporary = Operand::Temporary::Held;
@@ -6583,8 +6585,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const bool dropped = o.hoist() && group.reads[i] == 0;
             const bool twice = o.temporary == Operand::Temporary::Given && !o.node->type->is_generator && group.reads[i] > 1;
             if (!dropped && !twice) continue;
-            // A lowering that loops over a comprehension in place (`sum([await f(x) for x in xs])`) is found out here.
-            if (natpy::ir::verify_requested() && !(dropped && contains_await(*o.node))) {
+            if (natpy::ir::verify_requested()) {
                 broken_invariant("single read of operand " + std::to_string(i + 1) + " of the expression on line " +
                                  std::to_string(node.span.line.value_or(0)));
             }
@@ -6593,6 +6594,16 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             avoided.insert(cause);
             text = render_with_operands(node, into, render);
             avoided.erase(cause);
+            return text;
+        }
+        const bool awaits_in_place = awaits_ahead_.count(&node) == 0 && std::any_of(group.operands.begin(), group.operands.end(), [](const Operand& o) {
+            return !o.hoist() && contains_await(*o.node);
+        });
+        // A statement of its own is in no lambda of this expression.
+        if (awaits_in_place && awaits_in_plain_lambda(text)) {
+            awaits_ahead_.insert(&node);
+            text = render_with_operands(node, into, render);
+            awaits_ahead_.erase(&node);
             return text;
         }
         Prelude all;
@@ -8590,6 +8601,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         std::string sym = is_or ? " || " : " && ";
 
         std::string out = "(";
+        std::string holds;  // the local that has what the chain gave so far
         for (size_t i = 0; i < node.children.size(); ++i) {
             if (!is_or && i + 1 < node.children.size() && decided_pattern_test(node.children[i]) == true) continue;
             if (out.size() > 1) out += sym;
@@ -8617,8 +8629,25 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const TypedNode& operand = node.children[i];
             const bool none = is_none(operand.type);
             if (none) discarded_value_node_ = &operand;
-            out += natpy::sema::binds_in_pattern(*operand.ast) ? emit_pattern_bind(operand) : truthy_expr(emit_expr(operand), operand.type);
+            Prelude first;  // statements of an operand that waits: in an `if` around them, where the chain can have one
+            const bool apart = i > 0 && !own_prelude_in_lambda_ && contains_await(operand);
+            if (apart) led_[&operand] = &first;
+            std::string text = natpy::sema::binds_in_pattern(*operand.ast) ? emit_pattern_bind(operand) : truthy_expr(emit_expr(operand), operand.type);
             if (none) discarded_value_node_ = nullptr;
+            if (!first.empty()) {
+                if (holds.empty() || out != "(" + holds + sym) {
+                    holds = fresh_temp_name("__holds");
+                    own_prelude_->add("bool " + holds + " = " + out.substr(0, out.size() - sym.size()) + ");");
+                }
+                std::ostringstream block;
+                block << "if (" << (is_or ? "!" : "") << holds << ") {\n";
+                write_prelude(block, first, 1);
+                block << ind(1) << holds << " = " << text << ";\n}";
+                own_prelude_->add(block.str());
+                out = "(";
+                text = holds;
+            }
+            out += text;
         }
         out += ")";
         return out;
@@ -8798,8 +8827,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 if (i == 0) {
                     own_prelude_->add(decl, !released_quietly(operand.type));
                 } else {
-                    open += "[&]() -> " + storage_type + " { " + decl + " return ";
-                    close = "; }()" + close;
+                    const bool waits = std::any_of(node.children.begin() + static_cast<std::ptrdiff_t>(i), node.children.end(), contains_await);
+                    open += waits ? "(co_await [&](NatPy::rt::CoroStart) -> NatPy::rt::CoroutineImpl<" + storage_type + "> { " + decl + " co_return "
+                                  : "[&]() -> " + storage_type + " { " + decl + " return ";
+                    close = (waits ? "; }(NatPy::rt::CoroStart::NowBorrowed))" : "; }()") + close;
                 }
             }
             const std::string truthy = truthy_expr(local, operand.type);
@@ -12568,7 +12599,7 @@ private:
         for (const std::string& gname : closure.global_names) mark_global(gname);
         // A nested `async def`: this closure makes the coroutine object, and the one inside it is the coroutine.
         const bool is_async = node.ast->has(natpy::frontend::kIsAsyncField);
-        const bool result_is_none = is_async && returns->id.args[0].name == "_NoneType" && returns->id.args[0].module == "builtins";
+        const bool result_is_none = is_async && returns->id.args[0] == TypeId{"builtins", "_NoneType", {}};
         const std::string result_type =
             is_async ? cpp_storage_type(classify_nested_type_id(returns->id.args[0], ctx_), own_.dotted_name, &ctx_) : ret_type;
         const std::string saved_ret_cpp =

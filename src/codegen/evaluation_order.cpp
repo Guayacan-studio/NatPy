@@ -512,7 +512,7 @@ Operand::Temporary EvaluationOrder::temporary(const TypedNode& n, bool rebinds) 
                                                                                        : Operand::Temporary::Held;
 }
 
-std::vector<Operand> EvaluationOrder::operands(const TypedNode& node) const {
+std::vector<Operand> EvaluationOrder::operands(const TypedNode& node, bool awaits_ahead) const {
     const std::vector<const TypedNode*> in_order = slots(node);
     if (in_order.empty()) return {};
     std::set<std::string> rebound;
@@ -535,7 +535,7 @@ std::vector<Operand> EvaluationOrder::operands(const TypedNode& node) const {
         }
     }
 
-    // An operand that awaits goes ahead of the expression, whose C++ need then not be a part of the coroutine.
+    // Whatever ran before a wait is in a local: another task may change what it read.
     std::vector<bool> awaits;
     for (const TypedNode* s : in_order) awaits.push_back(contains_await(*s));
     const bool any_await = node.kind != TypedNodeKind::Await && std::find(awaits.begin(), awaits.end(), true) != awaits.end();
@@ -553,7 +553,7 @@ std::vector<Operand> EvaluationOrder::operands(const TypedNode& node) const {
     for (size_t i = 0; i < in_order.size(); ++i) {
         Operand o;
         o.node = in_order[i];
-        if (hoists && !each[i].inert() && (i != last || (any_await && awaits[i]))) o.temporary = temporary(*o.node, !rebound.empty());
+        if (hoists && !each[i].inert() && (i != last || awaits_ahead)) o.temporary = temporary(*o.node, !rebound.empty());
         o.leads = true;
         for (size_t j = 0; j < i; ++j) {
             const bool both_read = each[i].effect != EvalEffect::Effectful && each[j].effect != EvalEffect::Effectful &&

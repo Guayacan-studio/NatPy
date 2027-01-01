@@ -76,6 +76,9 @@ CoroutineImpl<int64_t> __natpy_coro_f(CoroStart __natpy_start, int64_t n) {
   narrow the result as any method does ([classes-inheritance.md](../01-type-system/classes-inheritance.md) §5c): what the
   two `await`s give is compared. The narrower one has a slot of its own, and the base's is a coroutine that awaits it and
   converts. In a generic class the result has to be the base's.
+- **Variance** ([generic-variance.md](generic-variance.md)). An `Awaitable[Dog]`, a coroutine or an `AsyncIterator[Dog]` is one of
+  `Animal`, and a class varies with the result of its `async def`s as with that of any method. One with an async generator of its
+  type parameter is invariant in it: declare the method `def items(self) -> AsyncIterator[T]` where that matters.
 - **A nested `async def`** captures by value like any closure ([control-flow.md](control-flow.md) §2), and its coroutine
   holds the closure. A nested async generator is not supported, as no nested
   generator is ([control-flow.md](control-flow.md) §3): write it at module level or as a method.
@@ -111,8 +114,10 @@ roots each.
 Wherever Python allows one: in any operand, argument, subscript, condition, `if`/`else` branch, comparison chain, f-string,
 comprehension, assignment target, `return`, `raise`, `assert`, `match` subject or guard, and in every clause of `try`, `with` and
 loops, handlers and `finally` included. Operands run once and in order: what stands to the left of an `await` is read before
-it waits, whatever other tasks do meanwhile. `await` outside an `async def`, in a lambda, a default value or a plain nested `def` is an
-error.
+it waits, whatever other tasks do meanwhile. That takes a C++ local before the expression. In an operand that runs only
+sometimes, a later operand of a condition's `and`/`or` has it in an `if` of its own, and the arm of a conditional expression or
+the link of a comparison chain in a small coroutine around it; with nothing to read first, the `co_await` stands where the
+`await` does. `await` outside an `async def`, in a lambda, a default value or a plain nested `def` is an error.
 
 A handler that waits keeps the exception it handles: a bare `raise` and the `__context__` of a new exception are its own,
 whatever the other tasks handle in between.
