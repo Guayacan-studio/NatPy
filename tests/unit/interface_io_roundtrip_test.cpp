@@ -66,6 +66,7 @@ ResolvedInterface build_sample_interface() {
     iface.dotted_name = "mypkg.shapes";
     iface.fp_iface = 0xDEADBEEFCAFEULL;
     iface.constexpr_final_var_text["LIMIT"] = "7";
+    iface.final_ints["LIMIT"] = -7;
 
     ClassInterface cls;
     cls.name = "Point";
@@ -218,6 +219,7 @@ int main() {
     NATPY_CHECK_EQ(r.dotted_name, original.dotted_name);
     NATPY_CHECK_EQ(r.fp_iface, original.fp_iface);
     NATPY_CHECK(r.constexpr_final_var_text == original.constexpr_final_var_text);  // format 27
+    NATPY_CHECK(r.final_ints == original.final_ints);  // format 49
 
     // The content an importer depends on: the same for the round-tripped interface, and unaffected by where the
     // declarations sit or by the imports' fingerprints, but not by a change of the content itself.

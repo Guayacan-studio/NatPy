@@ -210,6 +210,7 @@ NatPy/
 │   │   ├── pattern_locals.h # the locals that hold what a pattern reads, for S5.5 to S6
 │   │   ├── conversion_verify.{h,cpp} # every value reaches its slot's type (conversion-ir.md §4)
 │   │   ├── operand_use.{h,cpp}  #   S5.9, what an expression does with its operands (ownership-ir.md)
+│   │   ├── local_ints.{h,cpp}   #   S5.10, what int locals hold where they are read (operator-ir.md §4)
 │   │   ├── ownership_verify.{h,cpp} # moves, borrows and uses agree (ownership-ir.md §7)
 │   │   └── noexcept_inference.{h,cpp} # S5.7 (noexcept-inference.md)
 │   ├── ir/                      # typed IR (S5 output, S6 input)

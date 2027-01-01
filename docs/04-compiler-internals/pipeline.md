@@ -511,6 +511,13 @@ which closures read their receiver. Always on; it reads S5.5's
 that the moves, borrows, pins and uses of the typed IR agree follows
 ([ownership-ir.md §7](ownership-ir.md)).
 
+### S5.10 — What int locals hold (per module, parallel, after S5.9)
+
+[operator-ir.md §4](operator-ir.md#4-what-an-int-can-hold): the values each `int`
+local can hold where it is read, by which S6b writes `a + b` for
+`natpy_iadd(a, b)`. Always on; it reads the values of `Final` constants from the
+interfaces (S5.6) and changes none.
+
 ### S6a — Header emission (per module, parallel)
 
 - **Inputs:** the module's ResolvedInterface + its import/alias list.

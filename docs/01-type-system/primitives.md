@@ -342,7 +342,12 @@ as a Python `bool`.
 
 A native integer next to a non-literal Python `int` computes as a Python `int`
 (`int64_t`, §2.1) — `int64_t_value + int_var` is ordinary `int` arithmetic, whose
-overflow is the open question below, not a native wrap.
+overflow is the open question below, not a native wrap. Its `+`, `-`, `*` and unary
+`-` are C++'s own operators where the result provably fits in 64 bits, and
+`natpy_iadd`/`isub`/`imul`/`ineg`, which wrap, everywhere else
+([operator-ir.md §4](../04-compiler-internals/operator-ir.md#4-what-an-int-can-hold)):
+`c = a + (b + 7)` after `a = 3` and `b = 4`, `i += 1` under `while i < n`, but
+`natpy_iadd(total, x)` in a loop that sums.
 
 Conversions:
 
@@ -792,7 +797,7 @@ Every row of §5.1 marked as changing is a deviation from CPython: a program rel
   implicitly.
 - **Python `int` overflow.** A Python `int` is `int64_t` (and under `-fnative-numbers` its `**` wraps too, §5). Nothing it does is C++
   undefined behaviour: `+`/`-`/`*`/`<<` and unary `-` wrap modulo 2**64 like
-  a native integer does (§2.6), as inline unsigned arithmetic -- which keeps the
+  a native integer does (§2.6), as inline unsigned arithmetic wherever the result is not known to fit -- which keeps the
   low bits CPython's wider result has, so `(x << k) & mask` hashing/bit-packing
   code agrees -- a shift by 64 or more gives 0 (-1 for `>>` of a negative value),
   and a negative count raises `ValueError`. `**` (operators-dunders.md §5a),

@@ -22,6 +22,7 @@
 #include "../analysis/noexcept_inference.h"
 #include "../analysis/operand_use.h"
 #include "../analysis/ownership_verify.h"
+#include "../analysis/local_ints.h"
 #include "../analysis/refcount_elision.h"
 #include "../analysis/store_effects.h"
 #include "../codegen/coroutine_bodies.h"
@@ -541,6 +542,7 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         for (const natpy::codegen::ConstexprFinalDecl& decl : natpy::codegen::constexpr_final_module_decls(
                  outlines.at(dotted_name), iface, &resolved_interfaces)) {
             iface.constexpr_final_var_text[decl.name] = decl.text;
+            if (decl.value.has_value()) iface.final_ints[decl.name] = *decl.value;
         }
     };
     // S5 of one module (pipeline.md "S5 -- Body type-check and lowering").
@@ -648,6 +650,15 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
         // S5.9 (ownership-ir.md): what each expression does with its operands' values, which decides the form of the
         // temporaries S6b writes. After S5.5's borrowed parameters.
         for (auto& [dotted_name, module] : typed) natpy::analysis::run_operand_use(module, resolved_interfaces);
+        // S5.10 (operator-ir.md §4): what each `int` local can hold where it is read, by which S6b writes plain
+        // arithmetic.
+        {
+            std::vector<natpy::ir::TypedModule*> order;
+            for (auto& [dotted_name, module] : typed) order.push_back(&module);
+            parallel_for(indices_of(order.size()), jobs, [&](std::size_t i) {
+                natpy::analysis::run_local_ints(*order[i], outlines.at(order[i]->dotted_name), resolved_interfaces);
+            });
+        }
         // The interfaces now hold S5.7's and S5.5's facts, which their fingerprints cover; in wave order, so an importer
         // picks up its imports' updated ones.
         for (const std::vector<std::string>& wave : import_graph.waves) {

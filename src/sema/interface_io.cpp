@@ -95,7 +95,8 @@ namespace {
 //  46: DecoratorSchema::bare_return.
 //  47: DataclassInfo::match_args and ClassInterface::match_args (pattern-matching.md §6).
 //  48: ResolvedFunction::is_async and is_async_generator (async.md §3).
-constexpr uint64_t kNtpiFormatVersion = 48;
+//  49: ResolvedInterface::final_ints (primitives.md §2.6).
+constexpr uint64_t kNtpiFormatVersion = 49;
 
 // A netstring-token writer: every atomic value is emitted as
 // "<byte-length>:<bytes>", so no delimiter character anywhere in a name,
@@ -886,6 +887,7 @@ std::string serialize_interface_payload(const ResolvedInterface& iface, bool wit
         w2.boolean(lit.is_bool);
     });
     w.map(iface.constexpr_final_var_text, [](Writer& w2, const std::string& text) { w2.str(text); });
+    w.map(iface.final_ints, [](Writer& w2, int64_t value) { w2.i64(value); });
     w.vec(iface.protocol_tests, [](Writer& w2, const ProtocolTest& t) {
         write_type_id(w2, t.protocol);
         write_type_id(w2, t.operand);
@@ -952,6 +954,7 @@ std::optional<ResolvedInterface> deserialize_interface(std::string_view data,
         return lit;
     });
     iface.constexpr_final_var_text = r.map<std::string>([](Reader& r2) { return r2.str(); });
+    iface.final_ints = r.map<int64_t>([](Reader& r2) { return r2.i64(); });
     iface.protocol_tests = r.vec<ProtocolTest>([](Reader& r2) {
         ProtocolTest t;
         t.protocol = read_type_id(r2);

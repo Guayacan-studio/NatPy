@@ -268,7 +268,8 @@ The document map:
   spelled by codegen, and the check that every chain ends at its slot (`NATPY_VERIFY_IR`, on in the harness).
 - [`docs/04-compiler-internals/operator-ir.md`](docs/04-compiler-internals/operator-ir.md) —
   how each operator computes and compares: one rule decided in `src/sema/operator_rules.cpp`, judged by the analyses and
-  only spelled by codegen.
+  only spelled by codegen. §4: what an `int` local can hold where it is read
+  (S5.10), by which `a + b` is emitted for the wrapping `natpy_iadd(a, b)`.
 - [`docs/04-compiler-internals/ownership-ir.md`](docs/04-compiler-internals/ownership-ir.md) —
   who owns a value in the typed IR: moves, borrows, pins, what an expression does with its operands (S5.9) and the form
   of every temporary, decided before S6 writes and never from emitted text, plus their check.

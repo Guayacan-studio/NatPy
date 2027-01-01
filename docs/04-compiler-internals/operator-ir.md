@@ -43,13 +43,75 @@ last type from the second. `x is None` also records what is known of the answer
 
 Only between spellings with the same answer:
 
-- `a + b` in place of `natpy_iadd(a, b)` where the operands' ranges bound the
-  result ([conversion-ir.md §6](conversion-ir.md));
+- `a + b` in place of `natpy_iadd(a, b)` where what the operands can hold bounds
+  the result (§4);
 - a comparison as doubles where the int converts exactly, a string literal as a
   view, a membership test against literals as `natpy_is_one_of`;
 - under `-fnative-numbers` ([primitives.md §5](../01-type-system/primitives.md)),
   `Float` as `NativeFloat` and an `Int` `//`, `%` or `**` as `NativeInt`. The flag
   changes no interface, so the noexcept inference judges the recorded rule.
+
+## 4. What an int can hold
+
+`natpy_iadd`, `natpy_isub`, `natpy_imul` and `natpy_ineg` wrap modulo 2**64,
+because signed overflow is undefined in C++. S6b writes C++'s own operator
+instead when every result is known to fit in 64 bits, from two things:
+
+- **The expression's shape** (`src/codegen/int_range.{h,cpp}`): a literal, a
+  `bool`, `len` (at most half the address space), `ord`, a byte of a `bytes`,
+  `min`/`max`, and what `+ - * // % & << >> **` and a ternary make of them.
+- **What its names hold where they are read** (`TypedAnnotations::int_values`),
+  which S5.10 (`src/analysis/local_ints.{h,cpp}`) finds for each function.
+
+S5.10 walks the structured body with an interval per `int` or `bool` local:
+
+- an assignment (a tuple's items one by one, a walrus, an augmented one) gives
+  the local the interval of its value; where paths meet, the intervals join;
+- a loop's body is walked until what an iteration starts from stops growing. A
+  bound that still moves on the third walk goes to 0 or to the longest a container
+  can be, and then to none, so `total += x` keeps `natpy_iadd`. One more walk from
+  there finds the bound that the loop's own test sets;
+- a comparison of two ints narrows both on each outcome, through `and`, `or`,
+  `not`, chains, `if`, `while`, `assert` and a comprehension's conditions: under
+  `while i < n`, `i` is less than some int, and `i += 1` is plain;
+- the variable of a `range` loop lies between its bounds, and the one that counts
+  the items of an `enumerate` of a container within its length;
+- a handler and a `finally` start from everything assigned since their `try`;
+- a closure and a generator expression run at a moment the walk does not know:
+  a captured local has every value it ever gets;
+- a module-level `Final` with a constant value is that value, in other modules
+  too (`ResolvedInterface::final_ints`).
+
+Everything else is any int: a parameter until a comparison says more, a field, an
+element, a call, a module variable, a value narrowed from `T | None` or `object`,
+a native integer, a local that `__emit_cpp__` names or whose `cython.address` is
+taken, and one that a walrus in a comprehension assigns.
+
+An index guard of a frozen region ([refcount-elision.md](refcount-elision.md)) is
+evaluated when the region starts, ahead of the tests around the index, so its text
+never relies on what S5.10 found.
+
+```python
+def first_over(xs: list[int], limit: int) -> int:
+    i = 0
+    total = 0
+    while i < len(xs) and total <= limit:
+        total += xs[i]
+        i += 1
+    return i * 2
+```
+
+```cpp
+int64_t first_over(list<int64_t>* xs, int64_t limit) {
+    int64_t i = 0;
+    int64_t total = 0;
+    while (i < rt::natpy_len(xs) && total <= limit) {
+        total = rt::natpy_iadd(total, xs->getitem(i));
+        i = i + 1;
+    }
+    return i * 2;
+}
+```
 
 ## See also
 

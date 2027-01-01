@@ -180,7 +180,7 @@ same:
 | Python | C++ | when |
 |---|---|---|
 | operands Python evaluates in order | the operands in place, no lambda | no order they run in can be told apart ([control-flow.md §5](../03-semantics/control-flow.md)) |
-| `a + b`, `a - b`, `a * b`, `-a` on `int` | `a + b`, ...; `natpy_iadd(a, b)`, ... | the operands' shapes bound the result to 64 bits (a range loop's variable, a `len`, a `%` by a constant); otherwise. Constants are folded |
+| `a + b`, `a - b`, `a * b`, `-a` on `int` | `a + b`, ...; `natpy_iadd(a, b)`, ... | what the operands can hold bounds the result to 64 bits ([operator-ir.md §4](operator-ir.md#4-what-an-int-can-hold)); otherwise. Constants are folded |
 | `0 <= i < n` | `((0 <= i) && (i < n))` | the operands in the middle are names or literals |
 | `x in ("a", "b")` | `natpy_is_one_of(x, ...)` | every element is a literal of `x`'s type |
 | `a or b`, `a and b`, `a < b < c` | a conditional expression, `&&` | always; an operand read twice that is not a name is held in a local first |
