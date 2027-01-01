@@ -12,6 +12,7 @@ _async.py
 abc.py
 argparse.py
 array.py
+asyncio.py
 atexit.py
 base64.py
 binascii.py
