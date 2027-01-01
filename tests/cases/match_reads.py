@@ -714,6 +714,19 @@ def spot_of(s: Spot | None) -> str:
             return "?"
 
 
+def own_subject(s: Spot | None) -> str:
+    """Captures that bind the subject's own name again, while later cases still read the subject."""
+    match s:
+        case s if s is None:
+            return "none"
+        case Spot(x=1) as s:
+            return "one" + str(s.x)
+        case Spot(x=x):
+            return str(x)
+        case _:
+            return "?"
+
+
 @dataclass
 class Packet:
     size: int
@@ -791,6 +804,7 @@ def test_nested_and_decided() -> None:
     assert known([1, 2], (0, 0), 3, b"raw") == "items origin maybe raw3" and known(None, None, None, None) == "- - - -"
     assert known([1], (0, 1), 4, b"r") == "- - - -"
     assert [spot_of(Spot(1)), spot_of(None), spot_of(Spot(7))] == ["one", "none", "7"]
+    assert [own_subject(None), own_subject(Spot(1)), own_subject(Spot(7))] == ["none", "one1", "7"]
     assert replaces(Packet(2, b"ab", a), b"", Leaf("f")) == "a start 2"
     assert replaces(Packet(1, b"abc", a), b"", Leaf("f")) == "f a 3"
     assert [replaces_inside(Crate(Packet(n, b"abc", a)), b"") for n in (1, 2)] == ["a 3", "a 3"]
