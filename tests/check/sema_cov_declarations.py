@@ -174,7 +174,7 @@ def none_holds_nothing_else(h: HasNone, xs: list[None]) -> None:
     x = 3  # ERR incompatible type: 'int' is not assignable to 'None'
     y: None = 3  # ERR incompatible type: 'int' is not assignable to 'None'
     takes_none(3)  # ERR incompatible type: 'int' is not assignable to 'None'
-    xs[0] = 3  # ERR incompatible type: 'int' is not assignable to '_NoneType'
+    xs[0] = 3  # ERR incompatible type: 'int' is not assignable to 'None'
     return 3  # ERR incompatible type: 'int' is not assignable to 'None'
 
 

@@ -1,7 +1,8 @@
 #include "coroutine_bodies.h"
 
-#include <algorithm>
 #include <cstring>
+
+#include "../frontend/desugar_async.h"
 
 namespace natpy::codegen {
 
@@ -25,34 +26,24 @@ ResolvedFunction body_of(const ResolvedFunction& fn) {
     return body;
 }
 
-// No slot of a method with type parameters of its own calls a body: a call through one makes the object.
-bool has_body(const ResolvedFunction& fn) { return fn.is_async && !(fn.is_abstract && !fn.type_params.empty()); }
-
 }  // namespace
 
 bool any_async(const std::map<std::string, ResolvedInterface>& interfaces) {
-    const auto is_async = [](const ResolvedFunction& fn) { return fn.is_async; };
-    return std::any_of(interfaces.begin(), interfaces.end(), [&](const auto& module) {
-        const ResolvedInterface& iface = module.second;
-        return std::any_of(iface.functions.begin(), iface.functions.end(), [&](const auto& f) { return is_async(f.second); }) ||
-               std::any_of(iface.classes.begin(), iface.classes.end(), [&](const auto& c) {
-                   return std::any_of(c.second.methods.begin(), c.second.methods.end(), is_async);
-               });
-    });
+    return interfaces.count(natpy::frontend::kAsyncModule) != 0;  // a module with an `async def` imports it
 }
 
 void add_coroutine_bodies(std::map<std::string, ResolvedInterface>& interfaces) {
     for (auto& [_, iface] : interfaces) {
         std::map<std::string, ResolvedFunction> bodies;
         for (const auto& [name, fn] : iface.functions) {
-            if (has_body(fn)) bodies.emplace(kCoroPrefix + name, body_of(fn));
+            if (fn.is_async) bodies.emplace(kCoroPrefix + name, body_of(fn));
         }
         iface.functions.merge(bodies);
         for (auto& [name, ci] : iface.classes) {
             // Appended, since properties name their accessors by index.
             const size_t declared = ci.methods.size();
             for (size_t i = 0; i < declared; ++i) {
-                if (has_body(ci.methods[i])) ci.methods.push_back(body_of(ci.methods[i]));
+                if (ci.methods[i].is_async) ci.methods.push_back(body_of(ci.methods[i]));
             }
         }
     }

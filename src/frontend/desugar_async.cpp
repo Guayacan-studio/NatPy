@@ -80,8 +80,11 @@ public:
 
     Desugarer(const AstNode& module_ast, bool is_library) : is_library_(is_library) {
         for (const AstNode& s : module_ast.nodes("body")) {
+            if (s.kind() == "ClassDef") {  // not the names of its methods
+                module_names_.insert(s.string_field("name").value_or(""));
+                continue;
+            }
             visit_name_bindings(s, /*nested=*/false, [&](NameBinding, const std::string& name) { module_names_.insert(name); });
-            if (s.kind() == "ClassDef") module_names_.insert(s.string_field("name").value_or(""));
             if (s.kind() != "Import" && s.kind() != "ImportFrom") continue;
             for (const AstNode& alias : s.nodes("names")) {
                 const std::string name = alias.string_field("name").value_or("");
@@ -267,10 +270,7 @@ private:
         AstNode out = as_kind(n, "FunctionDef");
         const SourceSpan& span = out.span();
         out.set_field(kIsAsyncField, AstValue(int64_t{1}));
-        auto& fields = out.fields_mutable();
-        auto returns = std::find_if(fields.begin(), fields.end(), [](const auto& f) { return f.first == "returns"; });
-        if (returns == fields.end()) returns = fields.emplace(fields.end(), "returns", AstValue());
-        AstValue& declared = returns->second;
+        AstValue& declared = out.field("returns");
         if (!body_contains(out, "Yield")) {
             AstNode result = declared.is_node() ? std::move(declared.as_node_mutable()) : make_constant(AstValue(), span);
             declared = node_val(class_of("_Coroutine", std::move(result), span));
@@ -468,10 +468,11 @@ bool desugar_async(AstNode& module_ast, const std::string& module) {
     import.set_field("names", AstValue(node_list(node_val(std::move(alias)))));
     // After the docstring and the `from __future__` imports, which stay first.
     auto at = stmts.begin();
-    while (at != stmts.end() && (at->as_node().kind() == "Expr" ||
-                                 (at->as_node().kind() == "ImportFrom" && at->as_node().string_field("module") == "__future__"))) {
-        ++at;
-    }
+    const auto stays_first = [](const AstNode& s) {
+        return s.kind() == "Expr" ? s.node("value").kind() == "Constant"
+                                  : s.kind() == "ImportFrom" && s.string_field("module") == "__future__";
+    };
+    while (stays_first(at->as_node())) ++at;  // what uses async follows them
     if (desugarer.gathers) {
         AstNode asyncio("alias", span);
         asyncio.set_field("name", AstValue(std::string("asyncio")));

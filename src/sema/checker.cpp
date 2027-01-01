@@ -3399,13 +3399,14 @@ private:
         node.type = substitute_resolved_type_with_params(fn.return_type, fn.type_params, args);
         node.annotations.conversions.erase(ConversionKind::Variance);  // of the type it had
         node.annotations.explicit_call_type_args = std::move(spelled);
+        open_types_.erase(node.ast);
     }
 
     // `x: list[int | None] = await f([1])`: the slot of an `await` is the one of what its coroutine gives.
     void retarget_awaited_call(TypedNode& node, const ResolvedType& want) {
         if (node.kind != TypedNodeKind::Await || want.is_type_param || want.id.args.empty() || !node.type.has_value()) return;
         TypedNode& call = node.children[0];
-        if (call.kind != TypedNodeKind::Call || !call.type.has_value() || call.type->id.args.empty() ||
+        if (call.kind != TypedNodeKind::Call || call.type->id.args.empty() ||
             call.type->id.args.back() != node.type->id) {
             return;
         }
@@ -11886,7 +11887,7 @@ private:
                 awaited.ast = &iter;
                 awaited.span = iter.span();
                 awaited.type = iter_node.type;
-                if (iter_node.type.has_value() && iter_node.type->id.args.size() == 1) elem_type = type_from_id(iter_node.type->id.args[0]);
+                if (iter_node.type.has_value()) elem_type = type_from_id(iter_node.type->id.args[0]);
                 awaited.children.push_back(std::move(iter_node));
                 iter_node = std::move(awaited);
             } else {
@@ -12314,7 +12315,7 @@ private:
         // an `-> object` signature (plan-properties.md Phase C).
         std::optional<ResolvedType> nested_return;
         if (const AstNode* returns = stmt.child("returns")) nested_return = resolver_.resolve(returns, diagnostics_);
-        if (stmt.has(natpy::frontend::kIsAsyncField) && nested_return.has_value()) {  // the body returns what an `await` gives
+        if (stmt.has(natpy::frontend::kIsAsyncField)) {  // a `_Coroutine[T]`: the body returns what an `await` gives
             const TypeId result = nested_return->id.args[0];
             nested_return = result == none_value_type_id() ? make_none_marker() : type_from_id(result);
         }
@@ -12431,11 +12432,9 @@ private:
         node.span = expr.span();
         const std::string& k = expr.kind();
         if (expr.has(natpy::frontend::kAsyncItemsField)) {
-            switch (settle_async_items(expr)) {
-                case AsyncItems::Pulled: break;
-                case AsyncItems::Generator: return type_expr(expr);
-                case AsyncItems::Reported: return node;
-            }
+            const AsyncItems items = settle_async_items(expr);
+            if (items == AsyncItems::Generator) return type_expr(expr);
+            if (items == AsyncItems::Reported) return node;
         }
         if (expr.has(natpy::frontend::kGatherField) && !settle_gather(expr)) return node;
         if (may_run_user_code(expr, is_store)) ++narrow_effects_;
@@ -12810,6 +12809,10 @@ private:
         } else if (k == "Await") {
             node.kind = TypedNodeKind::Await;
             TypedNode awaited = type_expr(expr.node("value"));
+            if (!awaited.type.has_value() && awaited.kind == TypedNodeKind::Name && referenced_function(awaited.ast) != nullptr) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "a function is not awaitable: call it and await what it gives (async.md §4)", expr.span());
+            }
             node.type = awaited_type(awaited, expr.span());
             node.children.push_back(std::move(awaited));
             ++narrow_effects_;
@@ -17011,7 +17014,8 @@ private:
             const ResolvedType& have = *value.type;
             diagnostics_.emplace_back(
                 Severity::Error, Stage::Check,
-                "argument may be None: '" + type_identity_display(have) + " | None' passed to non-nullable parameter '" +
+                "argument may be None: '" + type_identity_display(have) + (type_identity_display(have) == "None" ? "" : " | None") +
+                    "' passed to non-nullable parameter '" +
                     param_name + "' of type '" + type_identity_display(param) +
                     "' (narrow it with 'is not None' first, or declare the parameter nullable)",
                 arg->span());
@@ -17633,9 +17637,8 @@ private:
                                       receiver_id);
         }
         node.annotations.never_returns = fn.is_noreturn;
-        // A method with type parameters that subclasses redefine is reached through the slot of its plain form.
         node.annotations.calls_async_generator = fn.is_async_generator;
-        node.annotations.calls_async = fn.is_async && !fn.is_async_generator && !fn.dispatches && !fn.has_static_slot;
+        node.annotations.calls_async = fn.is_async && !fn.is_async_generator && !fn.has_static_slot;
         if (!fn.overloads.empty()) {
             std::optional<size_t> chosen = select_overload(fn, expr, pos_ast, kw_args);
             if (!chosen.has_value()) return std::nullopt;
@@ -17713,7 +17716,14 @@ private:
     AsyncItems settle_async_items(const AstNode& call) {
         const AstNode& source = call.list("args")[0].as_node().node("func").node("value");
         const std::optional<ResolvedType> type = type_ahead(source);
-        if (!type.has_value()) return AsyncItems::Pulled;
+        if (!type.has_value()) {
+            const size_t reported = diagnostics_.size();
+            type_expr(source);
+            if (diagnostics_.size() != reported) return AsyncItems::Reported;
+            diagnostics_.emplace_back(Severity::Error, Stage::Check, "'async for' needs an object with an '__aiter__' (async.md §7)",
+                                      source.span());
+            return AsyncItems::Reported;
+        }
         if (type->nullable || type->is_generator || type->is_none_marker ||
             !find_base_instantiation(type->id, kAsyncModule, "AsyncIterable").has_value()) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,

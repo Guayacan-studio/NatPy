@@ -25,8 +25,11 @@ async def outer() -> None:
     def inner() -> None:
         await asyncio.sleep(0)  # ERR 'await' outside async function
 
-    g = (i async for i in items())  # ERR an asynchronous generator expression is not supported
-    h = (await asyncio.sleep(0, i) for i in range(3))  # ERR an asynchronous generator expression is not supported
+    g = (i async for i in items())  # ERR an asynchronous generator expression is not supported: write an 'async def' that yields, or a list comprehension
+    d = (x for x in [1] if await asyncio.sleep(0, x))  # ERR an asynchronous generator expression is not supported: write an 'async def' that yields, or a list comprehension
+    e = (x for y in [1] for x in [await asyncio.sleep(0, y)])  # ERR an asynchronous generator expression is not supported: write an 'async def' that yields, or a list comprehension
+    k = ([i async for i in items()] for _ in range(2))  # ERR an asynchronous generator expression is not supported: write an 'async def' that yields, or a list comprehension
+    h = (await asyncio.sleep(0, i) for i in range(3))  # ERR an asynchronous generator expression is not supported: write an 'async def' that yields, or a list comprehension
 
 
 async def delegates() -> AsyncIterator[int]:

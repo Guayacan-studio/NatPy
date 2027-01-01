@@ -323,6 +323,7 @@ bool is_native_cpp_module(const std::string& module) {
 }
 
 std::string type_id_display(const TypeId& id, bool with_nullable) {
+    if (id.module == "builtins" && id.name == "_NoneType") return "None";
     // `cython.float` and Python `float` share a bare name.
     std::string out = is_native_cpp_module(id.module) ? id.module + "." + id.name : id.name;
     if (id.module == natpy::frontend::kAsyncModule && out[0] == '_') out.erase(0, 1);  // as written: `Coroutine[int]`

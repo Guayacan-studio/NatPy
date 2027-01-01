@@ -260,7 +260,7 @@ def box_at_1() -> None:
 
 
 def box_at_none_1() -> None:
-    y = Box[None](1)  # ERR incompatible type: 'int' is not assignable to '_NoneType'
+    y = Box[None](1)  # ERR incompatible type: 'int' is not assignable to 'None'
 
 
 def missing_1() -> None:

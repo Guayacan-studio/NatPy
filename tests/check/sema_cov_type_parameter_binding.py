@@ -274,7 +274,7 @@ def functions_as_arguments(xs: list[int]) -> None:
     e = applied(nothing, 1)  # ERR cannot convert 'Callable[[], int]' to 'Callable[[int, int], int]': 'nothing' takes 0 parameters, the slot passes 2
     f = applied(fn, 1)  # ERR cannot convert 'Callable[[int, str], int]' to 'Callable[[int, int], int]': parameter 2: value type 'int' cannot be narrowed to
     g: int = mapped(several, xs)  # ERR no signature of 'several' matches Callable[[...], U]; available: (int) -> int, (str) -> str  # ERR type parameter 'T' has conflicting inferred types 'object' and 'int'  # ERR cannot convert 'list[int]' to 'list[object]': type parameter 'T' of 'list' is invariant: 'int' does not exactly match 'object'  # ERR type parameter 'T' has conflicting inferred types 'object' and 'int'  # ERR incompatible type: 'list[object]' is not assignable to 'int'
-    h: int = mapped(quiet, xs)  # ERR incompatible type: 'list[_NoneType]' is not assignable to 'int'
+    h: int = mapped(quiet, xs)  # ERR incompatible type: 'list[None]' is not assignable to 'int'
     i: int = mapped(ident, xs)  # ERR incompatible type: 'list[int]' is not assignable to 'int'
     j: int = mapped(math.sqrt, [1.5])  # ERR incompatible type: 'list[float]' is not assignable to 'int'
 
@@ -350,7 +350,7 @@ def arguments_that_do_not_fit(f: Callable[[D], D], g: Callable[[], int | None], 
 
 
 def results_of_none() -> None:
-    a: int = mapped(none_fn, [1])  # ERR incompatible type: 'list[_NoneType]' is not assignable to 'int'
+    a: int = mapped(none_fn, [1])  # ERR incompatible type: 'list[None]' is not assignable to 'int'
     b: int = noisy(none_fn, "a")  # ERR incompatible type: 'str' is not assignable to 'int'
 
 
@@ -379,7 +379,7 @@ def empty_displays_as_arguments() -> None:
     g: str = of_numbers([1, "a"])  # ERR type argument 'object' is not a member of the constraint set of type parameter 'T' of 'of_numbers' -- must be one of (int, float)  # ERR incompatible type: 'object' is not assignable to 'str'
     h: int = same([], [1])  # ERR incompatible type: 'list[int]' is not assignable to 'int'
     i: int = same(None, 1)  # ERR cannot assign None to a value of type 'object': its type is not nullable here (write 'object | None' on the target to allow None)  # ERR incompatible type: 'object' is not assignable to 'int'
-    j: int = same({}, None)  # ERR incompatible type: 'dict' is not assignable to '_NoneType'  # ERR incompatible type: '_NoneType' is not assignable to 'int'
+    j: int = same({}, None)  # ERR incompatible type: 'dict' is not assignable to 'None'  # ERR incompatible type: 'None' is not assignable to 'int'
 
 
 def variadic_arguments(xs: list[int], t: tuple[int, str]) -> None:

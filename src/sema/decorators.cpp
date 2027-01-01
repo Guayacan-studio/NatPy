@@ -138,8 +138,10 @@ private:
         const AstNode& slice = annotation->node("slice");
         if (slice.kind() != "Tuple" || slice.list("elts").size() != 2) return false;
         const AstNode& result = slice.list("elts")[1].as_node();
-        return result.kind() == "Subscript" && result.node("value").kind() == "Name" &&
-               (*result.node("value").string_field("id") == "Awaitable" || *result.node("value").string_field("id") == "Coroutine");
+        if (result.kind() != "Subscript") return false;
+        std::string name = result.node("value").string_field("id").value_or("");  // `Awaitable`, or dotted
+        name.erase(0, name.rfind('.') + 1);
+        return name == "Awaitable" || name == "Coroutine";
     }
 
     // `func: Callable[P, R]` and `-> Callable[P, R]`, which name `P` and `R` for the rest.
