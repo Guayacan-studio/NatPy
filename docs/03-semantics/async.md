@@ -77,7 +77,8 @@ CoroutineImpl<int64_t> __natpy_coro_f(CoroStart __natpy_start, int64_t n) {
   two `await`s give is compared. The narrower one has a slot of its own, and the base's is a coroutine that awaits it and
   converts. In a generic class the result has to be the base's.
 - **A nested `async def`** captures by value like any closure ([control-flow.md](control-flow.md) §2), and its coroutine
-  holds the closure. A nested async generator is not supported: write it at module level or as a method.
+  holds the closure. A nested async generator is not supported, as no nested
+  generator is ([control-flow.md](control-flow.md) §3): write it at module level or as a method.
 - **Decorators.** A user-defined decorator ([function-decorators.md](function-decorators.md)) sees a function that returns a
   coroutine, and its wrapper returns that coroutine. A wrapper that is itself an `async def`, and a decorator of
   `Callable[P, Awaitable[R]]`, are errors: the wrapper template is generic over the function's result alone.
@@ -129,7 +130,7 @@ given `AsyncIterable[T]` or `AsyncIterator[T]`. `aiter(x)`, `anext(it)` and `ane
 
 An `async def` that yields is an async generator, declared `-> AsyncIterator[T]` or `-> AsyncGenerator[T, None]`. It may be a
 function, a method or an override, and both yields and awaits. Each step runs in the task that asks for it. The loop over
-one raises nothing at its end. As in any generator, there is no `asend` or `athrow`, and no `yield` in an
+one raises nothing at its end and steps it directly, also where its type is only an `AsyncIterator[T]`. As in any generator, there is no `asend` or `athrow`, and no `yield` in an
 `except` or `finally` ([control-flow.md](control-flow.md) §3a).
 
 **Closing.** A generator left half-way whose `finally` has to run is closed (`GeneratorExit` at the `yield`, then its `finally`,
@@ -145,7 +146,7 @@ which may await):
 
 `[f(x) async for x in E if await g(x)]`, and the same of sets and dicts, run as the loops they mean inside the function: an
 `await` in one suspends it. **An asynchronous generator expression** (`(x async for x in E)`, or one with an `await` beyond its first
-iterable) is an error: write an `async def` that yields, or a list comprehension.
+iterable) is an error: it is a nested async generator. Write an `async def` that yields, or a list comprehension.
 
 ## 9. The event loop
 

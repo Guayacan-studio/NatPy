@@ -230,15 +230,28 @@ class _Pulled[T]:
 
     _from: AsyncIterator[T]
 
-    __emit_cpp__("public: std::optional<T> _item;")
+    # An async generator that the annotation hides is stepped as itself: no coroutine for each item.
+    __emit_cpp__("""
+    public:
+        std::optional<T> _item;
+        _AsyncGenerator<T>* _generator = nullptr;
+    """)
 
     def __init__(self, source: AsyncIterator[T]) -> None:
         self._from = source
+        __emit_cpp__("this->_generator = NatPy::rt::natpy_try_cast<_AsyncGenerator<T>>(this->_from.get());")
 
     async def _advance(self) -> bool:
+        __emit_cpp__("""
+        if (this->_generator != nullptr) {
+            const bool yielded = co_await this->_generator->_natpy_next();
+            if (yielded) this->_item.emplace(this->_generator->_value());
+            co_return yielded;
+        }
+        """)
         try:
             __emit_cpp__("""
-            this->_item.emplace(co_await this->_from->__natpy_coro___anext__(NatPy::rt::CoroStart::Now));
+            this->_item.emplace(co_await this->_from->__natpy_coro___anext__(NatPy::rt::CoroStart::NowBorrowed));
             """)
         except StopAsyncIteration:
             return False
@@ -267,5 +280,5 @@ async def _anext_or[T](source: AsyncIterator[T], default: T) -> T:
 
 
 async def _turn() -> None:
-    """Wait for the next turn of the loop."""
+    """A bare `yield` in `__await__`: wait for the next turn of the loop."""
     __emit_cpp__("co_await NatPy::rt::AsyncWait{};")

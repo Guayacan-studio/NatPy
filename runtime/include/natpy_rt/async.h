@@ -50,8 +50,12 @@ namespace async_frame {
 
 inline constexpr size_t kSizes[] = {192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 8192, 16384, 32768};
 inline constexpr size_t kClasses = sizeof(kSizes) / sizeof(kSizes[0]);
-// A thread keeps at most this many free frames of a size.
+// A thread keeps at most this many free frames of a size: none under a sanitizer, which watches what is freed.
+#if defined(NATPY_RT_SYSTEM_ALLOC)
+inline constexpr unsigned kMostCached = 0;
+#else
 inline constexpr unsigned kMostCached = 1024;
+#endif
 
 #if defined(NATPY_RT_NO_GC)
 struct Block {
@@ -162,7 +166,7 @@ struct CoroPromise;
 struct AsyncStep {
     CoroPromise* leaf = nullptr;   // the coroutine that suspended
     void* waits_for = nullptr;     // the future it awaits; null for a bare yield
-    NullableRef<Exception> thrown; // raised where the leaf suspended, when the driver resumes it
+    NullableRef<Exception>* thrown = nullptr;  // raised where the leaf suspended, when the driver resumes it
     AsyncStep* outer = nullptr;
 };
 NATPY_RT_API AsyncStep*& natpy_async_step() noexcept;
@@ -353,7 +357,7 @@ struct AsyncWait {
     }
     void await_resume() const {
         AsyncStep* const step = natpy_async_step();
-        if (step->thrown) natpy_raise(std::exchange(step->thrown, NullableRef<Exception>()).unwrap());
+        if (step->thrown != nullptr) natpy_raise(std::move(*std::exchange(step->thrown, nullptr)).unwrap());
     }
 };
 
@@ -380,9 +384,9 @@ struct AsyncRun {
     CoroPromise* at = nullptr;
     NatpyHandling* handling = nullptr;
 
-    // One step, raising `thrown` where the coroutine waits. True once it finished.
-    bool step(AsyncStep& s, NullableRef<Exception> thrown) {
-        s.thrown = std::move(thrown);
+    // One step, raising what `thrown` holds, if given, where the coroutine waits. True once it finished.
+    bool step(AsyncStep& s, NullableRef<Exception>* thrown) {
+        s.thrown = thrown;
         AsyncStep*& current = natpy_async_step();
         s.outer = std::exchange(current, &s);
         NatpyHandling*& top = natpy_handling_top();

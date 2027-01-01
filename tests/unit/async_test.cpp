@@ -36,7 +36,7 @@ struct Runner {
     explicit Runner(C c) : coroutine(std::move(c)) { run.at = &coroutine.promise(); }
     bool step(NullableRef<Exception> thrown = {}) {
         AsyncStep s;
-        const bool finished = run.step(s, std::move(thrown));
+        const bool finished = run.step(s, thrown ? &thrown : nullptr);
         waits_for = s.waits_for;
         return finished;
     }

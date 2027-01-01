@@ -22,18 +22,18 @@ def failing() -> int:
     raise ValueError("in the thread")
 
 
-async def ticks(log: list[str]) -> None:
-    while True:
-        log.append("tick")
-        await asyncio.sleep(0.001)
+async def let_go(gate: threading.Event) -> str:
+    await asyncio.sleep(0.001)
+    gate.set()
+    return "let go"
 
 
 async def threads() -> None:
-    log: list[str] = []
-    t = asyncio.create_task(ticks(log))
+    gate = threading.Event()
+    t = asyncio.create_task(let_go(gate))
+    assert await asyncio.to_thread(lambda: gate.wait(30))  # the loop goes on meanwhile
+    assert await t == "let go"
     assert await asyncio.to_thread(lambda: blocking(3)) == 9
-    assert len(log) > 1  # the loop went on meanwhile
-    t.cancel()
     assert await asyncio.gather(*[asyncio.to_thread(squares(i)) for i in range(20)]) == [i * i for i in range(20)]
     try:
         await asyncio.to_thread(failing)
@@ -47,12 +47,13 @@ async def threads() -> None:
     with ThreadPoolExecutor(max_workers=2) as pool:
         fs = [loop.run_in_executor(pool, squares(i)) for i in range(5)]
         assert await asyncio.gather(*fs) == [0, 1, 4, 9, 16]
+    late = threading.Event()
     try:
         async with asyncio.timeout(0.001):
-            await asyncio.to_thread(lambda: blocking(1))
+            await asyncio.to_thread(lambda: late.wait(30))
         assert False
     except TimeoutError:
-        pass
+        late.set()
 
 
 def squares(i: int) -> Callable[[], int]:

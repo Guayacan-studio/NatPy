@@ -775,7 +775,7 @@ def main() -> None:
         # default -- no exception-unwind model (/EHsc) or RTTI (/GR) the way
         # this codebase (and ordinary cl.exe usage) assumes, so both are
         # added explicitly here.
-        env.Append(CXXFLAGS=["/std:c++20", "/EHsc", "/GR"])
+        env.Append(CXXFLAGS=["/std:c++20", "/EHsc", "/GR", "/bigobj"])
         if request.mode == BuildMode.LOCAL_DEBUG:
             # /MDd (debug CRT) + /Z7 (debug info embedded in each object, never
             # a shared vcNNN.pdb that parallel cl.exe processes would contend

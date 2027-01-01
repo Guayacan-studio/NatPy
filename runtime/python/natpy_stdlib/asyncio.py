@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Condition as _ThreadCondition
 from typing import Any, AsyncIterator, Awaitable, Callable, Coroutine, Final, Iterable, Iterator, Sequence
 
-from _async import CancelledError, _Closing, _Coroutine, _Hooks, _set_hooks, _turn
+from _async import CancelledError, _Closing, _Coroutine, _Hooks, _set_hooks
 
 from natpy import __cpp_include__, __emit_cpp__
 
@@ -171,7 +171,6 @@ class AbstractEventLoop:
     _tasks: list[_AnyFuture]
     _generators: list[_Closing]
     _failed: list[_AnyFuture]
-    _current: _AnyFuture | None
     _executor: ThreadPoolExecutor | None
     _handler: Callable[[AbstractEventLoop, str, Exception | None], None] | None
     _stopping: bool
@@ -182,7 +181,11 @@ class AbstractEventLoop:
     _tick_at: float  # when the host calls next, by the loop's clock; infinity: it does not
     _tick: int       # the number of that call: an older one does nothing
 
-    __emit_cpp__("public: std::atomic<bool> _has_mail{false};")
+    __emit_cpp__("""
+    public:
+        std::atomic<bool> _has_mail{false};
+        _AnyFuture* _current = nullptr;  // the task that runs, which `_turn` holds
+    """)
 
     def __init__(self) -> None:
         self._ready = []
@@ -194,7 +197,6 @@ class AbstractEventLoop:
         self._tasks = []
         self._generators = []
         self._failed = []
-        self._current = None
         self._executor = None
         self._handler = None
         self._stopping = False
@@ -839,6 +841,22 @@ class Task[T](Future[T], _Ready):
     public:
         NatPy::rt::CoroutineImpl<T> _coro;
         NatPy::rt::AsyncRun _at;
+
+        // Plain pointers: whoever runs the loop holds it, and its `_turn` holds the task.
+        void _step(NatPy::rt::NullableRef<NatPy::rt::Exception>* thrown) {
+            AbstractEventLoop* const loop = this->_loop.get();
+            _AnyFuture* const previous = std::exchange(loop->_current, this);
+            NatPy::rt::AsyncStep step;
+            const bool finished = this->_at.step(step, thrown);
+            loop->_current = previous;
+            if (finished) {
+                this->_finish();
+            } else if (step.waits_for == nullptr) {
+                loop->_ready->append(NatPy::rt::natpy_self_ref(this));
+            } else {
+                this->_wait_for(NatPy::rt::natpy_self_ref(static_cast<_AnyFuture*>(step.waits_for)));
+            }
+        }
     """)
 
     _name: str | None
@@ -910,36 +928,27 @@ class Task[T](Future[T], _Ready):
         """One step: run the coroutine until it waits or ends."""
         if self._state != _PENDING:
             return
-        loop = self._loop
-        thrown: Exception | None = None
-        if self._must_cancel:
-            thrown = self._cancelled_error()
-            self._must_cancel = False
-        self._waits_for = None
-        if thrown is not None and not self._started:
-            __emit_cpp__("this->_coro = NatPy::rt::CoroutineImpl<T>();")
-            loop._release(self)
-            self._exception = thrown
-            self._cancel(self._cancel_message)
+        if self._waits_for is not None:
+            self._waits_for = None
+        if not self._must_cancel:
+            self._started = True
+            __emit_cpp__("this->_step(nullptr);")
             return
-        self._started = True
-        previous = loop._current
-        loop._current = self
-        finished = False
-        waits_for: _AnyFuture | None = None
-        __emit_cpp__("""
-        NatPy::rt::AsyncStep step;
-        finished = this->_at.step(step, thrown);
-        if (!finished && step.waits_for != nullptr) waits_for = NatPy::rt::natpy_self_ref(static_cast<_AnyFuture*>(step.waits_for));
-        """)
-        loop._current = previous
-        if finished:
-            self._finish()
-        elif waits_for is None:
-            loop._ready.append(self)
-        elif waits_for is self:
+        thrown: Exception | None = self._cancelled_error()
+        self._must_cancel = False
+        if self._started:
+            __emit_cpp__("this->_step(&thrown);")
+            return
+        __emit_cpp__("this->_coro = NatPy::rt::CoroutineImpl<T>();")
+        self._loop._release(self)
+        self._exception = thrown
+        self._cancel(self._cancel_message)
+
+    def _wait_for(self, waits_for: _AnyFuture) -> None:
+        """Go on when `waits_for` is done."""
+        if waits_for is self:
             self._refuse("Task cannot await on itself: " + self.get_name())
-        elif waits_for._loop is not loop:
+        elif waits_for._loop is not self._loop:
             self._refuse(self.get_name() + " got a Future attached to a different loop")
         else:
             self._waits_for = waits_for
@@ -1010,7 +1019,10 @@ def create_task[T](coro: Coroutine[Any, Any, T], *, name: str | None = None) -> 
 
 def current_task() -> _AnyFuture | None:
     """The task that runs this code."""
-    return get_running_loop()._current
+    loop = get_running_loop()
+    found: _AnyFuture | None = None
+    __emit_cpp__("if (loop->_current != nullptr) found = NatPy::rt::natpy_self_ref(loop->_current);")
+    return found
 
 
 def all_tasks() -> set[_AnyFuture]:
@@ -1021,7 +1033,7 @@ def all_tasks() -> set[_AnyFuture]:
 async def sleep[T = None](delay: float, result: T = None) -> T:
     """Wait `delay` seconds and return `result`; `sleep(0)` lets the other ready tasks run once."""
     if delay <= 0:
-        await _turn()
+        __emit_cpp__("co_await NatPy::rt::AsyncWait{};")
         return result
     if delay != delay:
         raise ValueError("Invalid delay: NaN (not a number)")

@@ -387,15 +387,13 @@ version not found", that agent has no usable Visual Studio 2026 install (check
 Flags layered on top of SCons's minimal `msvc` Tool defaults, all on the base
 `Environment` so every later `.Clone()` inherits one profile:
 
-- `/std:c++20`, `/EHsc`, `/GR`.
+- `/std:c++20`, `/EHsc`, `/GR`, `/bigobj` (`checker.cpp` has more sections than an ordinary object holds).
 - Runtime linkage via `CCFLAGS` (it affects C and C++ alike): `/MDd` for
   `local_debug`, `/MD` otherwise.
 - `local_debug`: `/Z7` + `/Ob0` + `/Od`, plus `/DEBUG` at link time.
   `testing`: `/Od` + `NDEBUG`, no debug info. `retail`: `/O2` + `/Ob2` +
   `NDEBUG`, with `/GL` + `/LTCG`.
-- `/bigobj` is not added to SCons's own compiles of `natpy`; add it if one
-  hits `C1128`. Code that `natpy` itself compiles (the stdlib bundle and every
-  fixture) always gets `/bigobj`, `/Z7` when debug info is on, and `/MD`
+- Code that `natpy` itself compiles (the stdlib bundle and every fixture) always gets `/bigobj`, `/Z7` when debug info is on, and `/MD`
   from `src/backend/cxx_invoke.cpp`; no `/RTC1` is used anywhere.
 
 `mingw_support.prepare_llvm_mingw_toolchain()` is gated on
