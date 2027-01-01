@@ -1,6 +1,6 @@
 #include "type_mapping.h"
-#include "coroutine_bodies.h"
 
+#include "coroutine_bodies.h"
 #include "cpp_text.h"
 #include "int_range.h"
 #include "../frontend/desugar_async.h"

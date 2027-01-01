@@ -13,8 +13,8 @@
 #include <vector>
 
 #include "../diagnostics/diagnostic.h"
-#include "../frontend/desugar_async.h"
 #include "../frontend/ast.h"
+#include "../frontend/desugar_async.h"
 #include "../frontend/glue_call.h"
 #include "../ir/typed_ir.h"
 #include "../sema/interface.h"

@@ -412,7 +412,8 @@ fixtures it must update. `--max-stage` stops every fixture at an earlier stage (
 
 The fixtures hold what someone thought of writing. `tests/fuzz/fuzz_programs.py` writes programs nobody thought of:
 `program_generator.py` builds random modules that are well typed by construction (classes with inheritance and operators,
-dataclasses, value types, `T | None`, `object`, narrowing, closures, containers, exceptions), whose cases print what they
+dataclasses, value types, `T | None`, `object`, narrowing, closures, containers, exceptions, and in half of them coroutines, tasks
+and async generators), whose cases print what they
 compute. Each runs under CPython and then as natpy compiled it, on both memory backends. A finding is a program natpy
 rejects, one whose C++ does not compile, one that crashes, or one that prints something else.
 

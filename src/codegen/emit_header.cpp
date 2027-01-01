@@ -1,5 +1,4 @@
 #include "emit_header.h"
-#include "coroutine_bodies.h"
 #include "header_deps.h"
 
 #include <algorithm>
@@ -9,6 +8,7 @@
 #include <sstream>
 #include <tuple>
 
+#include "coroutine_bodies.h"
 #include "emit_source.h"
 #include "type_mapping.h"
 #include "../analysis/interface_lookup.h"

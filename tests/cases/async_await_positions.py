@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from typing import cast
 
 from test_registry import ITestRegistry
 
@@ -320,7 +321,39 @@ async def returns() -> None:
     taken()
 
 
+def either(o: object, n: int) -> object:
+    return o
+
+
+async def as_object(o: object) -> object:
+    return o
+
+
+async def all_positive(n: int) -> bool:
+    return all(x > 0 for x in await numbers(1, n))
+
+
+async def any_equal(n: int) -> bool:
+    return any(x == y for x in await numbers(1, n) for y in range(3))
+
+
+async def converted() -> None:
+    """Operands that wait, of a value its slot converts where it is not evaluated first."""
+    b = await yes(True)
+    o: object = ("a" if await yes(False) else await text("b"),)
+    assert str(o) == "('b',)"
+    assert b and cast(int, either(await as_object(1), await num(2))) == 1
+    xs: list[object | None] = [None if not b else await maybe("m"), b and await maybe(None)]
+    assert str(xs) == "['m', None]"
+    assert await all_positive(1) and not await all_positive(-1) and await any_equal(1) and await any_equal(5)
+    assert b and all(x > 0 for x in await numbers(1, 2)) and not (b and any(x > 5 for x in await numbers(1)))
+    n, s = await asyncio.gather(text("t"), maybe(None))
+    assert n.upper() == "T" and s is None
+    taken()
+
+
 async def everything() -> None:
+    await converted()
     await arithmetic()
     await reads_before()
     await conditions()
