@@ -9,16 +9,20 @@
 //   returns, so the step ends. The next one resumes that innermost coroutine and then, as each finishes, the one that
 //   awaits it: a loop, never a chain of tail calls, which not every backend guarantees.
 
+#include <algorithm>
+#include <cmath>
 #include <coroutine>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <new>
 #include <optional>
 #include <type_traits>
 #include <utility>
 
 #include "exceptions.h"
+#include "function.h"
 #include "generator.h"
 #include "object.h"
 #if defined(NATPY_RT_NO_GC)
@@ -496,6 +500,25 @@ public:
 private:
     Handle h_;
 };
+
+// ---- a browser page ----
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+inline constexpr bool kNatpyOnBrowserPage = true;
+extern "C" void emscripten_async_call(void (*)(void*), void*, int);
+// `call()` from the event loop of the page, in `delay` seconds.
+inline void natpy_call_on_page(double delay, const Function<void()>& call) {
+    emscripten_async_call(
+        [](void* p) {
+            const std::unique_ptr<Function<void()>> held(static_cast<Function<void()>*>(p));
+            (*held)();
+        },
+        new Function<void()>(call), static_cast<int>(std::min(std::ceil(delay * 1000.0), 2147483647.0)));
+}
+#else
+inline constexpr bool kNatpyOnBrowserPage = false;
+inline void natpy_call_on_page(double, const Function<void()>&) {}
+#endif
 
 } // namespace rt
 } // namespace NatPy

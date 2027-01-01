@@ -3481,6 +3481,10 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
                 ResolvedFunction impl = result.functions.at(fn.name);
                 impl.name = fn.name + "__natpy_impl_0";
                 result.functions.emplace(impl.name, std::move(impl));
+                // What the wrapper returns is the coroutine: the public function is an ordinary one that gives it.
+                ResolvedFunction& decorated = result.functions.at(fn.name);
+                decorated.is_async = false;
+                decorated.is_async_generator = false;
             }
         }
     }

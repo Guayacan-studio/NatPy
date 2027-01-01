@@ -148,6 +148,17 @@ def _heap_pop(heap: list[TimerHandle]) -> TimerHandle:
     return earliest
 
 
+_NEVER: Final[float] = float("inf")
+
+
+def _cannot_wait() -> bool:
+    return __emit_cpp__[bool]("NatPy::rt::kNatpyOnBrowserPage")
+
+
+def _schedule_on_page(delay: float, tick: Callable[[], None]) -> None:
+    __emit_cpp__("NatPy::rt::natpy_call_on_page(delay, tick);")
+
+
 class AbstractEventLoop:
     """The event loop of a thread: `asyncio.new_event_loop()` makes one."""
 
@@ -167,6 +178,9 @@ class AbstractEventLoop:
     _running: bool
     _closed: bool
     _names: int
+    _schedule: Callable[[float, Callable[[], None]], None] | None  # of a loop that a host drives (`run_hosted`)
+    _tick_at: float  # when the host calls next, by the loop's clock; infinity: it does not
+    _tick: int       # the number of that call: an older one does nothing
 
     __emit_cpp__("public: std::atomic<bool> _has_mail{false};")
 
@@ -187,6 +201,9 @@ class AbstractEventLoop:
         self._running = False
         self._closed = False
         self._names = 0
+        self._schedule = None
+        self._tick_at = _NEVER
+        self._tick = 0
 
     # ---- callbacks ----
 
@@ -225,6 +242,8 @@ class AbstractEventLoop:
             self._mail.append(item)
             __emit_cpp__("this->_has_mail.store(true, std::memory_order_release);")
             self._mailbox.notify()
+            if self._schedule is not None:
+                self._ask_for_tick(self.time())
 
     def _timer_cancelled(self) -> None:
         self._timers_cancelled += 1
@@ -269,6 +288,8 @@ class AbstractEventLoop:
             timeout = 0.0
         elif len(self._timers) > 0:
             timeout = max(0.0, self._timers[0]._when - self.time())
+        if timeout != 0.0 and _cannot_wait():
+            raise RuntimeError("the only thread of a browser page cannot wait: start the loop with loop.run_hosted()")
         if timeout != 0.0 or __emit_cpp__[bool]("this->_has_mail.load(std::memory_order_acquire)"):
             self._take_mail(timeout)
         if len(self._timers) > 0:
@@ -310,6 +331,55 @@ class AbstractEventLoop:
             self._stopping = False
             self._running = False
             _set_running_loop(None)
+
+    def run_hosted(self, schedule: Callable[[float, Callable[[], None]], None] | None = None) -> None:
+        """Return at once, and let the event loop of a host -- a browser page, a user interface -- run this one.
+
+        `schedule(delay, tick)` asks the host to call `tick()` once in `delay` seconds, on the thread of this call; it may
+        itself be called from any thread. Without one the loop runs on the page a browser shows. What reaches the loop from
+        outside its own callbacks does so through `call_soon_threadsafe`. CPython has no such method.
+        """
+        self._check_closed()
+        if self._running:
+            raise RuntimeError("This event loop is already running")
+        if self._schedule is not None:
+            raise RuntimeError("This event loop already runs on a host")
+        if schedule is None:
+            if not _cannot_wait():
+                raise RuntimeError("run_hosted() needs a 'schedule' outside a browser")
+            __emit_cpp__("NatPy::rt::natpy_rt_process_init(0, nullptr);")  # the page outlives `__main__`
+            self._schedule = _schedule_on_page
+        else:
+            self._schedule = schedule
+        with self._mailbox:
+            self._ask_for_tick(self.time())
+
+    def _ask_for_tick(self, when: float) -> None:
+        """Have the host call at `when`, unless it calls sooner. The mailbox is locked."""
+        schedule = self._schedule
+        if schedule is None or when >= self._tick_at:
+            return
+        self._tick_at = when
+        self._tick += 1
+        number = self._tick
+        schedule(max(0.0, when - self.time()), lambda: self._run_tick(number))
+
+    def _run_tick(self, number: int) -> None:
+        with self._mailbox:
+            if number != self._tick or self._closed:
+                return
+            self._tick_at = -1.0  # what is posted during the turn needs no other call
+        self._stopping = True
+        try:
+            self.run_forever()
+        finally:
+            with self._mailbox:
+                self._tick_at = _NEVER
+                if not self._closed:
+                    if len(self._ready) > 0 or len(self._mail) > 0:
+                        self._ask_for_tick(self.time())
+                    elif len(self._timers) > 0:
+                        self._ask_for_tick(self._timers[0]._when)
 
     def run_until_complete[T](self, future: Awaitable[T]) -> T:
         """Run until `future` is done and return its result."""
@@ -867,11 +937,21 @@ class Task[T](Future[T], _Ready):
             self._finish()
         elif waits_for is None:
             loop._ready.append(self)
+        elif waits_for is self:
+            self._refuse("Task cannot await on itself: " + self.get_name())
+        elif waits_for._loop is not loop:
+            self._refuse(self.get_name() + " got a Future attached to a different loop")
         else:
             self._waits_for = waits_for
             waits_for._add_waiter(self)
             if self._must_cancel and waits_for.cancel(self._cancel_message):
                 self._must_cancel = False
+
+    def _refuse(self, why: str) -> None:
+        """Raise RuntimeError in its next step, where it awaits what it cannot."""
+        self._exception = RuntimeError(why)
+        self._must_cancel = True
+        self._loop._ready.append(self)
 
     def _finish(self) -> None:
         self._loop._release(self)

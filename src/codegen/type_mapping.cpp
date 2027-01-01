@@ -3,6 +3,7 @@
 
 #include "cpp_text.h"
 #include "int_range.h"
+#include "../frontend/desugar_async.h"
 
 #include <algorithm>
 
@@ -43,6 +44,17 @@ std::pair<std::string, std::string> class_public_name(const std::string& module,
     if (module == "builtins") {
         auto it = kPublicNames.find(name);
         if (it != kPublicNames.end()) return it->second;
+    }
+    static const std::map<std::string, std::pair<std::string, std::string>> kAsyncNames = {
+        {"_Coroutine", {"coroutine", "builtins"}},
+        {"_AsyncGenerator", {"async_generator", "builtins"}},
+        {"BaseExceptionGroup", {"BaseExceptionGroup", "builtins"}},
+        {"ExceptionGroup", {"ExceptionGroup", "builtins"}},
+        {"StopAsyncIteration", {"StopAsyncIteration", "builtins"}},
+        {"CancelledError", {"CancelledError", "asyncio.exceptions"}},
+    };
+    if (module == natpy::frontend::kAsyncModule) {
+        if (const auto it = kAsyncNames.find(name); it != kAsyncNames.end()) return it->second;
     }
     return {name, module};
 }

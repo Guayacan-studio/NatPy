@@ -3397,6 +3397,7 @@ private:
         std::vector<ResolvedType> spelled;
         for (const TypeId& a : args) spelled.push_back(type_from_id(a));
         node.type = substitute_resolved_type_with_params(fn.return_type, fn.type_params, args);
+        node.annotations.conversions.erase(ConversionKind::Variance);  // of the type it had
         node.annotations.explicit_call_type_args = std::move(spelled);
     }
 
@@ -6728,7 +6729,8 @@ private:
             overload_param_types_ = outer;
             return;
         }
-        walk_free_function_body(func_def, rf, name, mod);
+        const auto impl = own_.functions.find(name + "__natpy_impl_0");  // of a decorated function: what it is itself
+        walk_free_function_body(func_def, impl != own_.functions.end() ? impl->second : rf, name, mod);
     }
 
     // `def f(p: str | Path): if isinstance(p, str): p = Path(p) ...` in the copy for one member: the test is decided, so
@@ -7745,6 +7747,12 @@ private:
             } else {
                 node.kind = TypedNodeKind::ExprStmt;
                 node.children.push_back(type_expr(v));
+                if (node.children[0].kind == TypedNodeKind::Call && is_coroutine(node.children[0].type)) {
+                    diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                              "this coroutine is never awaited, so nothing of it runs: write 'await' before the "
+                                              "call (async.md §3)",
+                                              v.span());
+                }
             }
         } else if (k == "Pass") {
             node.kind = TypedNodeKind::Pass;
@@ -10408,8 +10416,17 @@ private:
     // clause) and returns it with what it proves. Walrus targets inside it are rebound in
     // `narrow_env_` by the typing itself (type_expr's NamedExpr case), so the caller's facts
     // snapshot must be taken after this returns.
+    static bool is_coroutine(const std::optional<ResolvedType>& type) {
+        return type.has_value() && !type->nullable && type->id.module == natpy::frontend::kAsyncModule &&
+               type->id.name == "_Coroutine";
+    }
+
     TypedNode type_condition(const AstNode& test, CondFacts& facts) {
         TypedNode typed = type_truth_test(test);
+        if (is_coroutine(typed.type)) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "a coroutine is always true: write 'await' to test its result (async.md §3)", typed.span);
+        }
         facts = condition_facts(typed);
         return typed;
     }
@@ -12394,8 +12411,14 @@ private:
         node.ast = &expr;
         node.span = expr.span();
         const std::string& k = expr.kind();
-        if (expr.has(natpy::frontend::kAsyncItemsField) && settle_async_items(expr)) return type_expr(expr);
-        if (expr.has(natpy::frontend::kGatherField)) settle_gather(expr);
+        if (expr.has(natpy::frontend::kAsyncItemsField)) {
+            switch (settle_async_items(expr)) {
+                case AsyncItems::Pulled: break;
+                case AsyncItems::Generator: return type_expr(expr);
+                case AsyncItems::Reported: return node;
+            }
+        }
+        if (expr.has(natpy::frontend::kGatherField) && !settle_gather(expr)) return node;
         if (may_run_user_code(expr, is_store)) ++narrow_effects_;
 
         if (k == "Constant") {
@@ -17665,22 +17688,23 @@ private:
         return makes;
     }
 
-    // `_Pulled(ITER.__aiter__())`: an async generator gives its items itself, so the whole becomes ITER (async.md §7). True
-    // once `call` is ITER.
-    bool settle_async_items(const AstNode& call) {
+    // `_Pulled(ITER.__aiter__())`: an async generator gives its items itself, so the whole becomes ITER (async.md §7). `call`
+    // is then ITER.
+    enum class AsyncItems { Pulled, Generator, Reported };
+    AsyncItems settle_async_items(const AstNode& call) {
         const AstNode& source = call.list("args")[0].as_node().node("func").node("value");
         const std::optional<ResolvedType> type = type_ahead(source);
-        if (!type.has_value()) return false;
+        if (!type.has_value()) return AsyncItems::Pulled;
         if (type->nullable || type->is_generator || type->is_none_marker ||
             !find_base_instantiation(type->id, kAsyncModule, "AsyncIterable").has_value()) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "'async for' needs an object with an '__aiter__', and '" + shown_type(*type) +
                                           "' has none (async.md §7)",
                                       source.span());
-            return false;
+            return AsyncItems::Reported;
         }
         // Each overload of a function types this one tree, and ITER may be another type in the next.
-        if (type->id.name != "_AsyncGenerator" || function_stack_.back()->is_overload) return false;
+        if (type->id.name != "_AsyncGenerator" || function_stack_.back()->is_overload) return AsyncItems::Pulled;
         AstNode& whole = const_cast<AstNode&>(call);
         const bool sole = call.has(natpy::frontend::kSoleUserField) && calls_async_generator(source);
         const SourceSpan span = source.span();
@@ -17690,7 +17714,7 @@ private:
             inner = make_call(node_val(make_attribute(node_val(std::move(inner)), "_for_loop", "Load", span)), {}, span);
         }
         whole = std::move(inner);
-        return true;
+        return AsyncItems::Generator;
     }
 
     // The type of `expr`, which is typed again where it belongs: nothing is reported.
@@ -17703,24 +17727,25 @@ private:
     }
 
     // `asyncio.gather(a, b)`: a `list[T]` where every awaitable gives a `T`, and otherwise a tuple, by the function of
-    // asyncio.py for so many (async.md §10).
-    void settle_gather(const AstNode& call) {
+    // asyncio.py for so many (async.md §10). False once the call is reported.
+    bool settle_gather(const AstNode& call) {
         constexpr size_t kMost = 8;
         for (const AstNode& k : call.nodes("keywords")) {
             if (k.string_field("arg") != "return_exceptions") continue;
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "'return_exceptions' decides the type of the result: write True or False here (async.md §10)",
                                       k.node("value").span());
+            return false;
         }
         const natpy::frontend::NodeRange args = call.nodes("args");
         std::vector<TypeId> results;
         for (const AstNode& arg : args) {
-            if (arg.kind() == "Starred") return;
+            if (arg.kind() == "Starred") return true;
             const std::optional<ResolvedType> type = type_ahead(arg);
             const std::optional<TypeId> base = type.has_value() && !type->nullable && !type->is_generator
                                                    ? find_base_instantiation(type->id, kAsyncModule, "Awaitable")
                                                    : std::nullopt;
-            if (!base.has_value()) return;  // the call itself reports it
+            if (!base.has_value()) return true;  // the call itself reports it
             results.push_back(base->args[0]);
         }
         const bool same = std::all_of(results.begin(), results.end(), [&](const TypeId& r) { return same_slots(r, results[0]); });
@@ -17729,7 +17754,7 @@ private:
                                       "'gather' takes at most " + std::to_string(kMost) +
                                           " awaitables whose results have different types; gather them in groups (async.md §10)",
                                       call.span());
-            return;
+            return false;
         }
         AstNode& func = const_cast<AstNode&>(call).field("func").as_node_mutable();
         const std::string name = same ? "gather" : "_gather" + std::to_string(results.size());
@@ -17740,6 +17765,7 @@ private:
                                       call.span());
         }
         func.field("attr") = AstValue(name);
+        return true;
     }
     std::map<const AstNode*, std::string> gathers_;
 

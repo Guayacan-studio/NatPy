@@ -1,5 +1,7 @@
 #include "decorators.h"
 
+#include "../frontend/desugar_async.h"
+
 #include <tuple>
 #include <utility>
 
@@ -130,10 +132,24 @@ private:
         return nullptr;
     }
 
+    // `Callable[P, Awaitable[R]]`, of a decorator for `async def` alone.
+    static bool gives_awaitable(const AstNode* annotation) {
+        if (annotation == nullptr || annotation->kind() != "Subscript") return false;
+        const AstNode& slice = annotation->node("slice");
+        if (slice.kind() != "Tuple" || slice.list("elts").size() != 2) return false;
+        const AstNode& result = slice.list("elts")[1].as_node();
+        return result.kind() == "Subscript" && result.node("value").kind() == "Name" &&
+               (*result.node("value").string_field("id") == "Awaitable" || *result.node("value").string_field("id") == "Coroutine");
+    }
+
     // `func: Callable[P, R]` and `-> Callable[P, R]`, which name `P` and `R` for the rest.
     bool check_signature(const std::string& owner, const AstNode& func, const AstNode* annotation) {
         const auto signature = callable_signature(annotation);
         if (!signature.has_value()) {
+            if (gives_awaitable(annotation)) {
+                return fail(func.span(), owner + " awaits what it decorates, which is not supported: annotate 'Callable[P, R]' and "
+                                                 "return the coroutine from the wrapper, or call a function that awaits it");
+            }
             return fail(func.span(), owner + " parameter '" + *func.string_field("arg") + "' must be annotated 'Callable[P, R]'");
         }
         std::tie(pspec_, schema_.return_var) = *signature;
@@ -191,6 +207,9 @@ private:
     // `@wraps(func) def wrapper(*args: P.args, **kwargs: P.kwargs) -> R` (rules 5 and 6).
     bool check_wrapper(const AstNode& wrapper) {
         const std::string shown = "decorator wrapper '" + *wrapper.string_field("name") + "'";
+        if (natpy::frontend::is_async_def(wrapper)) {
+            return fail(wrapper.span(), shown + " cannot be an 'async def': return the coroutine the function gives");
+        }
         // Only `functools.wraps` may stand on a nested def (canonical_markers.cpp).
         bool has_wraps = false;
         for (const AstNode& d : wrapper.nodes("decorator_list")) {

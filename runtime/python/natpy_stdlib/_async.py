@@ -30,7 +30,7 @@ class BaseExceptionGroup(Exception):
     def __init__(self, message: str, exceptions: Sequence[Exception]) -> None:
         if len(exceptions) == 0:
             raise ValueError("second argument (exceptions) must be a non-empty sequence")
-        super().__init__(message, tuple(exceptions))
+        super().__init__(message, list(exceptions))
         self.message = message
         self.exceptions = tuple(exceptions)
 
