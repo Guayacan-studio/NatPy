@@ -48,7 +48,9 @@
 // it freely when Phase 6 discovers it needs more.
 #pragma once
 
+#include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -386,6 +388,12 @@ enum class Membership : uint8_t {
     Items,   // each item of a list or a `tuple[T, ...]`
     Lookup,  // the container's own search: a hash, or a substring
     Dunder,  // its class's `__contains__`
+};
+
+// The integers from `lo` to `hi`, both included; any `int` by default.
+struct IntRange {
+    int64_t lo = std::numeric_limits<int64_t>::min();
+    int64_t hi = std::numeric_limits<int64_t>::max();
 };
 
 struct TypedAnnotations {
@@ -1058,7 +1066,9 @@ struct TypedAnnotations {
     // its copy emitted when every guard holds are unchecked.
     std::vector<RegionHoist> region_hoists;
     std::vector<IndexBoxGuard> region_box_guards;
-    // On a subscript reading or writing a RegionHoist: its key.
+    // On a subscript reading or writing a RegionHoist: its key. On a `+`, `-`, `*` or unary `-` of an index that an
+    // IndexBoxGuard covers: the guard's `hoist`. The node runs only inside the guard's loops, so where that guard holds its
+    // result fits in 64 bits (operator-ir.md §4).
     std::string hoist_key;
     // On a range `for` inside a frozen region, or the region itself: a positive literal step, a constant stop of
     // at most 8 and a start that is constant once every enclosing such loop is unrolled (a literal, or the
@@ -1080,6 +1090,8 @@ struct TypedAnnotations {
     // A narrowed attribute-chain or global read with no call, yield, await or store to that field/global
     // between the narrowing and the read (noexcept-inference.md §6): its re-check cannot fail.
     bool narrow_read_clean = false;
+    // S5.10: what a `Name`, or a module's `m.X`, can hold where it is read (analysis/local_ints.h); unset: any value of its type.
+    std::optional<IntRange> int_values;
     // S5.7: this node's own operation (children excluded) may throw; read by S5.5's CFG for exception edges.
     std::optional<bool> may_throw;
 

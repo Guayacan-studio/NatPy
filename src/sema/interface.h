@@ -546,6 +546,9 @@ struct ResolvedInterface {
     // constant's real value cross-module, the same way emit_header.cpp
     // already renders it for this module's own declaration.
     std::map<std::string, std::string> constexpr_final_var_text;
+    // The value of each of those that is an `int` or a `bool`, which bounds the arithmetic of whoever reads it
+    // (analysis/local_ints.h).
+    std::map<std::string, int64_t> final_ints;
     // Found by S5 and set by the driver, for check_protocol_tests: a class of any module may be what a test misses.
     std::vector<ProtocolTest> protocol_tests;
     // Module vars whose ModuleVar::literal_final_value is set, by name: what a library-bundle

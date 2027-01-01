@@ -1946,6 +1946,15 @@ struct FrozenRegions {
         return true;
     }
 
+    // `index` is covered by a box guard of `hoist`: so is each operation in it. Each is affine in the loop variables (a
+    // product varies on one side only), so its extremes are at the corners, where the guard computes it too. Only the
+    // index's own nodes: a local's right-hand side also runs where an empty inner loop makes the guard hold untested.
+    static void mark_guarded_arithmetic(TypedNode& index, const std::string& hoist) {
+        if (index.kind != natpy::ir::TypedNodeKind::BinOp && index.kind != natpy::ir::TypedNodeKind::UnaryOp) return;
+        index.annotations.hoist_key = hoist;
+        for (TypedNode& c : index.children) mark_guarded_arithmetic(c, hoist);
+    }
+
     // A subscript whose storage a region hoists: a list local (Phase 3c), a sequence of Phase 3f. A store inside a region
     // is one LoopBodyScan accepted, a plain data element (plain_elem_store).
     void mark_subscript(TypedNode& tn) {
@@ -1965,6 +1974,7 @@ struct FrozenRegions {
         if (tn.ast->node("value").kind() == "Name") prove_index(tn, key, region);
         if (!tn.annotations.list_index_in_range && !tn.annotations.list_index_guarded) {
             tn.annotations.list_index_guarded = box_guard(tn.ast->node("slice"), key, region);
+            if (tn.annotations.list_index_guarded) mark_guarded_arithmetic(tn.children[1], key);
         }
     }
 

@@ -1234,6 +1234,11 @@ public:
         return node.annotations.list_index_in_range ||
                (node.annotations.list_index_guarded && guarded_hoists_.count(lb) != 0);
     }
+    // Whether `n`, an operation of an index, is emitted where the guard that bounds its result holds.
+    bool guard_bounds(const TypedNode& n) const {
+        const auto* h = hoisted_list(n.annotations.hoist_key);
+        return h != nullptr && guarded_hoists_.count(h->first) != 0;
+    }
     const std::pair<std::string, std::string>* hoisted_list(const std::string& name) const {
         for (auto it = hoisted_lists_.rbegin(); it != hoisted_lists_.rend(); ++it) {
             if (it->first == name) return &it->second;
@@ -1365,19 +1370,9 @@ public:
     // whose values stay in `[0, bound)` (range_index_bound): name -> that bound. `T[i]` of a fixed tuple with at
     // least `bound` slots needs no index check (emit_subscript).
     std::map<std::string, int64_t> bounded_loop_index_;
-    // The variables of the range loops being emitted that nothing else assigns.
-    KnownInts known_ints_;
-    // Makes `name` a variable of values `range` (nullopt: any) until the end of the scope.
-    struct KnownIntScope {
-        KnownInts& known;
-        KnownInts outer;
-        KnownIntScope(KnownInts& k, const std::string& name, const std::optional<IntRange>& range) : known(k), outer(k) {
-            known.erase(name);
-            if (range.has_value()) known.emplace(name, *range);
-        }
-        explicit KnownIntScope(KnownInts& k) : known(k), outer(std::exchange(k, {})) {}
-        ~KnownIntScope() { known = std::move(outer); }
-    };
+    // An expression is being written ahead of where the program evaluates it, so what its locals hold there says nothing.
+    bool ahead_of_its_place_ = false;
+    IntRange values_of(const TypedNode& n) const { return ahead_of_its_place_ ? IntRange{} : int_range(n); }
     std::optional<std::set<std::string>> own_constexpr_final_vars_;
     // Where each function-scoped local is declared (local_decl_plan.h), filled per body as it is emitted.
     natpy::codegen::LocalDeclPlan local_decl_plan_;
@@ -4954,12 +4949,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         } else {
             bounded_loop_index_.erase(tname);
         }
-        {
-            const KnownIntScope counted(known_ints_, tname, target_counts && literal_step.has_value()
-                                                                ? std::optional(range_variable(iter_node, *literal_step, known_ints_))
-                                                                : std::nullopt);
-            emit_block_stmts(out, body_block, indent + 1);
-        }
+        emit_block_stmts(out, body_block, indent + 1);
         bounded_loop_index_ = std::move(outer_bounds);
         pop_scope();
         out << ind(indent) << "}\n";
@@ -5046,7 +5036,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         std::string test;
         std::vector<std::string> items;
         const std::string at = "__li";
-        if (source.counts) items.push_back(start.empty() || start == "0" ? at : "(" + start + " + " + at + ")");
+        if (source.counts && (start.empty() || start == "0")) {
+            items.push_back(at);
+        } else if (source.counts) {
+            const bool fits = int_range_of("Add", values_of(*source.start), {0, kMaxLength}).has_value();
+            items.push_back(fits ? "(" + start + " + " + at + ")" : "NatPy::rt::natpy_iadd(" + start + ", " + at + ")");
+        }
         for (const std::string& name : names) {
             test += (test.empty() ? "" : " && ") + std::string("__li < NatPy::rt::natpy_len(") + name + ")";
             items.push_back(name + "->getitem(" + at + ")");
@@ -5357,7 +5352,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         for (const natpy::ir::IndexBoxGuard& g : node.annotations.region_box_guards) {
             const auto* h = hoisted_list(g.hoist);
             if (h == nullptr) continue;
+            ahead_of_its_place_ = true;
             std::optional<std::string> test = box_guard_text(g, "static_cast<int64_t>(" + h->second + ")");
+            ahead_of_its_place_ = false;
             if (!test.has_value()) {
                 unguardable.insert(h->first);
                 continue;
@@ -8205,11 +8202,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return declaring.size() > 1 || !declaring.at(0)->type_params.empty();
     }
 
-    // Whether the C++ expression of an `int` is an `int64_t`: a literal's, and what is computed from only literals and
-    // bools, is an `int`.
+    // Whether the C++ expression of an `int` is surely an `int64_t`: a literal may lose its width (plain_int_literal), and
+    // what is computed from only literals and bools with it, but for Python's own arithmetic (emit_arithmetic).
     static bool is_int64_in_cpp(const TypedNode& n) {
         if (n.kind == TypedNodeKind::Constant || !is_named(n.type, "int")) return false;
         if (n.kind != TypedNodeKind::UnaryOp && n.kind != TypedNodeKind::BinOp && n.kind != TypedNodeKind::IfExp) return true;
+        if (n.kind == TypedNodeKind::BinOp && n.annotations.arithmetic == Arithmetic::Int) return true;
         return std::any_of(n.children.begin(), n.children.end(), is_int64_in_cpp);
     }
 
@@ -8365,11 +8363,16 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return "static_cast<bool>(" + lhs + " " + binop_symbol(op) + " " + rhs + ")";
             case Arithmetic::Int: {
                 if (op == "LShift" || op == "RShift" || additive) {
-                    const IntRange a = int_range(l, known_ints_);
-                    const IntRange b = int_range(r, known_ints_);
-                    // One operand at least is an `int64_t` in C++: a `bool` or a plain literal computes as `int`.
-                    if (int_range_of(op, a, b).has_value() && (is_int64_in_cpp(l) || is_int64_in_cpp(r))) {
-                        return "(" + plain_int_literal(lhs) + " " + binop_symbol(op) + " " + plain_int_literal(rhs) + ")";
+                    if (int_range_of(op, values_of(l), values_of(r)).has_value() || guard_bounds(node)) {
+                        // One operand at least is an `int64_t` in C++, a literal by its spelling if need be: a `bool` and a
+                        // plain literal compute as `int`.
+                        const std::string a = plain_int_literal(lhs);
+                        const std::string b = plain_int_literal(rhs);
+                        const bool wide = (a == lhs && is_int64_in_cpp(l)) || (b == rhs && is_int64_in_cpp(r));
+                        const std::string sym = " " + binop_symbol(op) + " ";
+                        if (wide) return "(" + a + sym + b + ")";
+                        if (a != lhs) return "(" + lhs + sym + b + ")";
+                        if (b != rhs) return "(" + a + sym + rhs + ")";
                     }
                     if (additive) return call("i" + name(), plain_int_literal(lhs), plain_int_literal(rhs));
                     return "(NatPy::rt::natpy_py_int_shift{static_cast<int64_t>(" + lhs + ")} " + binop_symbol(op) + " " +
@@ -8926,7 +8929,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
             const std::string plain = plain_int_literal(operand);
             if (plain != operand && plain[0] != '-') return render_int_literal(-std::stoll(plain));
-            if (int_range(node.children[0], known_ints_).lo != std::numeric_limits<int64_t>::min()) return "(-" + operand + ")";
+            if (values_of(node.children[0]).lo != std::numeric_limits<int64_t>::min() || guard_bounds(node)) return "(-" + operand + ")";
             return "NatPy::rt::natpy_ineg(" + operand + ")";
         }
         if (opkind == "USub") return "(-" + operand + ")";
@@ -9107,7 +9110,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // integer up to 2**53, and past that `i` cannot round down to a smaller `f`.
     bool converts_exactly(const TypedNode& i, const TypedNode& f) {
         constexpr int64_t kExact = int64_t{1} << 53;
-        const IntRange range = int_range(i, known_ints_);
+        const IntRange range = values_of(i);
         if (range.lo >= -kExact && range.hi <= kExact) return true;
         const AstValue* v = f.kind == TypedNodeKind::Constant ? f.ast->get("value") : nullptr;
         return v != nullptr && std::fabs(v->as_double()) < static_cast<double>(kExact);
@@ -12546,7 +12549,6 @@ private:
     // params -- this also lets the def call itself or be called with
     // ordinary (non-Callable-inferred) argument types.
     void emit_nested_functiondef(std::ostream& out, const TypedNode& node, int indent) {
-        const KnownIntScope parameters(known_ints_);
         std::string name = node.ast->string_field("name").value_or("");
 
         std::vector<std::pair<std::string, std::string>> params;  // (cpp_type, name)
@@ -12995,15 +12997,6 @@ private:
         std::vector<std::string> items;
         auto emit_body = [&](std::ostream& o, int body_indent) {
             push_scope();
-            // The clause's names hide the enclosing ones.
-            const std::optional<int64_t> step =
-                iter_typed.annotations.is_range_ctor_call ? literal_range_step(iter_typed) : std::nullopt;
-            const KnownInts outer_ints = known_ints_;
-            std::optional<KnownIntScope> unpacked;
-            if (!target_is_name) unpacked.emplace(known_ints_);
-            const KnownIntScope counted(known_ints_, tname, step.has_value()
-                                                                ? std::optional(range_variable(iter_typed, *step, outer_ints))
-                                                                : std::nullopt);
             if (!dict_in_place) mark_declared(tname);
             if (indexed.has_value()) {
                 bind_items(o, body_indent, *target_ast, target_typed, items, /*fresh_names=*/true);
@@ -13696,7 +13689,6 @@ private:
         untyped_params_.insert(param_names.begin(), param_names.end());
         std::string body_text;
         {
-            const KnownIntScope parameters(known_ints_);
             const TypedNode& result = node.children[0];
             // A walrus binds a local of the lambda's own, whatever an enclosing name of the same spelling is.
             std::ostringstream locals;

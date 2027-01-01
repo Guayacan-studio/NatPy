@@ -1060,14 +1060,6 @@ std::optional<int64_t> exact(const char* op, int64_t l, int64_t r) {
     return v.has_value() ? std::optional<int64_t>(v->lo) : std::nullopt;
 }
 
-// `base ** exp`, or nullopt when it leaves int64_t, as any base but 0, 1 and -1 does within 63 steps.
-std::optional<int64_t> exact_power(int64_t base, int64_t exp) {
-    if (exp > 2 && base >= -1 && base <= 1) exp = 2 - exp % 2;
-    std::optional<int64_t> result = 1;
-    for (; exp > 0 && result.has_value(); --exp) result = exact("Mult", *result, base);
-    return result;
-}
-
 std::optional<int64_t> int_binop(const std::string& op, int64_t l, int64_t r) {
     if (op == "Add" || op == "Sub" || op == "Mult") return exact(op.c_str(), l, r);
     if (op == "BitOr") return l | r;
@@ -1223,13 +1215,14 @@ std::vector<ConstexprFinalDecl> constexpr_final_module_decls(
             const std::optional<ConstValue> v = constant_value(*value, fold);
             if (!v.has_value()) continue;
             auto [in_header, text] = both([&] { return render_constexpr_initializer(*value, fold); });
-            decls.push_back({name, std::move(in_header), std::move(text)});
+            decls.push_back({name, std::move(in_header), std::move(text),
+                             type.id.name == "float" ? std::nullopt : std::optional(v->i)});
             fold.values.emplace(name, type.id.name == "float" ? ConstValue::of_float(v->as_double())
                                       : type.id.name == "int" ? ConstValue::of_int(v->i)
                                                               : *v);
         } else if (is_constexpr_tuple_final_type(type) && is_constexpr_tuple_initializer(*value, type.id, fold)) {
             auto [in_header, text] = both([&] { return render_constexpr_tuple_initializer(*value, type.id, fold); });
-            decls.push_back({name, std::move(in_header), std::move(text)});
+            decls.push_back({name, std::move(in_header), std::move(text), std::nullopt});
         }
     }
     return decls;

@@ -92,6 +92,7 @@ NATPY_SOURCES = [
     "src/analysis/refcount_elision.cpp",
     "src/analysis/store_effects.cpp",
     "src/analysis/operand_use.cpp",
+    "src/analysis/local_ints.cpp",
     "src/analysis/ownership_verify.cpp",
     "src/diagnostics/render.cpp",
     "src/codegen/type_mapping.cpp",
@@ -1396,6 +1397,7 @@ def main() -> None:
     driver_layout_test = _link_against_natpy("driver_layout_test")
     driver_requests_test = _link_against_natpy("driver_requests_test")
     project_run_test = _link_against_natpy("project_run_test")
+    int_range_test = _link_against_natpy("int_range_test")
     terminal_test = _compile_and_link_cpp_test("terminal_test", terminal_sources + [_src("diagnostics", "render.cpp")] + json_sources)
     incremental_test = _compile_and_link_cpp_test("incremental_test", [_src("driver", "incremental.cpp")] + json_sources)
     compile_cache_test = _compile_and_link_cpp_test(
@@ -1512,6 +1514,7 @@ def main() -> None:
         ("natpy_bundle_search_test", bundle_search_test),
         ("natpy_driver_bundles_test", driver_bundles_test),
         ("natpy_driver_layout_test", driver_layout_test),
+        ("natpy_int_range_test", int_range_test),
         ("natpy_driver_requests_test", driver_requests_test),
         ("natpy_project_run_test", project_run_test),
         ("natpy_incremental_test", incremental_test),
