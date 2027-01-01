@@ -161,12 +161,7 @@ class Mapped:
     x: int
 
 
-@dataclass(match_args=False, weakref_slot=False)  # ERR @dataclass option 'match_args=False' is not supported
-class NoMatchArgs:
-    x: int
-
-
-@dataclass(match_args=True, weakref_slot=True)  # ERR @dataclass option 'weakref_slot=True' is not supported
+@dataclass(match_args=False, weakref_slot=True)  # ERR @dataclass option 'weakref_slot=True' is not supported
 class WeakrefSlot:
     a: int = field(default=1, compare=FLAG)  # ERR field() option 'compare' must be a literal True or False
     b: int = field(default=1, repr=1)  # ERR field() option 'repr' must be a literal True or False

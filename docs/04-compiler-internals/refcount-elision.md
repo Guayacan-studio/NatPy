@@ -621,6 +621,7 @@ of plain, non-nullable field reads (`c = a.b.f`; the last field may be `T | None
   `is`, or an argument Phase 4 borrowed. The chain starts at `self`, a parameter or a reference local that those
   statements neither bind again nor move. When it starts at another cursor, the names that one was read through count too.
   The other bindings of `c`, if any, are chains from `c` itself or from the same start: `cur = self.head` ... `cur = cur.next`.
+  A capture of a pattern (`case Bin(left=l)`) is such a local, read through the borrowed locals of Phase 3j.
 - **S5.8** (`collect_field_cursors`) knows what code may store. The cursor becomes a `Storage::Borrow` when the
   statements from the binding to the last use, all together, store none of the chain's field names, run nothing it
   cannot name, and do not synchronize with another thread ([store-effects.md](store-effects.md) §2). Otherwise it stays
@@ -628,9 +629,22 @@ of plain, non-nullable field reads (`c = a.b.f`; the last field may be `T | None
 
 **Soundness.** The root is held by the frame, or by the caller for the whole call; each field holds the next object, and
 no statement of the region can store it, a `__del__` included, since a release that may run one is part of the effect. A
+cursor itself releases nothing, so the module's candidates are all taken to borrow at first and those the effects refute are
+taken away until none is: `left = e.left; return total(left)` borrows although `total` calls itself. A
 store by another thread that is not ordered after the last use is a data race of the program: ordering it takes a lock or
 the like, which the region may not contain. `with self.lock: p = self.part` followed by a use of `p` thus owns `p`.
 Generators are out.
+
+### Phase 3j — what a pattern reads
+
+The lowering of a `match` keeps what a pattern reads -- the subject at the class it tested, a field, an element, a dict's
+value -- in a local of its own, read by the tests after it and by the captures its case starts with, and by nothing else
+([pattern-matching.md §1](../03-semantics/pattern-matching.md)). `PatternBorrows` makes such a local a raw pointer
+(`Storage::Borrow` for an object, `Storage::View` for a value where it lies) when what runs between its binding and its last
+read is only plain reads, comparisons of builtin values, loop-safe calls and binding captures, none of which releases an
+object whose `__del__` could. The owner it was read from must itself be held for that long: a parameter, a local that no
+capture of the case rebinds, or another such borrow. A property, a user's `__eq__` or `__len__`, or an opaque call in a
+guard keeps it owned. It runs before the CFG is built, so later phases see a local that owns nothing.
 
 ### Phase 4 — borrowed parameters
 
@@ -640,8 +654,8 @@ functions. Only a function whose every caller sees one signature qualifies: a fr
 a `@final` class that overrides nothing, not one used as a value. The caller keeps the object alive for the call: its
 local does, or S5.8 pins the field it was read from.
 
-A `T | None` parameter qualifies as well: `x is None` is `x == nullptr`, and a narrowed read is the pointer itself. A read
-narrowed to another class (`isinstance`) keeps the parameter owning, and so does a truth test. `total(t: Tree | None)`
+A `T | None` parameter qualifies as well: `x is None` is `x == nullptr`, and a narrowed read is the pointer itself; one
+narrowed to a derived class (`isinstance`, a class pattern) is that pointer cast. A truth test keeps the parameter owning. `total(t: Tree | None)`
 walks a tree without touching a count.
 
 ### Phase 5 — nullable dereferences

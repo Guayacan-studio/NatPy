@@ -150,7 +150,7 @@ The document map:
   because they need dynamic/reflective behavior NatPy's static model can't
   provide (descriptors, `__getattr__`/`__setattr__`, pickle/copy, generics
   introspection), and the ones deferred behind an unimplemented prerequisite
-  (async dunders, `__match_args__`/pattern matching).
+  (async dunders).
 - [`docs/03-semantics/control-flow.md`](docs/03-semantics/control-flow.md) —
   range-based `for` loops, by-value-only lambda/closure capture (mutate-
   after-capture and self-recursive nested closures are compile errors),
@@ -180,8 +180,9 @@ The document map:
   PEP 695 `type X = ...` as a pure compile-time substitution (no runtime type
   object), alias-of-alias chains, same-module-only scope.
 - [`docs/03-semantics/pattern-matching.md`](docs/03-semantics/pattern-matching.md) —
-  `match`/`case` as a nested `if`/`else` cascade, reusing `isinstance`
-  downcasting for class patterns (design only, not yet implemented).
+  `match`/`case` as the `if`/`elif` chain it means, written between S4 and S5
+  (`src/sema/match_lowering.cpp`): every pattern of Python 3.14, `__match_args__`, narrowing, captures as function
+  locals (§8), exhaustiveness and `typing.assert_never` (§9), what it costs (§10).
 - [`docs/03-semantics/generic-variance.md`](docs/03-semantics/generic-variance.md) —
   declaration-site generic variance, inferred (never declared) from how a
   class's own body uses its type parameters, mirroring real mypy's PEP 695
@@ -687,17 +688,23 @@ These are unresolved in the spec and need a decision before or during the
 corresponding implementation phases. They are repeated in the relevant `docs/`
 files; this list exists so agents can spot them quickly:
 
-- `pattern-matching.md`'s six sub-questions (dotted-name/enum value patterns,
-  `str`/`bytes` sequence-pattern exclusion, `tuple` sequence patterns,
-  non-`@dataclass` `__match_args__`, guard-clause narrowing interaction,
-  exhaustiveness diagnostics) — the whole document is design-only, not yet
-  implemented, and these are deliberately left as a block rather than
-  resolved individually.
 - Watch mode (`--watch`) and language-server mode (canonical home: cli.md) —
   deferred, no v1 design commitment.
 
 **Deliberate deviations from Python semantics** (see full details in the docs):
 
+- **A pattern that no value of the subject's static type can match is a compile error** (`case "a"` on an `int`, `case None`
+  on a type without `None`), except in the body of one arm of a union or overload, where it is dead code
+  (pattern-matching.md §2)
+- **A sequence or mapping pattern needs a subject whose static type says that it is one, and a generic class pattern
+  (`case Box(v)`) one that says its type arguments** -- on an `object` both are compile errors; test it with
+  `isinstance(x, list[int])` / `isinstance(x, Box[int])` first (pattern-matching.md §4 to §6)
+- **`__match_args__` is read at compile time** -- a tuple of string literals in the class body, and no attribute at run time
+  (pattern-matching.md §6)
+- **`typing.assert_never(x)` that can run is a compile error** naming what the `match` leaves, where CPython raises when it runs
+  (pattern-matching.md §9)
+- **A class pattern reads its attributes one by one, as its tests reach them**, and a captured one after those tests -- CPython
+  reads all of them first; only a property or an `__eq__` with an effect can show it (pattern-matching.md §11)
 - **An `int` stored in a `float` slot is a `float`, and a `bool` stored in an `int` slot is an `int`** -- a parameter,
   field, element or variable of type `float` given `12` prints `12.0`, and one of type `int` given `True` prints `1`,
   where CPython keeps the object; an expression that is an int here and a float there (`n or 0.5`, an `object` tested

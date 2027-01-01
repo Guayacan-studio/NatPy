@@ -22,7 +22,6 @@ struct Scope {
 // The message for a node NatPy rejects, or nullptr for a supported one.
 const char* unsupported_message(const AstNode& node, const Scope& scope) {
     const std::string& k = node.kind();
-    if (k == "Match") return "'match' statements are not supported (pattern-matching.md is design-only)";
     if (k == "Await") return "'await' is not supported: NatPy has no async/await";
     if (k == "AsyncFunctionDef") return "'async def' is not supported: NatPy has no async/await";
     if (k == "AsyncFor") return "'async for' is not supported: NatPy has no async/await";

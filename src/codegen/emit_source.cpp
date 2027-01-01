@@ -27,6 +27,7 @@
 #include "local_decl_plan.h"
 #include "noexcept_check.h"
 #include "type_mapping.h"
+#include "../sema/match_lowering.h"
 #include "../sema/redefinitions.h"
 #include "../sema/operator_rules.h"
 #include "../sema/settle_conversions.h"
@@ -1518,14 +1519,16 @@ public:
     std::optional<std::string> lent_pointer(const TypedNode& n, const std::string& storage) {
         const TypedAnnotations& a = n.annotations;
         const bool narrowed = a.narrowed_from.has_value();
-        if (is_borrowed_name(n)) return narrowed ? std::optional(storage) : std::nullopt;
+        if (is_borrowed_name(n)) return narrowed || natpy::sema::is_pattern_place(name_of(n)) ? std::optional(object_pointer(n)) : std::nullopt;
         if (!a.deref_borrow_read || a.gives_up()) return std::nullopt;
         const std::vector<Conversion>& steps = a.narrowing.steps();
+        const bool downcasts = narrowed && steps.size() == 1 && steps[0].kind == ConversionKind::Downcast;
         const bool unwraps = narrowed && steps.size() == 1 && steps[0].kind == ConversionKind::Unwrap &&
                              !a.narrowed_from->is_type_param && !is_optional_storage(*a.narrowed_from);
         if (n.kind == TypedNodeKind::Name) {
             const std::string name = name_of(n);
             if (!is_declared(name) || is_substituted(name)) return std::nullopt;
+            if (downcasts) return object_pointer(n);
             const bool deferred = deferred_storage(name) == DeferredStorage::NullableRef;
             if (narrowed ? !unwraps : !deferred) return std::nullopt;
         } else if (!unwraps) {
@@ -3395,6 +3398,30 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         walrus_assignment_names_.clear();
         walrus_prebound_names_.clear();
         walrus_hold_nodes_.clear();
+        pattern_storage_.clear();
+        note_pattern_storage(body_block);
+    }
+    // The locals a pattern keeps a pointer in, instead of the value (Phase 3j).
+    std::map<std::string, TypedAnnotations::Storage> pattern_storage_;
+    void note_pattern_storage(const TypedNode& n) {
+        if (n.kind == TypedNodeKind::NamedExpr && n.annotations.storage != TypedAnnotations::Storage::Owned) {
+            pattern_storage_[walrus_target(n)] = n.annotations.storage;
+        }
+        for (const TypedNode& c : n.children) note_pattern_storage(c);
+    }
+    // Declares the pointer; every read of the local is then of what it points at.
+    void declare_pattern_pointer(std::ostream& out, int indent, const natpy::codegen::PlannedLocalDecl& d,
+                                 TypedAnnotations::Storage storage) {
+        const bool object = storage == TypedAnnotations::Storage::Borrow;
+        const std::string name = cpp_safe_identifier(d.name);
+        out << ind(indent) << (object ? bare_reference_inner_type(d.type, own_.dotted_name, &ctx_) : "const " + local_storage_of(d.type))
+            << "* " << name << " = nullptr;\n";
+        mark_declared(d.name);
+        if (object) {
+            mark_borrowed(d.name);
+        } else {
+            add_substitution(d.name, "(*" + name + ")");
+        }
     }
 
     // Declares the slot a `return` crossing a `finally` parks its value in (emit_leave); `ret_cpp` empty = void.
@@ -3441,6 +3468,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (sit == bit->second.end()) return;
         for (const natpy::codegen::PlannedLocalDecl& d : sit->second) {
             if (is_declared(d.name)) continue;
+            if (const auto pointer = pattern_storage_.find(d.name); pointer != pattern_storage_.end()) {
+                declare_pattern_pointer(out, indent, d, pointer->second);
+                continue;
+            }
             declare_unassigned_local(out, indent, d.name, local_storage_of(d.type));
         }
     }
@@ -3718,6 +3749,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
             if (target_ast.kind() == "Name") {
                 std::string name = target_ast.string_field("id").value_or("");
+                if (target_typed.annotations.storage == TypedAnnotations::Storage::View) {
+                    out << ind(indent) << "const auto& " << cpp_safe_identifier(name) << " = " << target_value_text << ";\n";
+                    mark_declared(name);
+                    continue;
+                }
                 // Refcount elision (S5.5, Phase 3): a cursor -- a fresh local
                 // that only borrows a parameter through `->`. Emit a bare
                 // `T*` alias; no handle, no retain, no release.
@@ -3733,7 +3769,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     // The source is a bare parameter; `this` is already a
                     // `T*`, every other Ref<T> parameter yields one via
                     // operator->.
-                    std::string ptr = is_bare_self_or_cls_name(*value_node) ? "this" : target_value_text + ".get()";
+                    std::string ptr = value_node->kind == TypedNodeKind::Name ? object_pointer(*value_node) : target_value_text + ".get()";
                     out << ind(indent) << pointee << "* " << cpp_safe_identifier(name) << " = " << ptr
                         << ";\n";
                     continue;
@@ -4458,14 +4494,37 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return n.annotations.dead_branch.has_value() ? n.annotations.constant_bool : std::nullopt;
     }
     // The `if` an `else` holds alone, which may continue the chain as `else if`: one with a test of its own, whose test
-    // binds no name.
+    // binds no name, or a further case of a `match`, whose names are declared before the chain (local_decl_plan.cpp).
     static const TypedNode* chained_if(const TypedNode& orelse) {
         if (orelse.children.size() != 1 || orelse.children[0].kind != TypedNodeKind::If) return nullptr;
         const TypedNode& next = orelse.children[0];
         if (decided_branch(next).has_value()) return nullptr;
+        if (next.ast->has(natpy::sema::kMatchCaseField)) return next.annotations.dead_branch.has_value() ? nullptr : &next;
         std::set<std::string> bound;
         add_walrus_targets(next.children[0], bound);
         return bound.empty() ? &next : nullptr;
+    }
+
+    // The case of a `match` that takes all that is left: what its pattern binds, then its body. Nothing is tested.
+    bool emit_last_case(std::ostream& out, const TypedNode& node, int indent) {
+        if (!node.ast->has(natpy::sema::kMatchCaseField) || node.annotations.dead_branch != false) return false;
+        const TypedNode& test = node.children[0];
+        std::vector<const TypedNode*> parts;
+        if (test.kind == TypedNodeKind::BoolOp && is_kind(test.ast->child("op"), "And")) {
+            for (const TypedNode& part : test.children) parts.push_back(&part);
+        } else {
+            parts.push_back(&test);
+        }
+        if (std::any_of(parts.begin(), parts.end(), [](const TypedNode* p) { return natpy::sema::match_role_of(*p->ast).empty(); })) return false;
+        for (const TypedNode* part : parts) {
+            if (!natpy::sema::binds_in_pattern(*part->ast)) continue;
+            const Led bind = led(*part, Lifetime::Block, [&] { return pattern_binding(*part); });
+            write_prelude(out, bind.prelude, indent);
+            restate_line(out, bind.prelude);
+            out << ind(indent) << bind.text << ";\n";
+        }
+        emit_block_stmts(out, node.children[1], indent);
+        return true;
     }
 
     void emit_if(std::ostream& out, const TypedNode& node, int indent) {
@@ -4487,8 +4546,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             emit_block_stmts(out, node.children[1], indent);
             return;
         }
+        if (emit_last_case(out, node, indent)) return;
         // Each test's prelude goes before its `if`, so only one without any continues the chain.
         const TypedNode* part = &node;
+        emit_text_search(out, node, indent);
+        begin_case(node);
         Led test = led_test(*part);
         write_prelude(out, test.prelude, indent);
         restate_line(out, test.prelude);
@@ -4496,7 +4558,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         for (;;) {
             out << "if " << test.text << "{\n";
             push_scope();
+            const std::map<std::string, std::string> casts = casts_of_cases_;
             emit_block_stmts(out, part->children[1], indent + 1);
+            casts_of_cases_ = casts;
             pop_scope();
             out << ind(indent) << "}";
             if (part->children.size() <= 2) break;
@@ -4505,12 +4569,15 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             push_scope();
             const TypedNode* next = local_decl_plan_.before_stmt.count(&orelse) == 0 ? chained_if(orelse) : nullptr;
             if (next != nullptr) {
+                hoist_statement_walrus_targets(out, indent, *next);
+                begin_case(*next);
                 test = led_test(*next);
                 if (test.prelude.empty()) {
                     pop_scope();
                     part = next;
                     continue;
                 }
+                casts_of_cases_ = casts;  // the block below writes this test again
             }
             out << "{\n";
             emit_block_stmts(out, orelse, indent + 1);
@@ -6793,9 +6860,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return "NatPy::rt::natpy_cast_object<" + storage + ">(" + text + ")";
     }
 
+    // The C++ class of the reference type `t`.
+    std::string class_text(const ResolvedType& t) {
+        return render_class_name(t.id) + render_generic_args(t.id, own_.dotted_name, &ctx_);
+    }
     // Checked: the class the handle was proved to be is tested again.
     std::string downcast(const std::string& text, bool nullable, const ResolvedType& to) {
-        const std::string target = render_class_name(to.id) + render_generic_args(to.id, own_.dotted_name, &ctx_);
+        const std::string target = class_text(to);
         // `self`/`cls` is a borrowed raw pointer, not a handle.
         if (text == "this") return "NatPy::rt::natpy_unchecked_cast<" + target + ">(this)";
         return std::string("NatPy::rt::natpy_downcast_") + (nullable ? "nullable_ref<" : "ref<") + target + ">(" + text + ")";
@@ -6825,7 +6896,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     const std::string storage = node.kind == TypedNodeKind::Name ? resolved_name(name_of(node)) : text;
                     if (std::optional<std::string> pointer = lent_pointer(node, storage)) lent_[&node] = *pointer;
                 }
-                if (is_borrowed_name(node) && node.annotations.narrowed_from.has_value()) return borrowed_as_handle(node);
+                if (is_borrowed_name(node) && !reads_bare_pointer(node)) {
+                    return borrowed_as_handle(node);
+                }
                 if (!is_prebound_walrus && node.annotations.narrowed_from.has_value()) {
                     text = apply_steps(node.annotations.narrowing, nullptr, node.annotations.narrowed_from, text, stored_in_place(node));
                 }
@@ -6949,7 +7022,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         std::map<std::string, int> reads;
         for (const TypedNode* p : parts) collect_walrus_holds_scan(*p, walruses, reads);
         for (const TypedNode* w : walruses) {
-            if (is_value(w->type)) continue;
+            if (is_value(w->type) || natpy::sema::binds_in_pattern(*w->ast)) continue;  // a pattern binds before anything reads the name
             const std::string target = walrus_target(*w);
             auto total = reads.find(target);
             if (total == reads.end()) continue;
@@ -7800,15 +7873,14 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 "[](" + comma_list(params) + ") { return " + generator_as("_Iterator", call, /*place=*/false) + "; }";
         }
         // A refcount-elided (Borrowed) receiver is a bare `Class*`; the callable outlives the borrow, so it
-        // holds an owning handle, the type `recv_type` names.
+        // holds an owning handle, the type `recv_type` names. A narrowed one is already read as a handle.
         std::string owned_recv = recv;
         if (recv == "this" && !raw_self) {
             owned_recv = ci->is_value_type ? "(*this)" : "NatPy::rt::natpy_self_ref(this)";
         }
         const TypedNode& recv_node = node.children[0];
         if (reaches_member_by_shape(recv_node.type)) owned_recv = emit_stored_value_expr(recv_node);
-        if (recv != "this" && recv_node.kind == TypedNodeKind::Name &&
-            is_borrowed(recv_node.ast->string_field("id").value_or(""))) {
+        if (recv != "this" && reads_bare_pointer(recv_node)) {
             owned_recv = "NatPy::rt::natpy_borrow_to_owned(" + recv + ")";
         }
         return "NatPy::rt::natpy_make_bound_method<NatPy::rt::natpy_type_hash(\"" + attr + "\"), " + member_ptr + ", " + recv_type + ", " + ret_type +
@@ -8173,6 +8245,149 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return is_kind(op, "Or") && node.children.size() == 2 && node.children[1].annotations.never_returns;
     }
 
+    // What the checker decided about a test a pattern makes.
+    static std::optional<bool> decided_pattern_test(const TypedNode& n) {
+        return natpy::sema::match_role_of(*n.ast).empty() ? std::nullopt : n.annotations.constant_bool;
+    }
+    // A condition that binds what a pattern reads or captures, and holds.
+    std::string emit_pattern_bind(const TypedNode& node) { return "((void)(" + pattern_binding(node) + "), true)"; }
+    // `name = value`, the value's address for a local that owns nothing.
+    std::string pattern_binding(const TypedNode& node) {
+        const TypedNode& value = node.children[0];
+        const std::string target = walrus_target(node);
+        switch (node.annotations.storage) {
+            case TypedAnnotations::Storage::Borrow: return cpp_safe_identifier(target) + " = " + object_pointer(value);
+            case TypedAnnotations::Storage::View: return cpp_safe_identifier(target) + " = &" + viewed_value(value);
+            default: return resolved_name(target) + " = " + emit_stored_value_expr(value);
+        }
+    }
+    // `n` where it lies: a value type tested to be in an `object` is read inside its box.
+    std::string viewed_value(const TypedNode& n) {
+        const std::vector<Conversion>& steps = n.annotations.narrowing.steps();
+        if (n.kind != TypedNodeKind::Name || steps.empty() || steps.back().kind != ConversionKind::FromObject) return emit_expr(n);
+        return "NatPy::rt::natpy_boxed_value<" + local_storage_of(*n.type) + ">(" + resolved_name(name_of(n)) + ".get())";
+    }
+    // The object the variable `n` refers to, at the class its reads were proved to have.
+    std::string object_pointer(const TypedNode& n) {
+        const std::string name = name_of(n);
+        std::string text = is_bare_self_or_cls_name(n) ? "this" : resolved_name(name);
+        if (text != "this" && !is_borrowed(name)) text += ".get()";
+        for (const Conversion& step : n.annotations.narrowing.steps()) {
+            if (step.kind == ConversionKind::Downcast) text = "NatPy::rt::natpy_unchecked_cast<" + class_text(*step.to) + ">(" + text + ")";
+        }
+        return text;
+    }
+    // The casts that every case so far of the `match` being written began with, and the locals that hold their results: a
+    // later case for the same class reads it there.
+    std::map<std::string, std::string> casts_of_cases_;
+    const TypedNode* first_test_of_case_ = nullptr;
+    // Before the test of the `if` `node` is written.
+    void begin_case(const TypedNode& node) {
+        if (!node.ast->has(natpy::sema::kMatchCaseField) || node.ast->has(natpy::sema::kMatchFirstField)) casts_of_cases_.clear();
+        const TypedNode* first = &node.children[0];
+        if (first->kind == TypedNodeKind::BoolOp && is_kind(first->ast->child("op"), "And")) {
+            const auto open = std::find_if(first->children.begin(), first->children.end(),
+                                           [](const TypedNode& c) { return !decided_pattern_test(c).has_value(); });
+            first = &*open;  // a case that is wholly decided is not written
+        }
+        first_test_of_case_ = first;
+    }
+
+    // The comparisons of a `match` that emit_text_search answers, as their text.
+    std::map<const AstNode*, std::string> text_tests_;
+
+    // The string a pattern compares a `str` or a StrEnum's member with, where the source says it.
+    std::optional<std::string> written_text(const TypedNode& n) {
+        if (n.ast->kind() == "Constant") {
+            return n.ast->get("value")->as_string();
+        }
+        if (!n.annotations.enum_member_access) return std::nullopt;
+        const ClassInterface& ci = class_of(required(n.children[0].type, "type of an enum class").id.args.at(0));
+        const std::string name = n.ast->string_field("attr").value_or("");
+        return std::find_if(ci.enum_members.begin(), ci.enum_members.end(), [&](const auto& m) { return m.name == name; })->str_value;
+    }
+
+    // A local read as a `str` or a StrEnum's member. The pointer to it is null where the object is none (object_pointer).
+    bool reads_text(const TypedNode& n) {
+        return is_class(n.type, "builtins", "str") || enum_kind_of(*n.type) == EnumKind::StrEnum;
+    }
+
+    // A `match` that compares its subject with many strings looks for it among those of its length once, before the
+    // first case, and each case asks which one it was: a C++ compiler makes a jump table of integers, not of strings.
+    void emit_text_search(std::ostream& out, const TypedNode& node, int indent) {
+        constexpr size_t kWorthwhile = 8;  // fewer comparisons cost no more one after another
+        const std::string subject = node.ast->string_field(natpy::sema::kMatchCaseField).value_or("");
+        if (!node.ast->has(natpy::sema::kMatchFirstField) || subject.empty()) return;
+        std::vector<std::pair<const TypedNode*, size_t>> tests;
+        std::vector<std::string> texts;
+        const std::function<void(const TypedNode&)> collect = [&](const TypedNode& n) {
+            if (n.kind == TypedNodeKind::BoolOp) {
+                for (const TypedNode& c : n.children) collect(c);
+            } else if (natpy::sema::match_role_of(*n.ast) == natpy::sema::match_role::kValue && !decided_pattern_test(n).has_value() &&
+                       name_of(n.children[0]) == subject && reads_text(n.children[0])) {
+                const std::optional<std::string> text = written_text(n.children[1]);
+                if (!text.has_value()) return;
+                const auto at = std::find(texts.begin(), texts.end(), *text);
+                tests.emplace_back(&n, static_cast<size_t>(at - texts.begin()));
+                if (at == texts.end()) texts.push_back(*text);
+            }
+        };
+        const TypedNode* read = nullptr;
+        for (const TypedNode* part = &node; part != nullptr;) {
+            collect(part->children[0]);
+            if (read == nullptr && !tests.empty()) read = &tests[0].first->children[0];
+            const TypedNode* next = part->children.size() > 2 ? &part->children[2].children[0] : nullptr;
+            const bool goes_on = next != nullptr && next->ast->has(natpy::sema::kMatchCaseField) &&
+                                 !next->ast->has(natpy::sema::kMatchFirstField);
+            part = goes_on ? next : nullptr;
+        }
+        if (texts.size() < kWorthwhile) return;
+
+        std::map<size_t, std::vector<size_t>> by_length;
+        for (size_t i = 0; i < texts.size(); ++i) by_length[texts[i].size()].push_back(i);
+        const std::string which = fresh_temp_name("__which");
+        out << ind(indent) << "int " << which << " = -1;\n";
+        out << ind(indent) << "if (const auto* __text = " << object_pointer(*read) << "; __text != nullptr) {\n";
+        out << ind(indent + 1) << "switch (const std::string_view __bytes = __text->bytes(); __bytes.size()) {\n";
+        for (const auto& [length, candidates] : by_length) {
+            out << ind(indent + 2) << "case " << length << ":\n";
+            for (size_t i : candidates) {
+                out << ind(indent + 3) << (i == candidates.front() ? "if" : "else if") << " (__bytes == "
+                    << render_static_str_literal(texts[i]) << ".view()) " << which << " = " << i << ";\n";
+            }
+            out << ind(indent + 3) << "break;\n";
+        }
+        out << ind(indent + 2) << "default: break;\n" << ind(indent + 1) << "}\n" << ind(indent) << "}\n";
+        for (const auto& [test, i] : tests) text_tests_[test->ast] = which + " == " + std::to_string(i);
+    }
+
+    // Two conditions of a pattern that one look answers: `isinstance(x, C)` and the `C` that `x` is, `key in d` and `d[key]`.
+    std::optional<std::string> emit_found(const TypedNode& test, const TypedNode& bind) {
+        const std::string role = natpy::sema::match_role_of(*test.ast);
+        if (natpy::sema::match_role_of(*bind.ast) != natpy::sema::match_role::kPlace) return std::nullopt;
+        const TypedNode& value = bind.children[0];
+        const std::string local = cpp_safe_identifier(walrus_target(bind));
+        if (role == natpy::sema::match_role::kClass && bind.annotations.storage == TypedAnnotations::Storage::Borrow) {
+            const std::vector<Conversion>& steps = value.annotations.narrowing.steps();
+            const TypedNode& tested = test.children[0];
+            if (steps.size() != 1 || steps[0].kind != ConversionKind::Downcast) {
+                return std::nullopt;
+            }
+            const std::string cast = "NatPy::rt::natpy_try_cast<" + class_text(*steps[0].to) + ">(" + object_pointer(tested) + ")";
+            const auto earlier = casts_of_cases_.find(cast);
+            const std::string found = earlier != casts_of_cases_.end() ? earlier->second : cast;
+            if (&test == first_test_of_case_) casts_of_cases_.emplace(cast, local);
+            return "(" + local + " = " + found + ") != nullptr";
+        }
+        // After `{"k": _}` the next place is another value's.
+        if (role == natpy::sema::match_role::kKey && natpy::sema::match_role_of(*value.ast) == natpy::sema::match_role::kItem &&
+            bind.annotations.storage == TypedAnnotations::Storage::View) {
+            const std::string dict = object_of(value.children[0], emit_expr(value.children[0]));
+            return "(" + local + " = " + dict + "->natpy_find(" + emit_dict_key(value.children[1]) + ")) != nullptr";
+        }
+        return std::nullopt;
+    }
+
     std::string emit_boolop(const TypedNode& node) {
         if (is_or_never(node)) {
             const std::string value = fresh_temp_name("__or");
@@ -8190,7 +8405,15 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
 
         std::string out = "(";
         for (size_t i = 0; i < node.children.size(); ++i) {
-            if (i != 0) out += sym;
+            if (!is_or && i + 1 < node.children.size() && decided_pattern_test(node.children[i]) == true) continue;
+            if (out.size() > 1) out += sym;
+            if (!is_or && i + 1 < node.children.size()) {
+                if (const std::optional<std::string> found = emit_found(node.children[i], node.children[i + 1])) {
+                    out += *found;
+                    ++i;
+                    continue;
+                }
+            }
             // Reached only when checker.cpp's boolop_value_result_type left this chain on
             // plain `bool` (a genuinely heterogeneous chain, or one already made only of
             // non-nullable-`bool` operands -- see that function's comment): the value-
@@ -8208,7 +8431,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const TypedNode& operand = node.children[i];
             const bool none = is_none(operand.type);
             if (none) discarded_value_node_ = &operand;
-            out += truthy_expr(emit_expr(operand), operand.type);
+            out += natpy::sema::binds_in_pattern(*operand.ast) ? emit_pattern_bind(operand) : truthy_expr(emit_expr(operand), operand.type);
             if (none) discarded_value_node_ = nullptr;
         }
         out += ")";
@@ -8566,7 +8789,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (is_optional_storage(narrowed ? operand.annotations.narrowed_from : operand.type)) {
             return (negated ? "" : "!") + held + ".has_value()";
         }
-        if (is_borrowed_name(operand)) return "(" + held + (negated ? " != " : " == ") + "nullptr)";
+        if (is_borrowed_name(operand)) return "(" + resolved_name(name_of(operand)) + (negated ? " != " : " == ") + "nullptr)";
         return (negated ? "!" : "") + held + ".is_none()";
     }
 
@@ -8762,6 +8985,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     }
 
     std::string emit_compare(const TypedNode& node) {
+        if (const std::optional<bool> decided = decided_pattern_test(node)) return *decided ? "true" : "false";
+        if (const auto found = text_tests_.find(node.ast); found != text_tests_.end()) return found->second;
         std::vector<std::string> opkinds;
         for (const AstNode& op : node.ast->nodes("ops")) opkinds.push_back(op.kind());
         const size_t n_pairs = opkinds.size();
@@ -9070,6 +9295,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
         }
 
+        if (natpy::sema::read_in_range(*node.ast, base_type)) {
+            const AstNode& at = node.ast->node("slice");
+            const bool from_end = at.kind() == "UnaryOp";
+            const std::string index = std::to_string((from_end ? at.node("operand") : at).get("value")->as_int());
+            return dbase_text + "->natpy_item_at(" + (from_end ? dbase_text + "->len() - " : "") + index + ")";
+        }
         if (is_list) {
             if (is_slice_node) return dbase_text + "->getitem(" + emit_slice_literal(node.children[1]) + ")";
             std::string idx = emit_native_index_key(node.children[1]);
@@ -10723,7 +10954,17 @@ private:
         return text;
     }
 
+    // `list(xs[a:b])` of a list: the slice is a new list already.
+    static bool copies_new_slice(const TypedNode& call) {
+        const AstNode& func = call.ast->node("func");
+        if (func.string_field("id") != "list" || call.annotations.callee_name_rebound || call.children.size() != 1) return false;
+        const TypedNode& arg = call.children[0];
+        return arg.kind == TypedNodeKind::Subscript && arg.ast->node("slice").kind() == "Slice" &&
+               is_builtin_value(arg.children[0].type, {"list"}) && arg.type->id == call.type->id;
+    }
+
     std::string emit_call_of(const TypedNode& node) {
+        if (copies_new_slice(node)) return emit_expr_inner(node.children[0]);
         if (node.annotations.fixed_tuple_method.has_value()) {
             std::vector<std::string> args;
             for (const TypedNode& c : node.children) {
@@ -10905,10 +11146,12 @@ private:
                 // `NatPy::rt::Ref<T>`/`NullableRef<T>` handle -- `this` is
                 // already the raw pointer the NTI test takes, and has no
                 // `.operator->()` of its own to call.
+                const TypedNode& tested = node.children[0];
                 std::string operand_raw_ptr_text =
                     operand_text == "this" ? operand_text
                     // A `T` may be a number, a tuple or a `@value_type`, tested as the object it boxes to.
                     : is_type_param(operand_type) ? "NatPy::rt::natpy_to_nullable_object(" + operand_text + ").get()"
+                    : tested.kind == TypedNodeKind::Name && is_declared(name_of(tested)) ? object_pointer(tested)
                                                   : operand_text + ".get()";
                 // NTI tests (runtime-type-info.md §5) are null-safe and look through a variance view to the object
                 // it shows (generic-variance.md §6), so the raw pointer goes in as is.
@@ -11277,7 +11520,8 @@ private:
                 // `__len__()` exists on its vtable.
                 bool arg_has_raw_len = is_builtin(arg_type, {"list", "dict", "set", "frozenset", "str"});
                 if (!arg_has_raw_len) return "static_cast<int64_t>(" + emit_member_prefix(node.children[0]) + "__len__())";
-                return "NatPy::rt::natpy_len(" + emit_expr(node.children[0]) + ")";
+                const std::string arg = emit_expr(node.children[0]);
+                return "NatPy::rt::natpy_len(" + object_of(node.children[0], arg) + ")";
             }
             if (called == "reversed") {
                 // reversed(obj) on a *user-defined* class (checker.cpp's
@@ -13278,14 +13522,20 @@ private:
         return n.kind == TypedNodeKind::Name ? n.ast->string_field("id").value_or("") : "";
     }
     bool is_borrowed_name(const TypedNode& n) { return !name_of(n).empty() && is_borrowed(name_of(n)); }
+    // One whose read is that pointer: a narrowed one, and what a pattern holds, are read as handles (borrowed_as_handle).
+    bool reads_bare_pointer(const TypedNode& n) {
+        return is_borrowed_name(n) && !n.annotations.narrowed_from.has_value() && !natpy::sema::is_pattern_place(name_of(n));
+    }
     // The owning handle a `T*` parameter proved non-null is read as where a value is asked for (object_of drops it).
     std::string borrowed_as_handle(const TypedNode& n) {
-        return "NatPy::rt::natpy_borrow_to_owned(" + resolved_name(name_of(n)) + ")";
+        return "NatPy::rt::natpy_borrow_to_owned(" + object_pointer(n) + ")";
     }
     // The raw pointer of `text`, an operand of `is` that is an object.
     std::string identity_pointer(const TypedNode& n, const std::string& text) {
         if (is_type_param(n.type)) return wrap_box(text, n.type) + ".get()";
-        if (is_bare_self_or_cls_name(n) || (is_borrowed_name(n) && !n.annotations.narrowed_from.has_value())) return text;
+        if (is_bare_self_or_cls_name(n) || reads_bare_pointer(n)) {
+            return text;
+        }
         const std::string* pointer = lent_to_consumer(n);
         return pointer != nullptr ? *pointer : text + ".get()";
     }

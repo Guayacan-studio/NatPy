@@ -441,6 +441,25 @@ Notes:
 See: [classes-inheritance.md §7](../01-type-system/classes-inheritance.md),
 [builtins.md §3b](../05-stdlib/builtins.md).
 
+## 10a. Pattern matching reference
+
+[pattern-matching.md](../03-semantics/pattern-matching.md). `s` is the subject, `p` a pointer the pattern keeps.
+
+| Pattern | C++ condition |
+|---|---|
+| `case 1`, `case "a"`, `case Color.RED` | `s == 1`, `s == <literal>`, `s == Color::RED` |
+| `case None` | `s.is_none()`, `!s.has_value()` |
+| `case x`, `case _` | none: `else` |
+| `case p1 \| p2` | `c1 \|\| c2`; plain classes, one class-tuple test |
+| `case C()` | `natpy_isa<C>(s.get())` |
+| `case C(x=1)` | `(p = natpy_try_cast<C>(s.get())) != nullptr && p->x == 1` |
+| `case (a, 1)` on `tuple[int, int]` | `std::get<1>(s) == 1` |
+| `case [a, 1]` on a `list` | `s->len() == 2 && s->natpy_item_at(1) == 1` |
+| `case [a, *rest]` | `s->len() >= 1`; `rest` is `list(s[1:])` |
+| `case {"k": 1}` on a `dict` | `(p = s->natpy_find(k)) != nullptr && *p == 1` |
+| `case P if g` | the condition of `P`, its captures bound, then `&& g` |
+| the case that takes every value left | none: `else` |
+
 ## 11. Runtime type tests (NTI)
 
 Every runtime type test is an NTI lookup; no emitted code uses `dynamic_cast`

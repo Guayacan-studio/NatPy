@@ -232,6 +232,8 @@ branch narrows nothing.
   ([control-flow.md §5](../03-semantics/control-flow.md)): a local first bound in the `try`
   body is possibly unbound there, while one bound in the `finally` itself is an ordinary
   function-scoped local afterwards.
+- `match`: each case is the `if` or `elif` it means ([pattern-matching.md §7](../03-semantics/pattern-matching.md)): the
+  subject, and the chain it was read from, is narrowed in the case and after a case without a guard.
 - `assert <test>`: the rest of the block sees the test's true outcome.
 - A conditional expression narrows each arm, a comprehension's `if` clause narrows the clauses
   after it and the result expression, and a nested `def`/`lambda` inherits the plain-local facts

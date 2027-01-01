@@ -130,6 +130,12 @@ std::unique_ptr<AstNode> clone_ast_node(const AstNode& src) {
     return clone;
 }
 
+std::optional<std::string> captured_name(const AstNode& node) {
+    const std::string& k = node.kind();
+    if (k == "MatchAs" || k == "MatchStar") return node.string_field("name");
+    return k == "MatchMapping" ? node.string_field("rest") : std::nullopt;
+}
+
 namespace {
 
 void walk_name_bindings(const AstNode& node, bool nested, bool comprehension_target,
@@ -151,6 +157,8 @@ void walk_name_bindings(const AstNode& node, bool nested, bool comprehension_tar
         visit(NameBinding::Parameter, node.string_field("arg").value_or(""));
     } else if (k == "ExceptHandler") {
         if (std::optional<std::string> name = node.string_field("name")) visit(NameBinding::Handler, *name);
+    } else if (const std::optional<std::string> captured = captured_name(node)) {
+        visit(NameBinding::Store, *captured);
     } else if (k == "Global" || k == "Nonlocal") {
         const NameBinding kind = k == "Global" ? NameBinding::Global : NameBinding::Nonlocal;
         for (const AstValue& v : node.list("names")) visit(kind, v.as_string());

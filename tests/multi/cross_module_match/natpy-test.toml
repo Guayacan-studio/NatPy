@@ -1,0 +1,7 @@
+kind = "case"
+expect = "run"
+main = "main"
+source-paths = ["."]
+summary = "patterns on another module's classes: written and derived __match_args__, inherited positions, enums, constants, generics, by name and through the module"
+exercises = ["03-semantics/pattern-matching.md"]
+expect-stdout = ["nothing", "2 cm", "3 mm", "cm dot", "MM", "MM", "big 1 2 thin 5 5 rect 4 limit int ?", "ex y 1 10 a"]

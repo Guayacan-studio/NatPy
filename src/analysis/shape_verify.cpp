@@ -55,7 +55,7 @@ bool well_formed(const TypedNode& n) {
         case TypedNodeKind::BinOp:
         case TypedNodeKind::Subscript: return have == 2;
         case TypedNodeKind::BoolOp: return have >= 1 && have <= count(ast, "values");
-        case TypedNodeKind::Compare: return have == 1 + count(ast, "comparators");
+        case TypedNodeKind::Compare: return n.annotations.constant_bool.has_value() || have == 1 + count(ast, "comparators");
         // A module's variable has no object; it cannot be assigned through the module.
         case TypedNodeKind::Attribute: return have == 1 || (have == 0 && !is_kind(ast.child("ctx"), "Store"));
         case TypedNodeKind::IfExp: return have == (decided ? 2 : 3);

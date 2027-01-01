@@ -525,12 +525,9 @@ function built on `co_await` would plausibly reuse that promise-type
 infrastructure rather than a wholly separate mechanism, but this is not a
 commitment.
 
-**Pattern matching.** `__match_args__` is already specified in full by
-[pattern-matching.md](pattern-matching.md) (positional class-pattern field
-binding via `@dataclass`'s auto-generated tuple) — but `match`/`case` itself
-is design-only, not yet implemented, per that document's own status. Grouped
-here for the same reason as async: implementation is blocked on its
-prerequisite, not on further design work for the dunder itself.
+**Pattern matching.** `__match_args__` is supported: a tuple of attribute names written in the class body, or derived by
+`@dataclass`, that the compiler reads when a class pattern has positions
+([pattern-matching.md §6](pattern-matching.md)). It is no attribute at run time.
 
 ## See also
 
@@ -544,4 +541,4 @@ prerequisite, not on further design work for the dunder itself.
   dispatch, destructor timing under SGCL vs. `--no-gc`.
 - [exceptions.md](../02-runtime-library/exceptions.md) — the `try`/`catch`
   substrate `with` (§9) lowers onto.
-- [pattern-matching.md](pattern-matching.md) — `__match_args__`, design-only.
+- [pattern-matching.md](pattern-matching.md) — `__match_args__`.

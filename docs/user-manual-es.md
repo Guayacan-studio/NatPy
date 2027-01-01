@@ -327,7 +327,28 @@ la salida, a un archivo o a una prueba, use `sorted(d)`, una `list` o
 
 f-strings, `*args`/`**kwargs`, clases y herencia, `@dataclass`, enumeraciones,
 genéricos (`class Box[T]`), generadores, comprensiones, excepciones (incluidas
-sus propias clases), `Final` e hilos realmente paralelos (`threading`, sin GIL).
+sus propias clases), `match` / `case`, `Final` e hilos realmente paralelos (`threading`, sin GIL).
+
+`match` admite todos los patrones de Python. El compilador conoce el tipo del sujeto, así que un patrón que nunca puede
+coincidir es un error, y una función cuyos casos cubren todos los miembros de una enumeración no necesita un `return`
+después de ellos:
+
+```python
+def area(s: Shape) -> float:
+    match s:
+        case Circle(r):
+            return 3.14159 * r * r
+        case Rect(w, h) if w == h:
+            return w * w
+        case Rect(w, h):
+            return w * h
+        case _:
+            return 0.0
+```
+
+Termine un `match` que deba cubrir todos los valores con `case _: assert_never(x)` (`from typing import assert_never`): no
+compila mientras quede alguno. Un patrón de `list` o de `dict` necesita un sujeto con ese tipo, así que compruebe antes un
+`object` con `isinstance(x, list[int])`.
 
 Hay disponible un subconjunto de la biblioteca estándar: `abc`, `argparse`,
 `array`, `atexit`, `collections`, `copy`, `csv`, `dataclasses`, `datetime`,
@@ -342,7 +363,7 @@ sí se pueden importar bibliotecas de NatPy ya compiladas (§4).
 - `input()` y el `open()` incorporado son errores de compilación: escriba `from io import open` para
   archivos de texto (el habitual `open(ruta, "r", encoding=...)`, usable en un `with`),
   `io.open_binary(ruta, "rb")` para los binarios, o `pathlib.Path.open()`.
-- `match` / `case` y `async` / `await` son errores de compilación.
+- `async` / `await` son errores de compilación.
 - `typing.NamedTuple`, `typing.TypedDict` y `collections.namedtuple` (use un
   `@dataclass` congelado o una `tuple[...]` simple).
 - `enum.Flag` / `enum.IntFlag`, y miembros de enumeración que guarden objetos o

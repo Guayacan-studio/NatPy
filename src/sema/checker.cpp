@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <utility>
 #include <variant>
 
@@ -19,6 +20,7 @@
 #include "../frontend/glue_call.h"
 #include "binding.h"
 #include "instantiation_growth.h"
+#include "match_lowering.h"
 #include "operator_rules.h"
 #include "settle_conversions.h"
 #include "redefinitions.h"
@@ -6428,6 +6430,18 @@ private:
             }
             return;
         }
+        // `mod.C` is a plain name by now where `mod` has a `C`.
+        if (target.kind() == "Attribute") {
+            const std::string attr = target.string_field("attr").value();
+            const AstNode& owner = target.node("value");
+            const auto [module, iface] = imported_module(owner.kind() == "Name" ? get_id(owner) : "");
+            DiagnosticSink reported;
+            if (iface != nullptr) {
+                reject_missing_module_member(module, *iface, attr, target.span());
+            } else if (!resolver_.resolve(&target, reported).has_value()) {  // `cython.char` is a type of no interface
+                diagnostics_.emplace_back(Severity::Error, Stage::Check, "'" + attr + "' is not a class of a module here", target.span());
+            }
+        }
         if (target.kind() != "Name") return;
         const std::string name = get_id(target);
         if (lookup_local(name).has_value() || own_.variables.count(name) != 0) {
@@ -6452,7 +6466,7 @@ private:
                     ".<MEMBER>'",
                 target.span());
         }
-        if (!ci->type_params.empty()) {
+        if (!ci->type_params.empty() && pattern_classes_.count(&target) == 0) {
             diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                       "isinstance() against bare generic class '" + name +
                                           "' is not meaningful in a monomorphized world -- specify a type argument, e.g. '" +
@@ -6478,6 +6492,7 @@ private:
         for (const AstNode* n : names) {
             if (n->kind() != "Name") continue;
             std::string name = get_id(*n);
+            if (pattern_classes_.count(n) != 0) continue;
             if (name != "list" && name != "dict" && name != "set" && name != "frozenset") continue;
             if (lookup_local(name).has_value() || own_.variables.count(name) != 0 || !names_builtin_class(name)) continue;
             if (!operand.has_value() || operand->is_type_param) continue;
@@ -6839,6 +6854,7 @@ private:
         // when overloaded) -- a fresh flow-sensitive narrowing environment per body, or a fact
         // established while checking one overload would leak into the next.
         narrow_env_.clear();
+        match_rest_.clear();
 
         std::set<std::string> globals;
         collect_declared_names(func_def.list("body"), NameBinding::Global, globals);
@@ -7230,6 +7246,7 @@ private:
         UnderscoreReadScope underscore_scope(function_reads_underscore_, function_reads_name(func_def, "_"));
         // Same per-overload-body reset as walk_free_function_body's identical comment.
         narrow_env_.clear();
+        match_rest_.clear();
         bool is_static = rf.is_static;
 
         // Method-level type params are stacked on top of the class-level ones
@@ -7399,6 +7416,16 @@ private:
         TypedNode node;
         node.ast = &stmt;
         node.span = stmt.span();
+        // Apart, for the stack: a chain of `elif` or of cases nests as deep as it is long.
+        if (stmt.kind() == "If") {
+            check_if(stmt, node);
+        } else {
+            check_other_stmt(stmt, node);
+        }
+        return node;
+    }
+
+    void check_other_stmt(const AstNode& stmt, TypedNode& node) {
         const std::string& k = stmt.kind();
         if (k == "Delete" || k == "Try") ++narrow_effects_;
 
@@ -7470,8 +7497,6 @@ private:
                                               shown_type(*declared) + "'",
                                           stmt.span());
             }
-        } else if (k == "If") {
-            check_if(stmt, node);
         } else if (k == "While") {
             check_while(stmt, node);
         } else if (k == "For") {
@@ -7618,7 +7643,7 @@ private:
                     diagnostics_.emplace_back(Severity::Error, Stage::Check,
                                               "a decorator's wrapper cannot be a generator: it returns what the function it wraps does",
                                               v.span());
-                    return node;
+                    return;
                 }
                 if (yield_forbidden_depth_ > 0) {
                     diagnostics_.emplace_back(
@@ -7774,7 +7799,7 @@ private:
         } else {
             node.kind = TypedNodeKind::Other;
         }
-        return node;
+        return;
     }
 
     // Diagnoses an empty list/dict/set literal RHS that no `target_type` gives
@@ -9682,6 +9707,15 @@ private:
         }
     }
 
+    // The class of the last class pattern, which the place that is bound after its test holds the object as.
+    std::optional<TypeId> pattern_class_;
+    void read_as_pattern_class(const AstNode& value, TypedNode& node) {
+        const std::optional<std::string> key = pattern_class_.has_value() ? narrowing_key_for_expr(value) : std::nullopt;
+        if (!key.has_value()) return;
+        const auto tested = narrow_env_.find(tested_class_key(*key, *pattern_class_));
+        if (tested != narrow_env_.end()) read_as(node, tested->second);
+    }
+
     std::vector<ResolvedType> tested_classes(const std::string& key) {
         std::vector<ResolvedType> out;
         const std::string prefix = key + ".<is ";
@@ -9725,10 +9759,67 @@ private:
         }
     }
 
+    // The generic classes that patterns name, with the type arguments their subjects give them.
+    std::map<const AstNode*, TypeId> pattern_classes_;
+
+    // `case Box(v)`: a pattern cannot write type arguments, so the subject's type decides them (pattern-matching.md §6): a
+    // `Shape[int]` that is a `Box` is a `Box[int]`.
+    bool infer_pattern_classes(const AstNode& classes, const std::optional<ResolvedType>& subject) {
+        if (!subject.has_value()) return false;  // reported where it was read
+        bool known = true;
+        for (const AstNode* cls : class_tuple_items(classes)) {
+            pattern_classes_.erase(cls);
+            if (cls->kind() != "Name") continue;
+            const std::optional<TypeId> named = class_type_id_by_name(get_id(*cls));
+            const ClassInterface* ci = named.has_value() ? find_class_interface(*named) : nullptr;
+            if (ci == nullptr || ci->type_params.empty()) continue;
+            const ResolvedType* bound = class_bound(*subject);
+            const TypeId& have = bound != nullptr ? bound->id : subject->id;
+            std::optional<TypeId> inferred = find_base_instantiation(have, named->module, named->name);
+            if (!inferred.has_value()) inferred = instantiation_below(*ci, have);
+            if (inferred.has_value()) {
+                inferred->nullable = false;
+                pattern_classes_.emplace(cls, *inferred);
+                continue;
+            }
+            known = false;
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "the subject's type '" + type_identity_display(*subject) + "' does not say which '" + ci->name +
+                                          "' this pattern means: test it with isinstance(x, " + ci->name +
+                                          "[...]) first (pattern-matching.md §6)",
+                                      cls->span());
+        }
+        return known;
+    }
+
+    // The instantiation of the generic `ci` that is a `base`; nullopt when `base` leaves a type argument of it open.
+    std::optional<TypeId> instantiation_below(const ClassInterface& ci, const TypeId& base) {
+        TypeId open{ci.id.module, ci.name, {}};
+        for (const ResolvedTypeParam& p : ci.type_params) {
+            TypeId arg{"", p.name, {}};
+            arg.is_type_param = true;
+            open.args.push_back(std::move(arg));
+        }
+        const std::optional<TypeId> seen = find_base_instantiation(open, base.module, base.name);
+        std::map<std::string, TypeId> found;
+        if (!seen.has_value() || !match_type_args(*seen, base, found) || found.size() != ci.type_params.size()) return std::nullopt;
+        return natpy::sema::substitute_type_params(open, found);
+    }
+
+    static bool match_type_args(const TypeId& open, const TypeId& given, std::map<std::string, TypeId>& found) {
+        if (open.is_type_param) return found.emplace(open.name, given).first->second == given;
+        if (open.module != given.module || open.name != given.name || open.args.size() != given.args.size()) return false;
+        for (size_t i = 0; i < open.args.size(); ++i) {
+            if (!match_type_args(open.args[i], given.args[i], found)) return false;
+        }
+        return true;
+    }
+
     // The class an isinstance() second argument names, when it is a single class this compiler
     // can narrow to. Bare `list`/`dict`/`set`/`frozenset` carry no element-type arguments to
     // instantiate the narrowed type with, so they only take part in the boolean test.
     std::optional<TypeId> isinstance_class_target(const AstNode& cls_node) {
+        if (const auto inferred = pattern_classes_.find(&cls_node); inferred != pattern_classes_.end()) return inferred->second;
         if (cls_node.kind() == "Subscript") {
             DiagnosticSink reported;  // by check_isinstance_class
             std::optional<ResolvedType> resolved = resolver_.resolve(&cls_node, reported);
@@ -9940,13 +10031,32 @@ private:
         return facts;
     }
 
+    // Whether `t` compares as the language defines it: no `__eq__` of the program's can make it equal None.
+    bool is_plain_value(const ResolvedType& t) {
+        if (is_numeric_primitive(t) || is_plain_str_type(t) || (t.id.module == "builtins" && t.id.name == "bytes")) return true;
+        const ClassInterface* ci = find_class_interface(t.id);
+        return ci != nullptr && ci->enum_kind != EnumKind::None;
+    }
+
     // What `test` evaluating to true / to false proves (mypy's find_isinstance_check): a truthy
     // key or walrus is not None; `x is None`/`x is not None` (and the `==`/`!=` spellings)
     // decide x's None arm; isinstance() meets x with its class; `not` swaps the outcomes; an
     // `and`/`or` chain combines its operands' facts along each short-circuit path. Everything
     // else proves nothing.
     CondFacts condition_facts(const TypedNode& test) {
+        CondFacts facts = facts_of_condition(test);
+        // What a pattern proves of the copy of its subject holds of where that was read from: `match self.shape:`.
+        if (const std::optional<std::string> origin = test.ast->string_field(kMatchOriginField)) {
+            for (NarrowFacts* proved : {&facts.if_true, &facts.if_false}) {
+                const auto fact = proved->find(*test.ast->string_field(kMatchCopyField));
+                if (fact != proved->end()) (*proved)[*origin] = fact->second;
+            }
+        }
+        return facts;
+    }
+    CondFacts facts_of_condition(const TypedNode& test) {
         CondFacts facts;
+        if (binds_in_pattern(*test.ast)) return facts;
         switch (test.kind) {
             case TypedNodeKind::Name:
             case TypedNodeKind::Attribute:
@@ -9989,12 +10099,24 @@ private:
                 return facts;
             }
             case TypedNodeKind::Compare: {
+                if (test.children.empty()) return facts;  // a pattern's test that its subject's type decided
                 const std::vector<AstValue>& ops = test.ast->list("ops");
                 if (ops.size() != 1) return facts;
                 // `x == None`/`x != None` are deliberately not narrowing tests: a class can
                 // define `__eq__`, so only `is`/`is not` decide None identity here.
                 const std::string& opkind = ops[0].as_node().kind();
                 if (std::optional<CondFacts> exact = exact_class_facts(test, opkind)) return *exact;
+                if (match_role_of(*test.ast) == match_role::kValue) {
+                    // A literal, a member or any other value that is not None equals no None.
+                    const std::optional<std::string> key = condition_operand_key(test.children[0]);
+                    const std::optional<ResolvedType>& subject = test.children[0].type;
+                    const std::optional<ResolvedType>& value = test.children[1].type;
+                    if (key.has_value() && subject.has_value() && subject->nullable && value.has_value() && !value->nullable &&
+                        is_plain_value(*value)) {
+                        facts.if_true[*key] = without_none(*subject);
+                    }
+                    return facts;
+                }
                 bool is_eq = opkind == "Is";
                 bool is_ne = opkind == "IsNot";
                 if (!is_eq && !is_ne) return facts;
@@ -10267,9 +10389,11 @@ private:
     // (the test's static answer already is the narrowing). Returns false for
     // a runtime test; one that passes may_be_static_test's pre-filter is typed
     // here once, silently (diagnostics dropped), and then again by check_if.
-    bool check_static_if(const AstNode& stmt, TypedNode& node) {
+    //
+    // `takes_rest`: the case of a `match` that takes every value the cases before it left, whose test is then not asked.
+    bool check_static_if(const AstNode& stmt, TypedNode& node, bool takes_rest) {
         const AstNode& test = stmt.node("test");
-        if (!may_be_static_test(test)) return false;
+        if (!takes_rest && !may_be_static_test(test)) return false;
         size_t diagnostics_mark = diagnostics_.size();
         // An And-chain no longer needs its own special-cased typing pass here: ordinary
         // type_expr's BoolOp handling (type_boolop_children) already types each conjunct under
@@ -10280,6 +10404,10 @@ private:
         // this trial typing.
         TypedNode typed = type_truth_test(test);
         TestOutcomes o = test_outcomes(typed);
+        if (takes_rest && o.can_be_true) {
+            o.can_be_false = false;
+            narrow_env_ = overlay_facts(std::move(narrow_env_), condition_facts(typed).if_true);
+        }
         if (o.can_be_true && o.can_be_false) {
             // Not static: check_if types the test again, for real.
             diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(diagnostics_mark), diagnostics_.end());
@@ -10312,8 +10440,10 @@ private:
     }
 
     // Syntactic pre-filter for check_static_if: a test that can only be
-    // static if it mentions one of the calls the checker decides statically.
+    // static if it mentions one of the calls the checker decides statically,
+    // or comes from a pattern.
     static bool may_be_static_test(const AstNode& test) {
+        if (!match_role_of(test).empty()) return true;
         if (test.kind() == "Call") {
             const AstNode& func = test.node("func");
             if (func.kind() != "Name") return false;
@@ -10346,7 +10476,8 @@ private:
     }
 
     TestOutcomes test_outcomes(const TypedNode& t) {
-        if (t.kind == TypedNodeKind::Call && t.annotations.constant_bool.has_value()) {
+        if (binds_in_pattern(*t.ast)) return {true, false};
+        if ((t.kind == TypedNodeKind::Call || t.kind == TypedNodeKind::Compare) && t.annotations.constant_bool.has_value()) {
             return {*t.annotations.constant_bool, !*t.annotations.constant_bool};
         }
         if (t.kind == TypedNodeKind::UnaryOp && boolop_kind(t) == "Not") {
@@ -10382,6 +10513,7 @@ private:
     // A test whose value is a compile-time constant with no side effects
     // (every leaf a constant isinstance() of a plain name): the value.
     std::optional<bool> pure_constant_test(const TypedNode& t) {
+        if (t.kind == TypedNodeKind::Compare) return t.annotations.constant_bool;
         if (t.kind == TypedNodeKind::Call && t.annotations.constant_bool.has_value()) {
             const AstNode& func = t.ast->node("func");
             return get_id(func) == "isinstance" ? t.annotations.constant_bool : std::nullopt;
@@ -10406,18 +10538,24 @@ private:
     // Whether a typed block never falls through past its end, counting a
     // statically dead branch as never taken.
     bool typed_block_always_exits(const TypedNode& block) {
+        if (block.children.empty()) return false;
         const TypedNode& last = block.children.back();
         if (last.kind == TypedNodeKind::Return || last.kind == TypedNodeKind::Raise ||
             last.kind == TypedNodeKind::Break || last.kind == TypedNodeKind::Continue) {
             return true;
         }
         if (last.annotations.static_tail_unreachable) return true;
+        if (last.kind == TypedNodeKind::If) {
+            return last.children.size() == 3 && typed_block_always_exits(last.children[1]) &&
+                   typed_block_always_exits(last.children[2]);
+        }
         return stmt_always_exits(*last.ast);
     }
 
     void check_if(const AstNode& stmt, TypedNode& node) {
         node.kind = TypedNodeKind::If;
-        if (check_static_if(stmt, node)) return;
+        std::optional<MatchRest> rest = match_rest_after(stmt);
+        if (check_static_if(stmt, node, rest.has_value() && rest->empty())) return;
         const AstNode& test = stmt.node("test");
         CondFacts facts;
         const uint64_t since = narrow_effects_;
@@ -10433,11 +10571,137 @@ private:
         narrow_env_ = overlay_facts(pre, facts.if_false);
         if (narrow_effects_ == after_test) note_clean_facts(facts.if_false, since);
         const std::vector<AstValue>& orelse = stmt.list("orelse");
+        if (rest.has_value()) {
+            if (orelse.empty()) node.annotations.unmatched = describe_rest(*rest);
+            match_rest_[*stmt.string_field(kMatchCaseField)] = std::move(*rest);
+        }
         if (!orelse.empty()) node.children.push_back(walk_block_stmts(orelse, false));
         NarrowFacts else_end = std::move(narrow_env_);
 
-        narrow_env_ = merge_branch_facts(then_end, block_always_exits(stmt.list("body")), else_end,
-                                         !orelse.empty() && block_always_exits(orelse));
+        narrow_env_ = merge_branch_facts(then_end, typed_block_always_exits(node.children[1]), else_end,
+                                         !orelse.empty() && typed_block_always_exits(node.children[2]));
+    }
+
+    // `assert_never(x)` in code that S5 reads: the cases before it leave `x` something to be.
+    void reached_assert_never(const AstNode& operand, const SourceSpan& span) {
+        const auto rest = operand.kind() == "Name" ? match_rest_.find(get_id(operand)) : match_rest_.end();
+        diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                  "assert_never() can be reached" +
+                                      (rest != match_rest_.end() ? ": no case takes " + describe_rest(rest->second) : std::string()),
+                                  span);
+    }
+
+    // The values that no case of a `match` has taken yet (pattern-matching.md §9).
+    struct MatchRest {
+        ResolvedType subject;
+        bool none = false;
+        std::vector<std::string> members;  // of an enum, or `True` and `False`
+        bool others = false;               // values of a type that has no list of them
+        std::set<size_t> lengths;             // of a sequence, taken already,
+        std::optional<size_t> lengths_from;   // and every one from this on
+
+        bool empty() const { return !none && members.empty() && !others; }
+    };
+    std::map<std::string, MatchRest> match_rest_;  // by the local that holds the subject
+
+    // What is left once the case `stmt` was tried; nullopt for any other `if`.
+    std::optional<MatchRest> match_rest_after(const AstNode& stmt) {
+        const std::optional<std::string> subject = stmt.string_field(kMatchCaseField);
+        if (!subject.has_value() || subject->empty()) return std::nullopt;
+        if (stmt.has(kMatchFirstField)) {
+            const std::optional<ResolvedType> type = narrowed_local_type(*subject);
+            if (!type.has_value()) return std::nullopt;
+            match_rest_[*subject] = every_value_of(*type);
+        }
+        const auto known = match_rest_.find(*subject);
+        if (known == match_rest_.end()) return std::nullopt;
+        MatchRest rest = known->second;
+        std::istringstream covers(stmt.string_field(kMatchCoversField).value_or(""));
+        for (std::string covered; covers >> covered;) take_covered(rest, covered);
+        return rest;
+    }
+
+    std::optional<ResolvedType> narrowed_local_type(const std::string& name) {
+        const auto fact = narrow_env_.find(name);
+        return fact != narrow_env_.end() ? std::optional(fact->second) : lookup_local(name);
+    }
+
+    MatchRest every_value_of(const ResolvedType& type) {
+        MatchRest rest;
+        rest.subject = without_none(type);
+        rest.none = type.nullable || type.is_none_marker || type.is_type_param;
+        const ClassInterface* ci = find_class_interface(rest.subject.id);
+        if (ci != nullptr && ci->enum_kind != EnumKind::None) {
+            for (size_t i : natpy::sema::iterated_enum_members(*ci)) rest.members.push_back(ci->enum_members[i].name);
+        } else if (rest.subject.id == TypeId{"", "bool", {}}) {
+            rest.members = {"True", "False"};
+        } else {
+            rest.others = !type.is_none_marker;
+        }
+        return rest;
+    }
+
+    void take_covered(MatchRest& rest, const std::string& covered) {
+        const auto is = [&](const char* kind) { return covered.rfind(kind, 0) == 0; };
+        if (covered == "None") {
+            rest.none = false;
+        } else if (is("class:") ? derives_from_named(rest.subject, covered.substr(6))
+                   : is("items:") ? takes_every_length(rest, covered.substr(6))
+                                  : covered == "mapping") {
+            rest.others = false;
+            rest.members.clear();
+        } else {
+            take_member(rest, covered);
+        }
+    }
+    // Whether the sequence patterns so far, the last for `length` items (`2+`: or more), leave no length.
+    static bool takes_every_length(MatchRest& rest, const std::string& length) {
+        if (is_fixed_tuple_type(rest.subject)) return has_tested_length(rest.subject, length);
+        const size_t items = std::stoul(length);
+        if (length.back() == '+') {
+            rest.lengths_from = std::min(rest.lengths_from.value_or(items), items);
+        } else {
+            rest.lengths.insert(items);
+        }
+        for (size_t n = 0; rest.lengths_from.has_value() && n < *rest.lengths_from; ++n) {
+            if (rest.lengths.count(n) == 0) return false;
+        }
+        return rest.lengths_from.has_value();
+    }
+
+    bool derives_from_named(const ResolvedType& type, const std::string& cls) {
+        if (cls == "object") return true;
+        const std::optional<TypeId> id = class_type_id_by_name(cls);
+        if (!id.has_value()) return cls == type.id.name || (cls == "int" && type.id.name == "bool");
+        return find_base_instantiation(type.id, id->module, id->name).has_value();
+    }
+
+    // Whether the fixed tuple `type` has the length that `length` asks: `2` or `2+`.
+    static bool has_tested_length(const ResolvedType& type, const std::string& length) {
+        const size_t wanted = std::stoul(length);
+        const bool open = length.back() == '+';
+        return open ? type.id.args.size() >= wanted : type.id.args.size() == wanted;
+    }
+
+    void take_member(MatchRest& rest, const std::string& covered) {
+        std::string name = covered;
+        if (const size_t dot = covered.rfind('.'); dot != std::string::npos) {
+            const std::optional<TypeId> cls = class_type_id_by_name(covered.substr(0, dot));
+            if (cls != rest.subject.id) return;
+            name = covered.substr(dot + 1);
+        }
+        std::erase(rest.members, name);
+    }
+
+    // `'Color.RED', None`: what is left, for a message.
+    std::string describe_rest(const MatchRest& rest) {
+        std::string text;
+        const auto add = [&](const std::string& item) { text += (text.empty() ? "" : ", ") + item; };
+        const bool of_enum = rest.subject.id.name != "bool";
+        for (const std::string& m : rest.members) add(of_enum ? rest.subject.id.name + "." + m : m);
+        if (rest.others) add("values of type '" + type_identity_display(rest.subject) + "'");
+        if (rest.none) add("None");
+        return text;
     }
 
     // Closures created inside a loop (control-flow.md §2). CPython's closure reads a captured variable when it
@@ -12461,6 +12725,7 @@ private:
             const std::string tname = get_id(target);
             if (const std::optional<ResolvedType> slot = lookup_local(tname)) expect_lambdas(value, *slot);
             TypedNode value_node = type_display_element(value);
+            if (match_role_of(expr) == match_role::kPlace) read_as_pattern_class(value, value_node);
             std::optional<ResolvedType> existing = lookup_local(tname);  // the value may bind it too
             if (!existing.has_value()) settle_none_slots(value_node);
             // A bare function name is left untyped on its own node (its use site types it), but the walrus
@@ -15153,6 +15418,95 @@ private:
         }
     }
 
+    // A pattern that no value of the subject's type matches: a mistake, unless this is the body of one arm of a union or of
+    // an overload, which another arm's pattern is dead in.
+    // Only the declared type of `subject` makes that a mistake: what the program did before the `match`, and the cases before
+    // this one, may well have left less.
+    void never_matches(TypedNode& node, const TypedNode& subject, const SourceSpan& span, const std::string& why) {
+        node.annotations.constant_bool = false;
+        if (overload_param_types_.empty() && !subject.annotations.narrowed_from.has_value()) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check, "this pattern never matches: " + why, span);
+        }
+    }
+
+    // Decides a value or a singleton pattern whose comparison S5 judged as the source's: a comparison that is refused
+    // (`first_refusal` on) compares what cannot be equal.
+    void judge_pattern_compare(TypedNode& node, const std::string& role, size_t first_refusal) {
+        const std::optional<ResolvedType>& subject = node.children[0].type;
+        const AstNode& value = *node.children[1].ast;
+        if (!subject.has_value() || !node.children[1].type.has_value()) return;
+        if (role == match_role::kKey) return judge_pattern_key(node);
+        const std::string shown = subject->is_none_marker ? "None" : "'" + type_identity_display(*subject) + "'";
+        const bool may_be_none = subject->nullable || subject->is_none_marker || subject->is_type_param;
+        if (role == match_role::kPresent) {
+            if (!may_be_none) node.annotations.constant_bool = true;
+        } else if (role == match_role::kSingleton && is_none_literal(value)) {
+            if (!may_be_none) never_matches(node, node.children[0], value.span(), "a " + shown + " is never None");
+        } else if (diagnostics_.size() != first_refusal) {
+            diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(first_refusal), diagnostics_.end());
+            never_matches(node, node.children[0], value.span(),
+                          role == match_role::kSingleton
+                              ? "'case " + std::string(value.get("value")->as_bool() ? "True" : "False") +
+                                    "' tests identity, and the subject is " + shown
+                              : "a " + shown + " never equals a '" + type_identity_display(*node.children[1].type) + "'");
+        }
+    }
+
+    // `key in mapping`, which `mapping[key]` follows: the key has to be one that the mapping can hold.
+    void judge_pattern_key(TypedNode& node) {
+        const TypedNode& mapping = node.children[1];
+        const ResolvedType* bound = class_bound(*mapping.type);
+        const TypeId held = find_base_instantiation((bound != nullptr ? *bound : *mapping.type).id, "builtins", "_Mapping").value();
+        const TypedNode& key = node.children[0];
+        if (!assignability_mismatch(*key.type, type_from_id(held.args[0])).has_value()) return;
+        never_matches(node, mapping, key.ast->span(),
+                      "a '" + type_identity_display(*mapping.type) + "' has no '" + type_identity_display(*key.type) + "' key");
+    }
+
+    // Decides, from the subject's static type, whether it is a sequence or a mapping to a pattern (pattern-matching.md §4,
+    // §5), and the length of a fixed tuple. nullopt when the length has to be asked.
+    std::optional<bool> judge_container_pattern(const AstNode& expr, const std::string& role) {
+        const bool mapping = role == match_role::kMapping;
+        const AstNode& operand = expr.node("left").list("args")[0].as_node();
+        const size_t mark = diagnostics_.size();
+        const TypedNode read = type_expr(operand);
+        const std::optional<ResolvedType>& held = read.type;
+        diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(mark), diagnostics_.end());
+        if (!held.has_value()) return false;  // reported where the subject was read
+        const ResolvedType* bound = class_bound(*held);
+        const ResolvedType& type = bound != nullptr ? *bound : *held;
+        const std::string shown = held->is_none_marker ? "None" : "'" + type_identity_display(*held) + "'";
+        TypedNode decided;
+        if (!mapping && is_fixed_tuple_type(type)) {
+            const std::string wanted = std::to_string(expr.list("comparators")[0].as_node().get("value")->as_int());
+            if (has_tested_length(type, wanted + (expr.list("ops")[0].as_node().kind() == "GtE" ? "+" : ""))) return true;
+            never_matches(decided, read, expr.span(), "a " + shown + " has " + std::to_string(type.id.args.size()) + " items");
+            return false;
+        }
+        if (find_base_instantiation(type.id, "builtins", mapping ? "_Mapping" : "_Sequence").has_value() &&
+            !is_text_type(type)) {
+            return mapping ? std::optional<bool>(true) : std::nullopt;
+        }
+        const ClassInterface* ci = find_class_interface(type.id);
+        if (type.is_type_param || is_object_id(type.id) || (ci != nullptr && ci->is_interface)) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      std::string("a ") + (mapping ? "mapping" : "sequence") + " pattern needs a subject whose type says that it is a " +
+                                          (mapping ? "mapping" : "sequence") + ", and this one is " + shown + ": test it with isinstance(x, " +
+                                          (mapping ? "dict[K, V]" : "list[T]") + ") first (pattern-matching.md §" + (mapping ? "5" : "4") + ")",
+                                      expr.span());
+            return false;
+        }
+        never_matches(decided, read, expr.span(), "a " + shown + (mapping ? " is no mapping" : is_text_type(type) ? " is no sequence to a pattern" : " is no sequence"));
+        return false;
+    }
+
+    // `str` and the bytes types, which PEP 634 keeps out of the sequences.
+    bool is_text_type(const ResolvedType& t) {
+        static const std::set<std::string> kNames = {"str", "bytes", "bytearray"};
+        const ResolvedType held = enum_implicit_primitive(t).value_or(t);
+        return held.id.module == "builtins" && kNames.count(held.id.name) != 0;
+    }
+
     // Types a (possibly chained) `Compare` node: `a OP0 b OP1 c ...`. Each
     // adjacent `(operand_i, op_i, operand_{i+1})` pair is checked
     // independently via check_compare_pair (Python chained-comparison
@@ -15162,6 +15516,13 @@ private:
     std::optional<ResolvedType> type_of_compare(const AstNode& expr, TypedNode& node) {
         const AstNode& left = expr.node("left");
         const std::vector<AstValue>& ops = expr.list("ops");
+        const std::string role = match_role_of(expr);
+        if (role == match_role::kLength || role == match_role::kMapping) {
+            if (const std::optional<bool> known = judge_container_pattern(expr, role)) {
+                node.annotations.constant_bool = known;
+                return make_primitive("bool");
+            }
+        }
 
         TypedNode ln = type_number_operand(left);
         std::optional<ResolvedType> cur = ln.type;
@@ -15363,6 +15724,7 @@ private:
             if (bound != nullptr) rt = *bound;
             check_compare_pair(expr, cur, rt, opkind, pair);
             const bool refused = diagnostics_.size() != mark;
+            if (!role.empty()) judge_pattern_compare(node, role, mark);
             if (opkind == "In" || opkind == "NotIn") {
                 pair.left = contains_operand_flow(node.children[i], rt);
             }
@@ -18346,19 +18708,21 @@ private:
         return std::optional<ResolvedType>(info);
     }
 
-    bool names_functools_partial(const AstNode& func) {
+    // Whether `func` names what `module` defines as `name`, imported by itself or read through the module.
+    bool names_import(const AstNode& func, const std::string& module, const std::string& name) {
         if (func.kind() == "Name") {
             std::string id = get_id(func);
             if (names_variable(id) || own_.functions.count(id) != 0) return false;
             auto it = own_.symbol_table.find(id);
-            return it != own_.symbol_table.end() && it->second.module == "functools" && it->second.name == "partial";
+            return it != own_.symbol_table.end() && it->second.module == module && it->second.name == name;
         }
-        if (func.kind() == "Attribute" && func.string_field("attr").value_or("") == "partial") {
+        if (func.kind() == "Attribute" && func.string_field("attr").value_or("") == name) {
             const AstNode& base = func.node("value");
-            return base.kind() == "Name" && !names_variable(get_id(base)) && imported_module(get_id(base)).first == "functools";
+            return base.kind() == "Name" && !names_variable(get_id(base)) && imported_module(get_id(base)).first == module;
         }
         return false;
     }
+    bool names_functools_partial(const AstNode& func) { return names_import(func, "functools", "partial"); }
 
     // The positional-only signature a `Callable[[P...], R]` value has.
     std::optional<ResolvedFunction> callable_value_signature(const ResolvedType& t) {
@@ -18848,6 +19212,9 @@ private:
         }
         if (func.kind() == "Attribute" && reject_function_attribute(func)) return std::nullopt;
 
+        if (pos_ast.size() == 1 && names_import(func, "typing", "assert_never")) {
+            reached_assert_never(*pos_ast[0], expr.span());
+        }
         if (names_functools_partial(func)) {
             std::optional<ResolvedType> partial_result;
             if (type_of_partial_call(expr, node, pos_ast, kw_args, partial_result)) return partial_result;
@@ -18862,12 +19229,13 @@ private:
                 type_arguments(node, pos_ast, kw_args);
                 return type_of_held_lambda_call(lambda, expr, bind_lambda_call(*lambda.ast, expr, node, pos_ast, kw_args, 0));
             }
-            bool shadowed = lookup_local(fname).has_value();
+            const bool named_by_pattern = func.has(kMatchBuiltinField);  // the builtin, whatever the function calls its locals
+            const bool shadowed = !named_by_pattern && lookup_local(fname).has_value();
             // The builtin-name branches below (`len`, `range`, `abs`, `list`, ...) apply only when the name still
             // denotes the builtin: a local, or a module-level function, variable, class or import of that name is
             // what CPython calls instead. Recorded on the node so codegen and the S5.x passes read the same
             // resolution instead of re-deciding it by spelling.
-            const bool builtin_shadowed = shadowed || builtin_name_rebound_by_module(fname);
+            const bool builtin_shadowed = !named_by_pattern && (shadowed || builtin_name_rebound_by_module(fname));
             node.annotations.callee_name_rebound = builtin_shadowed;
             if (from_import_origin(fname) == std::pair<std::string, std::string>{"builtins", "zip"}) {
                 if (!pick_zip(pos_ast, expr, node)) return std::nullopt;
@@ -18900,8 +19268,9 @@ private:
             }
 
             // A variable holding a value that cannot be called (CPython's "'int' object is not callable").
-            std::optional<ResolvedType> var_type = type_of_local_now(func);
-            if (!var_type.has_value()) var_type = module_variable_type(fname);
+            std::optional<ResolvedType> var_type;
+            if (!named_by_pattern) var_type = type_of_local_now(func);
+            if (!named_by_pattern && !var_type.has_value()) var_type = module_variable_type(fname);
             bool is_receiver = !receiver_name_stack_.empty() && fname == receiver_name_stack_.back();
             if (var_type.has_value() && !is_receiver && !var_type->is_type_param && !var_type->is_native_cpp &&
                 !(var_type->id.module.empty() && var_type->id.name == "Callable") &&
@@ -18990,6 +19359,11 @@ private:
                 node.children.push_back(type_expr(*pos_ast[0]));
                 read_as_declared_for_bool_test(node.children[0], *pos_ast[1]);
                 const std::optional<ResolvedType> operand_type = node.children[0].type;
+                const bool in_pattern = match_role_of(expr) == match_role::kClass;
+                if (in_pattern) {
+                    if (!infer_pattern_classes(*pos_ast[1], operand_type)) return make_primitive("bool");
+                    pattern_class_ = isinstance_class_target(*pos_ast[1]);
+                }
                 if (!name_is_shadowed && !reads_value) {
                     check_isinstance_class(*pos_ast[1]);
                     node.annotations.isinstance_targets = isinstance_targets(*pos_ast[1]);
@@ -18999,6 +19373,8 @@ private:
                     if (!node.annotations.constant_bool.has_value()) {
                         check_bare_container_isinstance(*pos_ast[0], operand_type, *pos_ast[1]);
                         check_function_isinstance(node.children[0], *pos_ast[1]);
+                    } else if (in_pattern && !*node.annotations.constant_bool) {
+                        never_matches(node, node.children[0], pos_ast[1]->span(), "a '" + type_identity_display(*operand_type) + "' is no instance of it");
                     }
                 }
                 // A class tuple is lowered class by class from its own
@@ -23283,6 +23659,7 @@ TypedModule check_module_bodies(const ModuleOutline& outline, const ResolvedInte
     for (size_t i = first; i < diagnostics.size(); ++i) {
         std::string& text = diagnostics[i].message;
         text.erase(std::remove(text.begin(), text.end(), kRenamedTypeParamMark), text.end());
+        restore_captured_names(text);
     }
     check_inline_glue(typed, outline, own_interface, diagnostics);
     return typed;

@@ -2019,6 +2019,9 @@ class list[T](_MutableSequence[T]):
         return _storage[safe_idx];
     }
 
+    // The item at an index that is known to be in range: a pattern tested the length.
+    public: decltype(auto) natpy_item_at(size_t index) const { return _storage[index]; }
+
     // The element itself, for a store into a value type's field (value-vs-reference.md §2c).
     public: T& natpy_slot(int64_t index) requires(!std::is_same_v<T, bool>) {
         return _storage[NatPy::rt::natpy_normalize_and_check_index(index, _storage.size(), "list index out of range")];
@@ -2510,6 +2513,9 @@ class _VarTuple[T](_Sequence[T]):
         return _storage[safe_idx];
     }
 
+    // See list's.
+    public: decltype(auto) natpy_item_at(size_t index) const { return _storage[index]; }
+
     public: NatPy::rt::Ref<_VarTuple<T>> getitem(const NatPy::rt::Slice& slice) const {
         NatPy::rt::NormalizedRange r = NatPy::rt::natpy_normalize_slice(slice, static_cast<int64_t>(_storage.size()));
         auto out = NatPy::rt::natpy_make_ref<_VarTuple<T>>();
@@ -2740,6 +2746,12 @@ class dict[K, V](_MutableMapping[K, V]):
         auto it = _storage.find(key);
         if (it == _storage.end()) NatPy::rt::natpy_throw_key_error(key);
         return it->second;
+    }
+
+    // Where the value of `key` is; null when the dict has no such key.
+    public: const V* natpy_find(const K& key) const {
+        auto it = _storage.find(key);
+        return it != _storage.end() ? &it->second : nullptr;
     }
 
     // The value itself, for a store into a value type's field (value-vs-reference.md §2c).

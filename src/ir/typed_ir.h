@@ -655,6 +655,8 @@ struct TypedAnnotations {
     // the arm that is neither typed nor emitted (only the live arm is).
     std::optional<bool> dead_branch;
     bool static_tail_unreachable = false;
+    // On the last case of a `match` that takes only some values: the others, for a diagnostic (pattern-matching.md §9).
+    std::string unmatched;
 
     // Set on a `Call` node recognized as `dataclasses.replace(instance,
     // **changes)` (checker.cpp's type_of_call, dataclasses.md). `changes`'
@@ -951,7 +953,10 @@ struct TypedAnnotations {
     // lets escape. S6b emits a bare `T* name = src.operator->();` -- no
     // handle, no retain, no release -- and every `name->...` read is
     // unchanged. Only ever set when `-frefcount-opt` is on.
-    enum class Storage { Owned, Borrow };
+    //
+    // What a pattern reads (Phase 3j) is a Borrow too when it is an object a local holds, and a View when it is a place --
+    // a field, an element, a dict's value -- whose address S6b keeps instead of a copy.
+    enum class Storage { Owned, Borrow, View };
     Storage storage = Storage::Owned;
     // Refcount elision (S5.5, Phase 3i): the target of `c = a.b.f`, a chain of plain fields, whose every use is a
     // dereference in a later statement of the same block. S5.8 turns it into a Borrow when nothing those statements run

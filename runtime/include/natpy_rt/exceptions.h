@@ -399,6 +399,12 @@ T natpy_unbox(const Ref<object>& o) {
     return boxed->value;
 }
 
+// The value inside `o`, which was tested to be a boxed `T` (a pattern's class test), where it lies.
+template <typename T>
+const T& natpy_boxed_value(object* o) {
+    return natpy_unchecked_cast<Boxed<T>>(natpy_view_target_or_null(o))->value;
+}
+
 template <typename N>
 struct nullable_ref_pointee;
 template <typename U>

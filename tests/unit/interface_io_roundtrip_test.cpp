@@ -72,6 +72,7 @@ ResolvedInterface build_sample_interface() {
     cls.id = make_type_id("Point");
     cls.category = TypeCategory::Reference;
     cls.is_final = true;
+    cls.match_args = std::vector<std::string>{"x", "y"};  // format 47
     cls.field_defaults_nothrow = true;  // format 28
     cls.cpp_includes = {natpy::frontend::CppIncludeSpec{"extra.h", {}}};
     cls.emit_cpp = {"// raw splice"};
@@ -239,6 +240,7 @@ int main() {
     const ClassInterface& cls = r.classes.at("Point");
     NATPY_CHECK_EQ(cls.name, "Point");
     NATPY_CHECK_EQ(cls.is_final, true);
+    NATPY_CHECK(cls.match_args == original.classes.at("Point").match_args && cls.match_args->size() == 2);  // format 47
     NATPY_CHECK_EQ(cls.field_defaults_nothrow, true);  // format 28
     NATPY_CHECK(cls.cpp_includes.size() == 1 && cls.cpp_includes[0].header == "extra.h");
     NATPY_CHECK(cls.emit_cpp.size() == 1 && cls.emit_cpp[0] == "// raw splice");

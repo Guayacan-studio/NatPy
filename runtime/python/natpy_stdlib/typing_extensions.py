@@ -34,5 +34,6 @@ from typing import (
     Union,
     Any,
     final,
+    assert_never,
     cast,
 )

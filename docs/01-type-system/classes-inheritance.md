@@ -547,7 +547,9 @@ Compile rules:
 - `order` → emit `__lt__`, `__le__`, `__gt__`, `__ge__` rich comparison (§5a).
 - `unsafe_hash` → emit `__hash__` even for a non-frozen dataclass (§5a).
 - `frozen` → emit a frozen dataclass.
-- `match_args` → emit a `__match_args__` tuple. Not yet supported. Using this option will emit a compiler error.
+- `match_args` → the positions of a class pattern are the parameters of the synthesized `__init__`, in order
+  ([pattern-matching.md §6](../03-semantics/pattern-matching.md)); `match_args=False` gives the class none. A
+  `__match_args__` tuple written in a class body, of any class, comes first.
 - `kw_only` → emit a `__kw_only__` tuple. Not yet supported. Using this option will emit a compiler error.
 - `slots` → emit a `__slots__` tuple. Won't be supported. Using this option will emit a compiler error.
 - `weakref_slot` → emit a `__weakref__` slot. Not yet supported. Using this option will emit a compiler error.

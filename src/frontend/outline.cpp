@@ -200,12 +200,10 @@ DataclassInfo interpret_dataclass_decorator(const AstNode& decorator, Diagnostic
             info.init = *b;
         } else if (*arg_name == "repr") {
             info.repr = *b;
-        } else if (*arg_name == "match_args" || *arg_name == "kw_only" || *arg_name == "slots" ||
-                   *arg_name == "weakref_slot") {
-            const bool is_default = *b == (*arg_name == "match_args");
-            if (!is_default) {
-                error("@dataclass option '" + *arg_name + "=" + (*b ? "True" : "False") + "' is not supported", kw.span());
-            }
+        } else if (*arg_name == "match_args") {
+            info.match_args = *b;
+        } else if (*arg_name == "kw_only" || *arg_name == "slots" || *arg_name == "weakref_slot") {
+            if (*b) error("@dataclass option '" + *arg_name + "=True' is not supported", kw.span());
         } else {
             error("@dataclass has no option '" + *arg_name + "'", kw.span());
         }
@@ -406,7 +404,7 @@ bool function_body_contains_yield(const AstNode& func_def) {
 // at (does not descend into) a nested FunctionDef/Lambda,
 // since that introduces its own scope; a same-named rebind in there doesn't
 // touch the outer parameter binding. Collects a bare-`Name` `Assign` target,
-// an `AugAssign`/`AnnAssign` bare-`Name` target, a `For` loop's and a walrus's
+// an `AugAssign`/`AnnAssign` bare-`Name` target, a `For` loop's, a walrus's and a pattern's captures
 // -- the same rebind shapes collect_direct_rebind_targets
 // (sema/checker.cpp) recognizes, but recursing into nested blocks (this one
 // doesn't need checker.cpp's own single-statement-list-at-a-time restriction,
@@ -421,6 +419,8 @@ void collect_rebound_names(const AstNode& node, std::set<std::string>& out) {
         }
     } else if (k == "AugAssign" || k == "AnnAssign" || k == "For" || k == "NamedExpr") {
         if (const AstNode& target = node.node("target"); target.kind() == "Name") out.insert(get_id(target));
+    } else if (const std::optional<std::string> captured = captured_name(node)) {
+        out.insert(*captured);
     }
     for_each_child(node, [&](const AstNode& c) { collect_rebound_names(c, out); });
 }
@@ -653,6 +653,30 @@ void report_orphan_overloads(const std::map<std::string, std::vector<FunctionSig
     }
 }
 
+// The value the class-body statement `item` gives `__match_args__`, annotated or not; nullptr for any other statement.
+const AstNode* match_args_value(const AstNode& item) {
+    const bool annotated = item.kind() == "AnnAssign";
+    if (!annotated && item.kind() != "Assign") return nullptr;
+    const AstNode& target = annotated ? item.node("target") : item.list("targets")[0].as_node();
+    return target.string_field("id") == "__match_args__" ? item.child("value") : nullptr;
+}
+
+std::vector<std::string> read_match_args(const AstNode& value, DiagnosticSink& diagnostics) {
+    std::vector<std::string> names;
+    bool literal = value.kind() == "Tuple";
+    for (const AstNode& e : value.nodes("elts")) {
+        names.push_back(constant_string(e).value_or(""));
+        literal = literal && !names.back().empty();
+    }
+    if (!literal) {
+        diagnostics.emplace_back(Severity::Error, Stage::Outline,
+                                 "'__match_args__' must be a tuple of attribute names written as string literals: class patterns "
+                                 "read it at compile time (pattern-matching.md §6)",
+                                 value.span());
+    }
+    return names;
+}
+
 ClassDecl extract_class(const AstNode& class_def, const std::set<std::string>& module_fn_names,
                         const std::map<std::string, std::string>& module_bindings, DiagnosticSink& diagnostics) {
     ClassDecl decl;
@@ -707,6 +731,8 @@ ClassDecl extract_class(const AstNode& class_def, const std::set<std::string>& m
             }
             std::optional<FunctionSig> sig = fold_overload_stub(std::move(method), pending_overloads);
             if (sig.has_value()) decl.methods.push_back(std::move(*sig));
+        } else if (const AstNode* match_args = match_args_value(item)) {
+            decl.match_args = read_match_args(*match_args, diagnostics);
         } else if (item.kind() == "AnnAssign" && item.node("target").kind() == "Name") {
             Field field;
             field.name = get_id(item.node("target"));
@@ -1205,6 +1231,11 @@ void walk_module_body(const AstNode& module_node, ModuleOutline& outline, Diagno
                 "module-level variable must have a type annotation (`name: Type = ...`); "
                 "bare assignment is not allowed at module top level (a type alias is `type name = ...`)",
                 stmt.span());
+        } else if (kind == "Match") {
+            diagnostics.emplace_back(Severity::Error, Stage::Outline,
+                                     "'match' is not allowed at module top level, which only declares: run it from a function, the "
+                                     "program's being 'def __main__() -> int' (modules.md §6)",
+                                     stmt.span());
         } else {
             diagnostics.emplace_back(
                 Severity::Error, Stage::Outline,

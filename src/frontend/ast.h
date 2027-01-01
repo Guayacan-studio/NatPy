@@ -147,6 +147,8 @@ public:
     // Mutable counterpart, for frontend desugaring passes that rewrite subtrees in place.
     std::vector<std::pair<std::string, AstValue>>& fields_mutable() { return fields_; }
 
+    bool has(const std::string& field_name) const { return get(field_name) != nullptr; }
+
     // Returns the raw value stored at `field_name`, or nullptr if the node
     // has no such field.
     const AstValue* get(const std::string& field_name) const {
@@ -362,10 +364,14 @@ void for_each_child_value(AstNode& node, Visit&& visit) {
     }
 }
 
-// How a name gets bound in a scope. A function body holds no import, class, `match` or `async` construct
+// The name a pattern node of a `match` binds itself, its sub-patterns' aside: `x` in `case x`, `case ... as x`, `case [*x]`
+// and `case {**x}`; nullopt for any other node. S5 sees no pattern (match_lowering.h).
+std::optional<std::string> captured_name(const AstNode& node);
+
+// How a name gets bound in a scope. A function body holds no import, class or `async` construct
 // (unsupported_syntax.h) and no `with` (desugar_with.h).
 enum class NameBinding {
-    Store,                // an assignment, `for` or walrus target
+    Store,                // an assignment, `for` or walrus target, or a name a pattern captures
     Delete,               // `del x`
     ComprehensionTarget,  // a comprehension's own target
     Handler,              // `except E as x`

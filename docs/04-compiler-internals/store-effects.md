@@ -67,7 +67,10 @@ pass never saw (no body) keeps the default, `top`.
 
 The pass walks each body once (`src/analysis/store_effects.cpp`) and solves the
 module's call graph as a least fixpoint over the summaries; imported functions
-are read from their (final) interfaces.
+are read from their (final) interfaces. A local that borrows releases nothing, so what a body releases depends on which
+locals borrow, and the reverse: every candidate of S5.5's Phase 3i is taken to borrow, the summaries are solved, those the
+summaries refute own from then on, and it is solved again until none is refuted ([refcount-elision.md](refcount-elision.md),
+Phase 3i).
 
 - **Stores.** `x.f = v`, `x.f op= v`, `del x.f`: `f` (a `self_field` through the
   receiver). `name = v` / a walrus on a `global` name: that module variable. A

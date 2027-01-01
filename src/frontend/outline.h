@@ -273,6 +273,7 @@ struct DataclassInfo {
     // over the field list). A class's own `def __init__` wins over it either way.
     bool init = true;
     bool repr = true;
+    bool match_args = true;  // dataclass's own default: the fields its `__init__` takes, in order (class_match_args)
 };
 
 // One entry of `@__cpp_include__(header, undef_capture={...})`'s
@@ -398,6 +399,9 @@ struct ClassDecl {
         natpy::diagnostics::SourceSpan span;
     };
     std::vector<EnumMember> enum_members;
+    // `__match_args__ = ("x", "y")`: the attributes a class pattern's positional sub-patterns test, in order
+    // (pattern-matching.md §6).
+    std::optional<std::vector<std::string>> match_args;
     // Class-body PEP-695 `type X = <value>` aliases (type-aliases.md), in
     // declaration order -- e.g. `class GridBase: type AP = _GridBaseAP`.
     // Unlike a module-level TypeAliasInfo (ModuleOutline::type_aliases,

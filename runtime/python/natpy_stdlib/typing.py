@@ -200,6 +200,14 @@ def runtime_checkable(cls: object) -> object:
 TYPE_CHECKING: bool = False
 
 
+# --- assert_never -----------------------------------------------------
+
+def assert_never(arg: object | None) -> NoReturn:
+    """A call the compiler rejects wherever it can run, naming what no case of the `match` before it takes
+    (pattern-matching.md §9), so the body never does."""
+    raise AssertionError("assert_never() is a compile-time check")
+
+
 # --- cast -------------------------------------------------------------
 
 def cast(typ: type, val: object) -> object:

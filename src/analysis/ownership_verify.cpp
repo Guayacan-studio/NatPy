@@ -54,7 +54,9 @@ public:
 
 private:
     void collect_cursors(const TypedNode& n) {
-        if (n.annotations.storage == TypedAnnotations::Storage::Borrow) cursors_.insert(name_of(n));
+        if (n.annotations.storage != TypedAnnotations::Storage::Owned) {
+            cursors_.insert(n.kind == TypedNodeKind::NamedExpr ? n.ast->node("target").string_field("id").value() : name_of(n));
+        }
         for (const TypedNode& c : n.children) collect_cursors(c);
     }
 

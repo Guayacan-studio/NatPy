@@ -87,6 +87,19 @@ Other.x: int = 2  # ERR its target must be a name
 __all__ = ["Other"]
 first = second = 1  # ERR module-level variable must have a type annotation
 DEBUG: bool = True
+match DEBUG:  # ERR 'match' is not allowed at module top level, which only declares
+    case _:
+        pass
+
+
+class Positions:
+    __match_args__ = ("x", 1)  # ERR '__match_args__' must be a tuple of attribute names written as string literals
+
+
+class ListOfPositions:
+    __match_args__: list[str] = ["x"]  # ERR '__match_args__' must be a tuple of attribute names written as string literals
+
+
 if DEBUG:  # ERR 'if' is not allowed at module top level
     print("a")
 if True:

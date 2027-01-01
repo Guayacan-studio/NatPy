@@ -1,329 +1,218 @@
 # Pattern Matching (`match` / `case`)
 
-> **Status: design only, not yet implemented.** A `match` statement is a
-> compile error today (`'match' statements are not supported`,
-> `src/frontend/unsupported_syntax.cpp`). No `Match`/`match_case`/
-> `MatchValue`/`MatchSequence`/`MatchMapping`/`MatchClass`/`MatchAs`/
-> `MatchOr`/`MatchSingleton`/`MatchStar` case exists anywhere in the checker
-> or codegen today. This document is the contract an implementation should
-> build against — the largest remaining language surface gap this project
-> has not yet designed for.
+Every pattern of Python 3.14 is supported. A `match` is compile-time syntax: it costs what the best `if`/`elif` chain
+written by hand for the same static types costs, and a program without one pays nothing.
 
-## 1. Overall lowering: a nested `if`/`else` cascade, not a C++ `switch`
+## 1. A `match` is an `if` chain
 
-A `match` statement lowers to an ordinary cascade of C++ `if`/`else if`/
-`else` blocks — one branch per `case`, tried top to bottom, exactly matching
-Python's own case-by-case fallthrough-free semantics. There is no C++
-mechanism that natively expresses "test a structural shape and bind names on
-success" (a `switch` only dispatches on an integral/enum value), so unlike
-`for` (→ range-based `for`) or `try`/`except` (→ `try`/`catch`), this is not
-a 1:1 syntax mapping — it is closer to how a class pattern's own runtime
-check already has a direct precedent in this compiler: `isinstance`-
-triggered downcasting narrowing (memory-model.md's resolved design,
-`checker.cpp`'s `isinstance_facts`/`CondFacts`) already lowers to an
-NTI-guarded `if` ([runtime-type-info.md](../01-type-system/runtime-type-info.md)), and pattern matching is a generalization of
-exactly that same idea to sequences, mappings, and multi-field class shapes.
-
-**No exhaustiveness is enforced or assumed**, matching real Python: a `match`
-with no matching `case` and no wildcard simply falls through and does
-nothing (the same as an `if`/`elif` chain with no final `else`) — CPython
-raises no error, and neither does the emitted C++.
+Between S4 and S5 (`src/sema/match_lowering.cpp`, [pipeline.md](../04-compiler-internals/pipeline.md)) every `match`
+becomes ordinary `if`/`elif`/`else` statements over the same names. Narrowing, definite assignment, return paths, noexcept
+inference and refcount elision then judge it as code the user could have written, and nothing after the lowering knows
+patterns, except for the roles its nodes carry (`kMatchField`): a comparison that may never hold, a value held for the
+tests after it, an element that is in range.
 
 ```python
-# Python (NatPy source)
-match command:
-    case "quit":
-        stop()
+match s:
+    case Circle(r) if r > 0:
+        return r
+    case Rect(w=0):
+        return 0
     case _:
-        unknown(command)
+        return -1
 ```
-
-```cpp
-// C++ (emitted)
-{
-    auto&& __subject = command;
-    if (__subject == natpy_make_ref<builtins::str>("quit")) {
-        stop();
-    } else {
-        unknown(__subject);
-    }
-}
-```
-
-The whole statement is wrapped in one C++ block (`{ ... }`) so the subject
-binding (`__subject`, a reference — the subject expression is evaluated
-exactly once, matching Python) and every case's own pattern bindings stay
-scoped to the `match` statement, never leaking into the enclosing function
-the way this compiler's `for`-loop target deliberately does (control-flow.md
-§4's comprehension scoping is the closer precedent: `match` gets its own real
-scope, not the `for`-target's leaky one).
-
-## 2. Pattern kinds
-
-Each pattern kind below is a **test-and-bind** unit: it produces a C++
-condition (often via a C++17 `if (init; condition)` so the pattern's own
-extracted sub-values are declared and immediately visible to the guard and
-body — see §3) plus zero or more newly-bound C++ locals visible inside the
-matched branch.
-
-### 2a. Literal / value patterns (`MatchValue`, `MatchSingleton`)
 
 ```python
-# Python (NatPy source)
-case 0:
-    ...
-case "quit":
-    ...
-case None:
-    ...
-case True:
-    ...
+# what S5 reads; `:=` marked as a binding always holds
+if isinstance(s, Circle) and (p0 := s) and (r := p0.r) and r > 0:
+    return r
+elif isinstance(s, Rect) and (p1 := s) and p1.w == 0:
+    return 0
+else:
+    return -1
 ```
 
-Lowers to an equality test against the subject, using the exact same
-dunder-dispatch `==` this compiler already emits for any other comparison
-(operators-dunders.md §1) — `MatchValue`'s `value` is itself an ordinary
-constant/attribute expression, so it is typed and emitted exactly like any
-other expression's operand. `MatchSingleton`'s `None` is `subject.is_none()`
-(nullability.md's existing null-check emission); `True`/`False` are `subject
-== true` / `subject == false`.
+The lowering runs after S4 because a class pattern's positions are attributes only the resolved classes know (§6). S2 to S4
+see the statement itself, whose captures are bindings of the function like any other.
 
-```cpp
-if (__subject == 0) { ... }
-if (__subject == natpy_make_ref<builtins::str>("quit")) { ... }
-if (__subject.is_none()) { ... }
-if (__subject == true) { ... }
-```
+- **The subject is evaluated once.** A parameter or a local that no case binds is read where it is; anything else is
+  assigned to a local before the first case. A tuple display (`match a, b:`) that every case takes apart is never built:
+  each element is a subject of its own.
+- **A `match` whose cases all fail does nothing**, as in Python.
+- **`match` is a statement of a function.** A module's top level only declares ([modules.md](modules.md) §6), so a `match`
+  there is an error.
 
-### 2b. Capture patterns and wildcard (`MatchAs`)
+## 2. Values, `None`, `True` and `False`
 
-A bare name (`case x:`) always matches and binds `x` to the (sub-)subject
-value; a bare `_` (`MatchAs` with no `name`) always matches and binds
-nothing — both lower to an unconditional `true` branch (or, when nested
-inside a larger pattern, simply "extract this sub-value into a new local,
-no further test"). `MatchAs` with both a `name` *and* a nested `pattern`
-(`case [x] as whole:`) is the "as"-binding form: the nested pattern's own
-test still applies, and `whole` binds the entire matched value in addition
-to whatever the nested pattern itself binds.
+`case 0`, `case "quit"`, `case -1.5`, `case b"x"`, `case Color.RED`, `case mod.LIMIT` compare with `==`, by the rules of any
+other comparison ([operators-dunders.md](operators-dunders.md) §8). A dotted name is a value and a bare name a capture,
+which the parser already tells apart; a member of an `Enum`, `IntEnum` or `StrEnum`, a class constant and a module's
+variable are all values. `case None`, `case True` and `case False` test identity: `case True` does not take `1`, while
+`case 1` takes `True`.
 
-### 2c. Sequence patterns (`MatchSequence`, optional `MatchStar`)
+A literal or a member that matched proves that the subject is not `None`.
+
+**A pattern that no value of the subject's static type can match is an error** at the pattern (`case "a"` on an `int`,
+`case None` on a type without `None`, `case [a]` on a `str`), since it is a mistake in a typed program. The type is the
+declared one: after `v: C | None = C()`, `case None` is no error, only never true. In the body of one
+arm of a union or of an overload the same pattern is dead code instead, dropped at compile time ([unions.md](../01-type-system/unions.md)),
+which is what makes `match` the natural way to take a union apart:
 
 ```python
-# Python (NatPy source)
-case [x, y]:
-    ...
-case [first, *rest]:
-    ...
+def kind(x: int | str) -> str:
+    match x:
+        case int(n): return f"int {n}"   # the only case in kind(int)
+        case str(): return "str"         # the only case in kind(str)
 ```
 
-Lowers to a length check (exact length for a plain sequence pattern; a
-minimum length when one element is a `MatchStar`) followed by one
-`getitem`/slice per sub-pattern, each recursively tested/bound the same way:
+## 3. Captures, `as`, `|` and guards
 
-```cpp
-if (__subject->len() == 2) {
-    auto&& x = __subject->getitem(0);
-    auto&& y = __subject->getitem(1);
-    ...
-}
-if (__subject->len() >= 1) {
-    auto&& first = __subject->getitem(0);
-    auto rest = __subject->getitem(Slice{1, std::nullopt, std::nullopt});  // collections.md §4 slicing
-    ...
-}
-```
+`x` binds, `_` matches and binds nothing, `p as x` binds what `p` matched at the class `p` proved. A capture is an ordinary
+local of the function, readable after the `match` (§8).
 
-A `MatchStar` with no `name` (`case [x, *_]:`) skips the "middle" slice
-capture entirely — the length check alone is the test.
+`p | q` tries its alternatives in order. A list of plain class tests is one `isinstance(s, (A, B))`.
 
-### 2d. Mapping patterns (`MatchMapping`, optional `**rest`)
+A guard runs once its pattern matched and its names are bound. As in CPython the names stay bound when the guard fails.
+Whether a pattern that fails has bound some of its names is unspecified, as in PEP 634.
+
+What CPython rejects after parsing is rejected at the pattern: alternatives that bind different names, a name bound twice,
+two starred names, a repeated key or attribute, and a case or alternative that takes everything before others.
+
+## 4. Sequences
+
+`[a, b]`, `(a, b)` and `[a, *rest]` take a subject whose static type is a fixed tuple or derives from `Sequence`: `list`,
+`tuple[T, ...]`, `range`, `array`, a user's own. `str`, `bytes` and `bytearray` are no sequences to a pattern, as PEP 634
+says, so one on them never matches (§2).
+
+- A fixed tuple's length is known: a pattern of another length never matches, one of its length tests nothing, and the
+  items are `std::get<i>`.
+- Any other sequence is asked its length once. The items of a builtin `list` or `tuple[T, ...]` are then read without a
+  bounds check, counted from the end after a star.
+- `*rest` is a new `list` of the items in between, also of a tuple; `*_` builds nothing.
+- An `object` and an interface that is no `Sequence` do not say what their items are, so a sequence pattern on one is an
+  error: test it with `isinstance(x, list[int])` first. This is the rule every other use of a container follows here
+  ([generics.md](../01-type-system/generics.md)).
+
+## 5. Mappings
+
+`{"k": p, **rest}` takes a subject whose type derives from `Mapping`, with the same rule for `object`. Keys the pattern does
+not name do not matter, so `{}` takes every mapping. A key that the mapping's type cannot hold (`{1: _}` on
+a `dict[str, int]`) never matches (§2). On a builtin `dict` a key is searched once, for its presence and its
+value together; another `Mapping` is asked `__contains__` and `__getitem__`. `**rest` is a new `dict` without the named keys.
+
+## 6. Classes
+
+`C(p, q, x=r)` is `isinstance(s, C)`, then each sub-pattern against an attribute of the object read as a `C`. The attributes
+must exist, which is checked at compile time.
+
+**Positions** are named by `__match_args__`:
+
+1. what the class, or the nearest base that has one, writes in its body: `__match_args__ = ("x", "y")`, a tuple of string
+   literals, annotated or not. It is read at compile time and is no attribute at run time;
+2. for a `@dataclass`, the parameters of its `__init__`, in order, so a field with `init=False` has no position;
+   `@dataclass(match_args=False)` gives none.
+
+It is part of the class's interface (`.ntpi`), so it works across modules and library bundles. A class without either takes
+no positions.
+
+`bool`, `bytearray`, `bytes`, `dict`, `float`, `frozenset`, `int`, `list`, `set`, `str` and `tuple` take one position, the
+object itself: `case str(name)`.
+
+**A generic class** is written without arguments, as Python requires, and takes them from the subject's static type: on a
+`Box[int]`, or on a `Shape[int]` that `Box[T]` derives from as `Shape[T]`, `case Box(v)` tests for a `Box[int]`. A subject
+that does not determine them (an `object`) is an error; `isinstance(x, Box[int])` says it.
+
+A property is read as an attribute, once per pattern that tests it.
+
+## 7. What a case knows
+
+The tests of a case narrow the subject inside it and, where they failed alone, in the cases after it, exactly as the same
+`if` would ([nullability.md](../01-type-system/nullability.md) §4). A subject read from a chain (`match self.shape:`)
+narrows the chain too, until something may store into it. A guard narrows as any condition does, what the pattern just bound
+included (`case Node(next=n) if n is not None`).
+
+## 8. Captures are locals
+
+A capture obeys the rules of every local ([control-flow.md](control-flow.md) §5): it has one type in the function, and
+reading it where some case may not have bound it is an error.
+
+One name may still have a type per case. When several cases capture a name, and nothing outside those cases mentions it, each
+of them has a variable of its own, so the types need not agree:
 
 ```python
-# Python (NatPy source)
-case {"action": action, "target": target}:
-    ...
-case {"action": action, **rest}:
-    ...
+match e:
+    case Num(value): return value          # an int
+    case Var(value): return env[value]     # a str
 ```
 
-Lowers to one `contains`/`getitem` pair per named key (`collections.md`'s
-`DictCollection` core), each recursively tested/bound; an unmatched key
-fails the whole pattern (mapping patterns are **not** exhaustive over the
-dict's own keys — extra keys not named in the pattern are always allowed,
-unlike a sequence pattern's length check). A `**rest` capture builds a new
-`dict` containing every key *not* named by the pattern's own explicit keys.
+Read after the `match`, it is one variable, and two types for it are an error.
 
-```cpp
-if (__subject->contains(natpy_make_ref<builtins::str>("action")) &&
-    __subject->contains(natpy_make_ref<builtins::str>("target"))) {
-    auto&& action = __subject->getitem(natpy_make_ref<builtins::str>("action"));
-    auto&& target = __subject->getitem(natpy_make_ref<builtins::str>("target"));
-    ...
-}
-```
+## 9. Exhaustiveness
 
-### 2e. Class patterns (`MatchClass`)
+The checker follows which values the cases of a `match` have left: the members of an enum,
+`True` and `False`, `None`, and every other value of the subject's type. A case without a guard takes away what it matches
+whole: a member, a singleton, a class the static type derives from with sub-patterns that take anything, sequence
+patterns whose lengths together are all the type allows (`[]` and `[first, *rest]`), `{}`, and alternatives of these.
 
-```python
-# Python (NatPy source)
-case Point(x=0, y=0):
-    ...
-case Point(x=x, y=y):
-    ...
-case Point(1, 2):        # positional -- requires __match_args__
-    ...
-```
+- **The case that leaves nothing is not tested**: it is the chain's `else`. What follows it is dead, neither checked nor
+  emitted.
+- So a function whose exhaustive `match` returns in every case needs no `return` after it, and what every case binds is
+  bound after it.
+- A `match` that leaves something is no error by itself. When a function then lacks a `return`, the message names what no
+  case takes.
+- **`typing.assert_never(x)`** is an error wherever it can run, and the message names what is left. It is how a `match` says
+  that it means to be exhaustive:
 
-The type test is the same NTI-guarded downcast (`natpy_try_cast`) this compiler
-already emits for `isinstance()` narrowing (memory-model.md), reused
-directly — a class pattern *is* an `isinstance` check with field extraction
-bolted on, not a new runtime concept:
+  ```python
+  match op:
+      case Op.ADD: ...
+      case Op.MUL: ...
+      case _: assert_never(op)     # error once Op has a third member
+  ```
 
-```cpp
-if (Point* __p = NatPy::rt::natpy_try_cast<Point>(__subject.get()); __p != nullptr) {
-    if (__p->x == 0 && __p->y == 0) {
-        ...
-    }
-}
-```
+A class hierarchy is open (another module may add a subclass), so covering its known subclasses is not exhaustive. A
+`Literal[...]` is its plain `int` or `str` here and has no list of values. A tuple display is not followed as a product:
+`match a, b:` over two `bool`s needs a `case _`.
 
-Keyword sub-patterns (`kwd_attrs`/`kwd_patterns`) map directly to attribute
-access on the narrowed pointer, exactly like the `x=0, y=0` example above.
-**Positional** sub-patterns (`Point(1, 2)`, CPython's `MatchClass.patterns`)
-require the matched class to declare `__match_args__` — a tuple of attribute
-names giving positional-slot order (`classes-inheritance.md`'s dataclass
-machinery is the natural place to auto-populate this for a plain
-`@dataclass`, in field-declaration order, the same way `__init__`'s
-parameter order already is) — position 0 maps to `__match_args__[0]`'s named
-attribute, and so on. A class with no `__match_args__` and no `@dataclass`
-auto-generation used with a positional class pattern is a compile-time
-error, mirroring CPython's own `TypeError` for the same case.
+## 10. Cost
 
-### 2f. Or-patterns (`MatchOr`)
+Decided in this order: speed, then no cost for what is not used, then CPython.
 
-```python
-# Python (NatPy source)
-case [1, 2] | [3, 4]:
-    ...
-```
+- **One look per question.** `isinstance` and the cast it proves are one `natpy_try_cast`; a key's presence and its value one
+  search; the length one read.
+- **Nothing is copied to be tested.** What a pattern holds between tests -- the object at its class, a field, an element, a
+  dict's value -- is a raw pointer, with no retain or release, when S5.5 proves that nothing between the binding and the
+  last read runs user code or releases an object that could
+  ([refcount-elision.md](../04-compiler-internals/refcount-elision.md), Phase 3j). A property, a user's `__eq__`,
+  `__len__` or `__contains__`, or a guard that calls something makes the values read across it owned.
+- **A chain is emitted flat**, as `else if`, however many cases it has.
+- **Consecutive cases for one class share its cast.** The object is asked for each class once.
+- **Integers and enums get no jump table from NatPy**: the C++ compiler makes one out of such a chain by itself.
+- **Strings are searched by length.** A chain of string comparisons tests the length first, inline, and rarely reaches the
+  bytes. Where the cases of a `match` compare one subject with eight or more different literals (or `StrEnum` members), it is
+  searched once instead, by a `switch` over its length, and each case tests which one was found. With fewer the chain is as fast.
+- **A capture of a field borrows it** where nothing can store into that field while the capture is in use
+  ([store-effects.md](../04-compiler-internals/store-effects.md)), recursion included: walking a tree with `match` touches no
+  reference count.
+- **A value type is read where it lies**, also inside the box of an `object`.
 
-CPython requires every alternative of an or-pattern to bind the *identical*
-set of names — NatPy does not re-validate this itself (the fixture would
-already be invalid CPython and fail the differential oracle run if it
-violated this, so this is a case where trusting "the input is valid Python"
-is sufficient, matching this checker's general best-effort stance elsewhere).
-Lowers to a short-circuiting `||` of each alternative's own test, with every
-alternative writing into the *same*, already-declared-above set of output
-locals only on its own success (never on failure) so whichever alternative
-actually matched leaves the right bindings behind. Concretely, each
-alternative becomes its own nested `if`-with-assignment (not
-`if`-with-declaration, since the names must already exist before the `||`
-chain) so the pattern is emitted as an initializer block, e.g.:
+`bench/programs/patterns.py` compares each of these with the handwritten form.
 
-```cpp
-bool __alt0 = false, __alt1 = false;
-/* declare whatever names both alternatives bind, uninitialized */
-if (/* alt0 test */) { /* alt0 bindings */; __alt0 = true; }
-else if (/* alt1 test */) { /* alt1 bindings */; __alt1 = true; }
-if (__alt0 || __alt1) {
-    ...
-}
-```
+## 11. Differences from CPython
 
-## 3. Guard clauses (`if <expr>`)
-
-A guard is an ordinary boolean expression, evaluated only after its case's
-pattern has already matched and bound every name it introduces — lowered as
-a plain nested `if` inside the pattern's own matched block (never folded
-into the same C++ condition as the pattern test, since a guard may reference
-names the pattern's own C++17 `if`-with-initializer syntax only makes visible
-inside that `if`'s *body*, not its condition):
-
-```python
-# Python (NatPy source)
-case Point(x=x, y=y) if x == y:
-    ...
-```
-
-```cpp
-if (Point* __p = NatPy::rt::natpy_try_cast<Point>(__subject.get()); __p != nullptr) {
-    auto&& x = __p->x;
-    auto&& y = __p->y;
-    if (x == y) {
-        ...
-    }
-}
-```
-
-## 4. Recursive composition
-
-Every pattern kind above can nest inside every other (a sequence pattern's
-element can itself be a class pattern, a class pattern's keyword sub-pattern
-can itself be a mapping pattern, ...) — the lowering is inherently recursive:
-each pattern kind's "test and bind" unit is a self-contained emission that,
-on success, has already made its own bound name(s) or extracted sub-value(s)
-available to whatever pattern is nested one level down, the same
-composition style this compiler already uses for comprehensions'
-recursive nested-loop emission (control-flow.md §4).
-
-## Open design questions
-
-- **Dotted-name value patterns (`case Color.RED:`).** CPython treats a
-  dotted name in value-pattern position as an attribute lookup (an enum
-  member, a class constant, ...), not a capture — distinguishing this from
-  a bare-name capture pattern is purely syntactic (`MatchValue` vs
-  `MatchAs`, CPython's own parser already disambiguates this), so no new
-  compiler-side ambiguity is introduced, but this document does not work
-  through enum support itself (no NatPy enum design exists yet at all).
-- **String/bytes sequence-pattern special-casing.** CPython treats `str`
-  and `bytes` as *not* matching a generic sequence pattern (`case [a, b]:`
-  never matches a 2-character string) even though both support `len`/
-  indexing — the lowering above would need an explicit type-category
-  exclusion for `str` before applying §2c's generic sequence-pattern
-  lowering, or it would silently accept a shape CPython rejects (a
-  differential-oracle-visible divergence, not just an internal gap).
-  Not worked through here.
-- **`tuple[T0, ..., Tn]` sequence patterns.** §2c's lowering assumes a
-  `list[T]`-shaped subject (`len()`/`getitem(int)`); a fixed-shape `tuple`
-  subject (tuple.md's per-shape `std::tuple<T0,...,Tn>` backing) needs
-  `std::get<i>` access instead of `getitem`, and its length is
-  known at compile time rather than needing a runtime `len()` check at
-  all — a real divergence in emission strategy this document does not
-  resolve.
-- **`__match_args__` for a non-`@dataclass` class.** §2e's positional class
-  pattern support leans on `@dataclass` auto-populating `__match_args__` in
-  field order; a plain (non-dataclass) class that explicitly defines its own
-  `__match_args__` class attribute is real, valid Python and not addressed
-  here.
-- **Guard-clause narrowing interaction.** `nullability.md` §4's existing
-  narrowing (`if x is not None:`) and this document's pattern-bound names
-  are two independent name-introduction mechanisms that have not been
-  checked against each other for edge cases (e.g. a guard clause performing
-  its own `is not None` narrowing on a name the pattern itself just bound).
-- **Exhaustiveness / unreachable-case diagnostics.** §1 deliberately does
-  not enforce exhaustiveness (matching CPython's own runtime behavior), but
-  CPython's *static* type checkers (mypy, pyright) do warn on an
-  irrefutable pattern followed by unreachable cases — NatPy has no
-  equivalent diagnostic and this document takes no position on whether it
-  should.
+- A pattern the subject's type rules out is an error (§2), and so is a sequence or mapping pattern on a type that does not
+  say it is one (§4, §5), a class pattern on an attribute the class lacks (§6), and a generic class whose arguments the
+  subject does not say (§6). CPython runs them.
+- **Attributes are read one by one, as the tests reach them**, and what only a capture needs after all tests of its pattern
+  held. CPython reads every attribute a class pattern names before it tests the first. Only a property or an `__eq__` with
+  an effect can tell; PEP 634 leaves the order open. A `Mapping`'s keys are likewise asked one by one, not its `len`.
+- `__match_args__` is read at compile time: it must be written in the class body and cannot be read or changed at run time.
+- `complex` literals (`case 1+2j`) have no type here ([scope-triage.md](../05-stdlib/scope-triage.md)).
 
 ## See also
 
-- [../01-type-system/memory-model.md](../01-type-system/memory-model.md) —
-  the NTI-based `isinstance` downcasting this document's class
-  patterns (§2e) directly reuse.
-- [../01-type-system/nullability.md](../01-type-system/nullability.md) §4 —
-  the existing control-flow narrowing mechanism a `None` singleton pattern
-  (§2a) and guard-clause interaction (Open design questions) both touch.
-- [../01-type-system/classes-inheritance.md](../01-type-system/classes-inheritance.md)
-  §5 — `@dataclass` field order, the natural source for `__match_args__`
-  auto-generation (§2e).
-- [../02-runtime-library/collections.md](../02-runtime-library/collections.md) —
-  `list`/`dict` `len`/`getitem`/`contains`/slicing primitives §2c/§2d lower
-  onto.
-- [../02-runtime-library/tuple.md](../02-runtime-library/tuple.md) — the
-  per-shape `std::tuple` backing a tuple-subject sequence pattern would need
-  to target instead (Open design questions).
-- [control-flow.md](control-flow.md) §4 — the closest existing precedent for
-  "recursive, scoped, nested emission" this document's composition (§4)
-  follows.
+- [../01-type-system/nullability.md](../01-type-system/nullability.md) §4 — narrowing.
+- [../01-type-system/runtime-type-info.md](../01-type-system/runtime-type-info.md) — the test behind a class pattern.
+- [../01-type-system/classes-inheritance.md](../01-type-system/classes-inheritance.md) §5 — `@dataclass(match_args=...)`.
+- [../01-type-system/unions.md](../01-type-system/unions.md) — `match` over a union parameter.
+- [../02-runtime-library/tuple.md](../02-runtime-library/tuple.md), [../02-runtime-library/collections.md](../02-runtime-library/collections.md) — what the items are read from.
+- [control-flow.md](control-flow.md) §5 — definite assignment and return paths.

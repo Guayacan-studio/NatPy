@@ -589,6 +589,33 @@ def dim_total(d: Dim | None) -> int:
     return d.level + dim_total(d.next)
 
 
+# A cursor held across a call of the function it is in: it borrows unless the function stores the field.
+def twice(d: Dim | None) -> int:
+    if d is None:
+        return 0
+    rest = d.next
+    return twice(rest) + twice(rest)
+
+
+def matched_twice(d: Dim | None) -> int:
+    match d:
+        case Dim(level=0):
+            return 0
+        case Dim(next=rest):
+            return matched_twice(rest) + matched_twice(rest)
+        case None:
+            return 1
+
+
+def cut(d: Dim | None) -> int:
+    if d is None:
+        return 0
+    rest = d.next
+    n = cut(rest)
+    d.next = None
+    return n + cut(rest)
+
+
 @final
 class Rig:
     dim: Dim
@@ -680,6 +707,7 @@ def __main__() -> int:
           + norm(n) + combine(n, m) + len(box)
           + order_by_adjusted([n, m], Bias(3)) + int(loop_floats([1.0, 2.0]))
           + only_called_lambda(n) + only_called_def(m) + len(readers))
+    print(twice(Dim(1)), matched_twice(Dim(1)), cut(Dim(1)))
     # @final-class statically-dispatched instance-method calls (Phase 4)
     fb = FinalBox(7)
     fs = FinalScaler(3)
@@ -1002,6 +1030,10 @@ def main() -> int:
                        ("spare_read", "this->spare.natpy_deref()->raise_by("), ("spare_dropped", "this->spare.unwrap()")):
         body = cpp_fn(cpp_on, f"Rig::{name}")
         want(decl in body, f"Rig.{name} (opt on): expected `{decl}`; got: {body}")
+    for name, decl in (("twice", "Dim* rest = d->next.get();"), ("matched_twice", "Dim* rest = __natpy_part"),
+                       ("cut", "rt::NullableRef<Dim> rest = d->next;")):
+        body = cpp_fn(cpp_on, name)
+        want(decl in body, f"{name} (opt on): expected `{decl}`; got: {body}")
     # trying: `z = x` in the finally is x's last use -> AssignRHS move; the
     # earlier `x.val` reads are Plain (not moved).
     tr_on = cpp_fn(cpp_on, "trying")

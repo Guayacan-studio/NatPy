@@ -368,12 +368,16 @@ importers ever see.
 
 ### S5 — Body type-check and lowering (per module, parallel)
 
+Its first step is the lowering of `match` (`src/sema/match_lowering.cpp`): each becomes the `if` chain it means, in the AST,
+once the classes its patterns name are resolved ([pattern-matching.md §1](../03-semantics/pattern-matching.md)). The walk
+below never sees a `match`.
+
 - **Inputs:** the module's AST (function bodies included), its own
   ResolvedInterface, and the ResolvedInterfaces of its imports. Ready as
   soon as those S4 tasks are done — independent of any other module's S5.
 - **Outputs:** the **Typed Module IR** + type diagnostics.
-- **Work:** a flow-sensitive walk of every function/method body. The CPython
-  AST is **not mutated**; the result is a lowered, typed IR (nodes annotated
+- **Work:** a flow-sensitive walk of every function/method body. The walk does **not** mutate the
+  AST; the result is a lowered, typed IR (nodes annotated
   with resolved types and lowering decisions), from which S6b emits C++
   without re-doing analysis. Per body the checker computes:
   - **local type inference** — an unannotated but initialized local

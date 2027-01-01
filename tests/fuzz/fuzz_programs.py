@@ -86,6 +86,10 @@ class Guard(ast.NodeTransformer):
 
     visit_UnaryOp = visit_BinOp
 
+    def visit(self, node: ast.AST) -> ast.AST:
+        # A pattern computes nothing, and `_ck(-2)` in one would name a class.
+        return node if isinstance(node, ast.pattern) else super().visit(node)
+
     def visit_Call(self, node: ast.Call) -> ast.AST:
         self.generic_visit(node)
         name = node.func.id if isinstance(node.func, ast.Name) else ""

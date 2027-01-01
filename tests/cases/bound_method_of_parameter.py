@@ -1,6 +1,7 @@
 # natpy-test: kind=case expect=run
 # summary: a bound method of a function parameter (or of a local that only borrows) is a Callable value that owns its
-#   receiver, as an argument, in a keyword-only constructor call and in a returned closure
+#   receiver, as an argument, in a keyword-only constructor call and in a returned closure; the parameter may be a
+#   nullable one narrowed first
 # exercises: 03-semantics/functions-and-calls.md
 from __future__ import annotations
 from typing import Callable, final
@@ -61,6 +62,17 @@ def keep(clock: Clock) -> Callable[[], int]:
     return clock.now
 
 
+def use_nullable(clock: Clock | None) -> int:
+    if clock is None:
+        return -1
+    return take(clock.now) + take_binary(clock.plus)
+
+
+def test_nullable_parameter_receiver() -> None:
+    assert use_nullable(None) == -1
+    assert use_nullable(Clock(2)) == 14
+
+
 def test_parameter_receiver() -> None:
     c = Clock(7)
     assert use(c) == 7
@@ -78,4 +90,5 @@ def test_receiver_outlives_the_borrow() -> None:
 
 def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_parameter_receiver, test_parameter_receiver.__name__)
+    registry.add_test_method(test_nullable_parameter_receiver, test_nullable_parameter_receiver.__name__)
     registry.add_test_method(test_receiver_outlives_the_borrow, test_receiver_outlives_the_borrow.__name__)

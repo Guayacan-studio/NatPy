@@ -15,6 +15,7 @@
 #include "../cli/config.h"
 #include "../frontend/glue_call.h"
 #include "interface_lookup.h"
+#include "pattern_locals.h"
 
 namespace natpy::analysis {
 namespace {
@@ -634,11 +635,16 @@ private:
 
     // A store into `target`. `value_effect` is for the pin decisions of an assignment whose target's receiver is
     // evaluated before its value (store-effects.md §3).
+    // A local that owns nothing, so that binding it releases nothing.
+    static bool borrows(const TypedNode& local) {
+        return local.annotations.field_cursor || local.annotations.storage != natpy::ir::TypedAnnotations::Storage::Owned;
+    }
+
     void store_into(TypedNode& target, Eff& e) {
         switch (target.kind) {
         case TypedNodeKind::Name:
             if (global_names_.count(name_of(target)) != 0) e.globals.insert(module_ + "::" + name_of(target));
-            release_of(target.type, e);
+            if (!borrows(target)) release_of(target.type, e);
             return;
         case TypedNodeKind::Attribute: {
             for (TypedNode& c : target.children) e.merge(walk(c));
@@ -918,7 +924,7 @@ private:
                 n.kind == TypedNodeKind::BoolOp) {
                 // A truth test of a user class runs its `__bool__` / `__len__`.
                 for (const TypedNode& c : n.children) {
-                    truth_into(c.type, e);
+                    if (c.kind != TypedNodeKind::NamedExpr || !natpy::sema::binds_in_pattern(*c.ast)) truth_into(c.type, e);
                 }
             }
             return e;
@@ -932,12 +938,13 @@ private:
             raised_ = nullptr;
             return e;
         case TypedNodeKind::NamedExpr: {
+            if (borrows(n) && n.children[0].kind == TypedNodeKind::Name) return e;  // copies a pointer
             e = walk_children(n);
             std::string target;
             const AstNode& t = n.ast->node("target");
             target = t.string_field("id").value_or("");
             if (global_names_.count(target) != 0) e.globals.insert(module_ + "::" + target);
-            release_of(n.type, e);
+            if (!borrows(n)) release_of(n.type, e);
             return e;
         }
         case TypedNodeKind::EmitCpp:
@@ -1403,6 +1410,18 @@ private:
         for (TypedNode& c : n.children) each_binding(c, name, visit);
     }
 
+    // The chains of the locals of a pattern that own nothing, which its captures are read out of.
+    void collect_pattern_chains(const TypedNode& n, std::map<std::string, std::set<std::string>>& chains) {
+        if (const std::optional<PatternLocal> local = pattern_local(n); local.has_value() && !local->owns) {
+            std::set<std::string> chain;
+            const AstNode* base = local->value->ast;
+            for (; base->kind() == "Attribute"; base = &base->node("value")) chain.insert(*base->string_field("attr"));
+            if (const auto outer = chains.find(name_read(base)); outer != chains.end()) chain.insert(outer->second.begin(), outer->second.end());
+            chains[local->name] = std::move(chain);
+        }
+        for (const TypedNode& c : n.children) collect_pattern_chains(c, chains);
+    }
+
     // `chains`: the fields each cursor seen so far was read through, which a cursor read out of it needs unchanged too.
     void collect_field_cursors(TypedNode& block, std::map<std::string, std::set<std::string>>& chains) {
         for (size_t i = 0; i < block.children.size(); ++i) {
@@ -1445,7 +1464,17 @@ private:
 
     // ---- the module ----
 
+    // Every candidate for a field cursor is taken to borrow until the effects computed so refute it: the release of an
+    // owning `left = e.left` is what would keep a function that only walks a tree from being seen to store nothing.
     void analyze_module(TypedModule& typed) {
+        do {
+            collect_module(typed);
+            settle_module();
+        } while (refute_cursors());
+        decide_module();
+    }
+
+    void collect_module(TypedModule& typed) {
         module_ = typed.dotted_name;
         current_typed_ = &typed;
         facts_.clear();
@@ -1461,6 +1490,7 @@ private:
             Fact fact;
             fact.local = walk(body.body);
             std::map<std::string, std::set<std::string>> chains;
+            collect_pattern_chains(body.body, chains);
             collect_field_cursors(body.body, chains);
             // An owning parameter is released when the call returns: the call site accounts for it, with the
             // argument's own (narrower) static type -- `x: object` holds whatever the caller passed.
@@ -1476,7 +1506,9 @@ private:
         global_names_.clear();
         closures_.clear();
         (void)walk(typed.top_level);
+    }
 
+    void settle_module() {
         // Least fixpoint: summaries only grow.
         for (auto& [key, fact] : facts_) {
             fact.value = to_summary(fact.local);
@@ -1496,6 +1528,21 @@ private:
                 }
             }
         }
+    }
+
+    // Takes the candidates away whose fields may change while they are read; whether there were any.
+    bool refute_cursors() {
+        bool refuted = false;
+        for (const FieldCursor& c : cursors_) {
+            const Eff r = resolve(c.effect);
+            if (!opaque(r) && !r.synchronizes && !stores_any(r, c.chain)) continue;
+            for (TypedNode* t : c.targets) t->annotations.field_cursor = false;
+            refuted = true;
+        }
+        return refuted;
+    }
+
+    void decide_module() {
         for (auto& [key, fact] : facts_) {
             function_of(interfaces_, key).store_effects = fact.value;
         }
@@ -1531,10 +1578,7 @@ private:
             if (lent && config_.refcount_opt) read->annotations.deref_borrow_read = true;
         }
         for (const FieldCursor& c : cursors_) {
-            const Eff r = resolve(c.effect);
-            if (!opaque(r) && !r.synchronizes && !stores_any(r, c.chain)) {
-                for (TypedNode* t : c.targets) t->annotations.storage = natpy::ir::TypedAnnotations::Storage::Borrow;
-            }
+            for (TypedNode* t : c.targets) t->annotations.storage = natpy::ir::TypedAnnotations::Storage::Borrow;
         }
         if (std::getenv("NATPY_DUMP_STORE_EFFECTS") != nullptr) dump();
         pins_.clear();
