@@ -337,6 +337,10 @@ async def any_equal(n: int) -> bool:
     return any(x == y for x in await numbers(1, n) for y in range(3))
 
 
+async def same[T](v: T) -> T:
+    return v
+
+
 async def converted() -> None:
     """Operands that wait, of a value its slot converts where it is not evaluated first."""
     b = await yes(True)
@@ -349,6 +353,11 @@ async def converted() -> None:
     assert b and all(x > 0 for x in await numbers(1, 2)) and not (b and any(x > 5 for x in await numbers(1)))
     n, s = await asyncio.gather(text("t"), maybe(None))
     assert n.upper() == "T" and s is None
+    items: list[int | None] = await same([1, 2])
+    items.append(None)
+    by_name: dict[str, list[int | None]] = await same({"a": [3]})
+    by_name["a"].append(None)
+    assert str(items) == "[1, 2, None]" and str(by_name) == "{'a': [3, None]}"
     taken()
 
 

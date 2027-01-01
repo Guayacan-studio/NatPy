@@ -3401,6 +3401,22 @@ private:
         node.annotations.explicit_call_type_args = std::move(spelled);
     }
 
+    // `x: list[int | None] = await f([1])`: the slot of an `await` is the one of what its coroutine gives.
+    void retarget_awaited_call(TypedNode& node, const ResolvedType& want) {
+        if (node.kind != TypedNodeKind::Await || want.is_type_param || want.id.args.empty() || !node.type.has_value()) return;
+        TypedNode& call = node.children[0];
+        if (call.kind != TypedNodeKind::Call || !call.type.has_value() || call.type->id.args.empty() ||
+            call.type->id.args.back() != node.type->id) {
+            return;
+        }
+        ResolvedType coroutine = *call.type;
+        const bool nullable = coroutine.id.args.back().nullable;
+        coroutine.id.args.back() = want.id;
+        coroutine.id.args.back().nullable = nullable;
+        retarget_inferred_call(call, coroutine);
+        node.type->id = call.type->id.args.back();
+    }
+
     // `x: Box[Animal] = Box(cat)`, `x: list[int] = sorted([])`: a call whose type arguments were inferred is
     // instantiated as its slot asks when its arguments fit that instantiation's parameters.
     void retarget_inferred_call(TypedNode& node, const ResolvedType& want) {
@@ -3534,11 +3550,13 @@ private:
             TypedNode& display = node.children[i];
             const TypedNode& count = node.children[1 - i];
             const std::optional<ResolvedType> number = count.type.has_value() ? enum_implicit_primitive(*count.type).value_or(*count.type) : count.type;
-            if (display.kind != TypedNodeKind::ListExpr || !number.has_value() || number->id.name != "int" ||
+            const bool repeated = display.kind == TypedNodeKind::BinOp && natpy::analysis::is_class(display.type, "builtins", "list");  // `[0] * 2 * 3`
+            if ((display.kind != TypedNodeKind::ListExpr && !repeated) || !number.has_value() || number->id.name != "int" ||
                 !number->id.module.empty() || number->nullable) {
                 continue;
             }
-            retarget_container_literal(display, want);
+            if (repeated) retarget_repeated_display(display, want);
+            else retarget_container_literal(display, want);
             node.type->id = display.type->id;  // also where `want` is an interface, which says the items only
         }
     }
@@ -3578,6 +3596,7 @@ private:
         retarget_bare_constructor_call(node, want);
         retarget_iterable_constructor_call(node, want);
         retarget_inferred_call(node, want);
+        retarget_awaited_call(node, want);
         retarget_comprehension(node, want);
         retarget_conditional_branches(node, want);
         if (node.kind == TypedNodeKind::TupleExpr && !want.is_type_param &&
@@ -9103,7 +9122,7 @@ private:
         if (!plan.has_value()) {
             // A container constructor call (`list(src)`, `set((1, "a"))`) still has its provisional element type
             // here: every caller retargets it to the slot right after this check, so it is judged as retargeted.
-            if (value_node.kind == TypedNodeKind::Call && retargets_to(value_node, target_type)) return;
+            if ((value_node.kind == TypedNodeKind::Call || value_node.kind == TypedNodeKind::Await) && retargets_to(value_node, target_type)) return;
             diagnostics_.emplace_back(
                 Severity::Error, Stage::Check,
                 "cannot convert '" + shown_type(*value_node.type) + "' to '" +
