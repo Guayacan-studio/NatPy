@@ -201,8 +201,10 @@ struct CoroPromise {
         if constexpr (std::is_same_v<std::remove_cv_t<First>, CoroStart>) {
             start = first;
         } else {
-            bool found = false;
-            ((std::is_same_v<std::remove_cv_t<Args>, CoroStart> && !found ? (found = true, start = start_of(args)) : start), ...);
+            const auto find = [&start](const auto& argument) {
+                if constexpr (std::is_same_v<std::remove_cvref_t<decltype(argument)>, CoroStart>) start = argument;
+            };
+            (find(args), ...);
         }
         later = start == CoroStart::Later;
         if constexpr (std::is_base_of_v<object, std::remove_cv_t<First>>) {
@@ -212,9 +214,6 @@ struct CoroPromise {
             keeps_receiver = true;
         }
     }
-    static CoroStart start_of(CoroStart s) noexcept { return s; }
-    template <typename T>
-    static CoroStart start_of(const T&) noexcept { return CoroStart::Now; }
     ~CoroPromise() {
         if (keeps_receiver) receiver.~NullableRef<object>();
     }
@@ -231,11 +230,9 @@ struct CoroPromise {
         void await_resume() const noexcept {}
     };
     Start initial_suspend() const noexcept { return {later}; }
-    struct Finish {
-        bool await_ready() const noexcept { return false; }
+    struct Finish : std::suspend_always {
         template <typename P>
         void await_suspend(std::coroutine_handle<P> h) const noexcept { h.promise().settled = true; }
-        void await_resume() const noexcept {}
     };
     Finish final_suspend() const noexcept { return {}; }
     void unhandled_exception() noexcept { failure = std::current_exception(); }
@@ -244,30 +241,19 @@ struct CoroPromise {
 template <typename T>
 class CoroutineImpl;
 
-template <typename T>
-struct CoroResult : CoroPromise {
-    using CoroPromise::CoroPromise;
-    std::optional<T> value;
-    template <typename U>
-    void return_value(U&& v) { value.emplace(std::forward<U>(v)); }
-    T take() { return *std::move(value); }
-};
-template <>
-struct CoroResult<void> : CoroPromise {
-    using CoroPromise::CoroPromise;
-    void return_void() const noexcept {}
-    void take() const noexcept {}
-};
-
 // What an `async def` whose result is a `T` compiles to: it owns the frame.
 template <typename T>
 class NATPY_RT_AWAIT_ELIDABLE CoroutineImpl {
 public:
     using value_type = T;
 
-    struct promise_type : CoroResult<T> {
+    struct promise_type : CoroPromise {
+        std::optional<T> value;
+
         template <typename... Args>
-        explicit promise_type(Args&... args) : CoroResult<T>(args...) {}
+        explicit promise_type(Args&... args) : CoroPromise(args...) {}
+        template <typename U>
+        void return_value(U&& v) { value.emplace(std::forward<U>(v)); }
 
         CoroutineImpl get_return_object() noexcept {
             const auto h = std::coroutine_handle<promise_type>::from_promise(*this);
@@ -281,10 +267,7 @@ public:
     explicit CoroutineImpl(Handle h) noexcept : h_(h) {}
     CoroutineImpl(CoroutineImpl&& o) noexcept : h_(std::exchange(o.h_, Handle{})) {}
     CoroutineImpl& operator=(CoroutineImpl&& o) noexcept {
-        if (this != &o) {
-            if (h_) h_.destroy();
-            h_ = std::exchange(o.h_, Handle{});
-        }
+        std::swap(h_, o.h_);
         return *this;
     }
     ~CoroutineImpl() {
@@ -318,7 +301,7 @@ public:
 private:
     static T result_of(promise_type& p) {
         if (p.failure) std::rethrow_exception(std::move(p.failure));
-        return p.take();
+        return *std::move(p.value);
     }
     Handle h_;
 };

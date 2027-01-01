@@ -1,6 +1,7 @@
 # natpy-test: kind=native-only expect=run
 # summary: a loop that a host's event loop drives (`run_hosted`, which CPython has not): one call of the host at a time, at the
-#   next timer, and a new one when something is posted
+#   next timer, and a new one when something is posted, also where the host refuses; the loop's exception handler, which takes
+#   other arguments than CPython's; and what only NatPy's futures answer
 # exercises: 03-semantics/async.md §14
 from __future__ import annotations
 
@@ -56,7 +57,110 @@ async def both(done: asyncio.Event) -> None:
     log.append("done")
 
 
+class Refuses(Exception):
+    pass
+
+
+def refuse(delay: float, tick: Callable[[], None]) -> None:
+    raise Refuses()
+
+
+def refusing_host() -> None:
+    """A host that cannot be asked: who asked hears of it."""
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_hosted(refuse)
+        assert False
+    except Refuses:
+        pass
+    loop.close()
+    ticks: list[Callable[[], None]] = []
+
+    def once(delay: float, tick: Callable[[], None]) -> None:
+        if len(ticks) > 0:
+            raise Refuses()
+        ticks.append(tick)
+
+    loop = asyncio.new_event_loop()
+    loop.create_task(work("refused", 3))
+    loop.run_hosted(once)
+    try:
+        ticks[0]()  # a turn, after which the host is asked for another
+        assert False
+    except Refuses:
+        pass
+    loop.close()
+
+
+async def posts_to_itself(loop: asyncio.AbstractEventLoop) -> None:
+    """What the loop's own thread posts is work for another call of the host."""
+    loop.call_soon_threadsafe(lambda: log.append("posted by itself"))
+    try:
+        loop.run_hosted(refuse)
+    except RuntimeError as e:
+        log.append(str(e))
+
+
+def own_posts() -> None:
+    log.clear()
+    host = Host()
+    loop = asyncio.new_event_loop()
+    loop.create_task(posts_to_itself(loop))
+    loop.run_hosted(host.schedule)
+    assert host.run() == 2
+    assert log == ["This event loop is already running", "posted by itself"]
+    loop.close()
+
+
+def leaves() -> None:
+    raise SystemExit(3)
+
+
+def exits() -> None:
+    """A SystemExit ends the call of the host, which gets it, and not the loop."""
+    log.clear()
+    host = Host()
+    loop = asyncio.new_event_loop()
+    loop.call_soon(leaves)
+    loop.call_soon(lambda: log.append("next call"))
+    loop.run_hosted(host.schedule)
+    try:
+        host.run()
+        assert False
+    except SystemExit as e:
+        assert e.code == 3 and log == []
+    host.run()
+    assert log == ["next call"]
+    loop.close()
+
+
+async def handled() -> None:
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda l, message, e: log.append(f"{l is loop} {message}: {e}"))
+
+    def broken() -> None:
+        raise ValueError("callback")
+
+    loop.call_soon(broken)
+    await asyncio.sleep(0)
+    loop.set_exception_handler(None)
+    f: asyncio.Future[int] = loop.create_future()
+    assert f.cancelling() == 0 and f.uncancel() == 0 and f.get_name() == ""
+    f.cancel()
+
+
+def handlers() -> None:
+    log.clear()
+    asyncio.run(handled())
+    assert log == ["True Exception in callback: callback"]
+
+
 def __main__() -> int:
+    refusing_host()
+    own_posts()
+    exits()
+    handlers()
+    log.clear()
     host = Host()
     loop = asyncio.new_event_loop()
     try:

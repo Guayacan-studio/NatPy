@@ -151,14 +151,6 @@ def _heap_pop(heap: list[TimerHandle]) -> TimerHandle:
 _NEVER: Final[float] = float("inf")
 
 
-def _cannot_wait() -> bool:
-    return __emit_cpp__[bool]("NatPy::rt::kNatpyOnBrowserPage")
-
-
-def _schedule_on_page(delay: float, tick: Callable[[], None]) -> None:
-    __emit_cpp__("NatPy::rt::natpy_call_on_page(delay, tick);")
-
-
 class AbstractEventLoop:
     """The event loop of a thread: `asyncio.new_event_loop()` makes one."""
 
@@ -172,7 +164,7 @@ class AbstractEventLoop:
     _generators: list[_Closing]
     _failed: list[_AnyFuture]
     _executor: ThreadPoolExecutor | None
-    _handler: Callable[[AbstractEventLoop, str, Exception | None], None] | None
+    _handler: Callable[[AbstractEventLoop, str, Exception], None] | None
     _stopping: bool
     _running: bool
     _closed: bool
@@ -244,8 +236,7 @@ class AbstractEventLoop:
             self._mail.append(item)
             __emit_cpp__("this->_has_mail.store(true, std::memory_order_release);")
             self._mailbox.notify()
-            if self._schedule is not None:
-                self._ask_for_tick(self.time())
+            self._ask_for_tick(0.0)
 
     def _timer_cancelled(self) -> None:
         self._timers_cancelled += 1
@@ -258,12 +249,13 @@ class AbstractEventLoop:
 
     def _take_mail(self, timeout: float | None) -> None:
         """What other threads posted, after waiting at most `timeout` seconds for some."""
-        with self._mailbox:
-            if len(self._mail) == 0 and timeout != 0.0:
-                self._mailbox.wait(timeout)
-            self._ready.extend(self._mail)
-            self._mail.clear()
-            __emit_cpp__("this->_has_mail.store(false, std::memory_order_relaxed);")
+        self._mailbox.acquire()
+        if len(self._mail) == 0:
+            self._mailbox.wait(timeout)
+        self._ready.extend(self._mail)
+        self._mail.clear()
+        __emit_cpp__("this->_has_mail.store(false, std::memory_order_relaxed);")
+        self._mailbox.release()
 
     def _drop_cancelled_timers(self) -> None:
         if self._timers_cancelled > 50 and self._timers_cancelled * 2 > len(self._timers):
@@ -281,18 +273,24 @@ class AbstractEventLoop:
             _heap_pop(self._timers)._scheduled = False
             self._timers_cancelled -= 1
 
-    def _turn(self, wait: bool) -> None:
+    def _turn(self) -> None:
         """One turn: run what is ready, after waiting for the next timer or another thread if nothing is."""
         timeout: float | None = None
         if len(self._timers) > 0:
             self._drop_cancelled_timers()
-        if not wait or len(self._ready) > 0 or self._stopping:
+        if len(self._ready) > 0 or self._stopping:
             timeout = 0.0
         elif len(self._timers) > 0:
             timeout = max(0.0, self._timers[0]._when - self.time())
-        if timeout != 0.0 and _cannot_wait():
-            raise RuntimeError("the only thread of a browser page cannot wait: start the loop with loop.run_hosted()")
-        if timeout != 0.0 or __emit_cpp__[bool]("this->_has_mail.load(std::memory_order_acquire)"):
+        if timeout != 0.0:
+            __emit_cpp__("""
+            if constexpr (NatPy::rt::kNatpyOnBrowserPage) {
+                NatPy::rt::natpy_raise_new<RuntimeError>(NatPy::rt::natpy_make_ref<NatPy::builtins::str>(
+                    "the only thread of a browser page cannot wait: start the loop with loop.run_hosted()"));
+            }
+            """)
+            self._take_mail(timeout)
+        elif __emit_cpp__[bool]("this->_has_mail.load(std::memory_order_acquire)"):
             self._take_mail(timeout)
         if len(self._timers) > 0:
             now = self.time() + 1e-9
@@ -326,7 +324,7 @@ class AbstractEventLoop:
         _set_running_loop(self)
         try:
             while True:
-                self._turn(True)
+                self._turn()
                 if self._stopping:
                     break
         finally:
@@ -347,17 +345,23 @@ class AbstractEventLoop:
         if self._schedule is not None:
             raise RuntimeError("This event loop already runs on a host")
         if schedule is None:
-            if not _cannot_wait():
-                raise RuntimeError("run_hosted() needs a 'schedule' outside a browser")
-            __emit_cpp__("NatPy::rt::natpy_rt_process_init(0, nullptr);")  # the page outlives `__main__`
-            self._schedule = _schedule_on_page
+            __emit_cpp__("""
+            if constexpr (NatPy::rt::kNatpyOnBrowserPage) {
+                NatPy::rt::natpy_rt_process_init(0, nullptr);  // the page outlives `__main__`
+                this->_schedule = NatPy::rt::Function<void(double, NatPy::rt::Function<void()>)>(
+                    [](double delay, NatPy::rt::Function<void()> tick) { NatPy::rt::natpy_call_on_page(delay, tick); });
+            } else {
+                NatPy::rt::natpy_raise_new<RuntimeError>(NatPy::rt::natpy_make_ref<NatPy::builtins::str>(
+                    "run_hosted() needs a 'schedule' outside a browser"));
+            }
+            """)
         else:
             self._schedule = schedule
         with self._mailbox:
-            self._ask_for_tick(self.time())
+            self._ask_for_tick(0.0)
 
     def _ask_for_tick(self, when: float) -> None:
-        """Have the host call at `when`, unless it calls sooner. The mailbox is locked."""
+        """Have the host, if one runs the loop, call at `when` (0.0: at once), unless it calls sooner. The mailbox is locked."""
         schedule = self._schedule
         if schedule is None or when >= self._tick_at:
             return
@@ -367,21 +371,23 @@ class AbstractEventLoop:
         schedule(max(0.0, when - self.time()), lambda: self._run_tick(number))
 
     def _run_tick(self, number: int) -> None:
-        with self._mailbox:
-            if number != self._tick or self._closed:
-                return
+        self._mailbox.acquire()
+        late = number != self._tick or self._closed
+        if not late:
             self._tick_at = -1.0  # what is posted during the turn needs no other call
+        self._mailbox.release()
+        if late:
+            return
         self._stopping = True
         try:
             self.run_forever()
         finally:
             with self._mailbox:
                 self._tick_at = _NEVER
-                if not self._closed:
-                    if len(self._ready) > 0 or len(self._mail) > 0:
-                        self._ask_for_tick(self.time())
-                    elif len(self._timers) > 0:
-                        self._ask_for_tick(self._timers[0]._when)
+                if len(self._ready) > 0 or len(self._mail) > 0:
+                    self._ask_for_tick(0.0)
+                elif len(self._timers) > 0:
+                    self._ask_for_tick(self._timers[0]._when)
 
     def run_until_complete[T](self, future: Awaitable[T]) -> T:
         """Run until `future` is done and return its result."""
@@ -417,9 +423,10 @@ class AbstractEventLoop:
             raise RuntimeError("Cannot close a running event loop")
         if self._closed:
             return
-        with self._mailbox:
-            self._closed = True
-            self._mail.clear()
+        self._mailbox.acquire()
+        self._closed = True
+        self._mail.clear()
+        self._mailbox.release()
         self._ready.clear()
         self._timers.clear()
         pending = self._tasks
@@ -428,7 +435,7 @@ class AbstractEventLoop:
             task._drop()
         for failed in self._failed:
             if failed._unseen:
-                self._report("Task exception was never retrieved", failed._exception)
+                self._report("Task exception was never retrieved", __emit_cpp__[Exception]("failed->_exception.unwrap()"))
         self._failed.clear()
         executor = self._executor
         self._executor = None
@@ -483,8 +490,6 @@ class AbstractEventLoop:
 
     def _release(self, task: _AnyFuture) -> None:
         at = task._place
-        if at < 0:
-            return
         last = self._tasks.pop()
         if at < len(self._tasks):
             self._tasks[at] = last
@@ -498,17 +503,16 @@ class AbstractEventLoop:
 
     # ---- errors ----
 
-    def set_exception_handler(self, handler: Callable[[AbstractEventLoop, str, Exception | None], None] | None) -> None:
+    def set_exception_handler(self, handler: Callable[[AbstractEventLoop, str, Exception], None] | None) -> None:
         """Call `handler(loop, message, exception)` for errors that nobody else receives."""
         self._handler = handler
 
-    def _report(self, message: str, exc: Exception | None) -> None:
+    def _report(self, message: str, exc: Exception) -> None:
         handler = self._handler
         if handler is not None:
             handler(self, message, exc)
             return
-        text = message if exc is None else f"{message}\n{type(exc).__name__}: {exc}"
-        sys.stderr.write(text + "\n")
+        sys.stderr.write(f"{message}\n{type(exc).__name__}: {exc}\n")
 
 
 class _Stopper(_Ready):
@@ -551,15 +555,14 @@ def new_event_loop() -> AbstractEventLoop:
 
 class _GeneratorHooks(_Hooks):
     def _adopt(self, generator: _Closing) -> None:
-        loop = _running_loop()
-        if loop is not None:
-            generator._move(len(loop._generators))
-            loop._generators.append(generator)
+        loop = get_running_loop()
+        generator._move(len(loop._generators))
+        loop._generators.append(generator)
 
     def _release(self, generator: _Closing) -> None:
         at = generator._move(-1)
-        loop = _running_loop()
-        if loop is None or at >= len(loop._generators) or loop._generators[at] is not generator:
+        loop = get_running_loop()
+        if at >= len(loop._generators) or loop._generators[at] is not generator:
             return  # it ends in another loop than it began in, or the loop is closing them all
         last = loop._generators.pop()
         if at < len(loop._generators):
@@ -567,9 +570,8 @@ class _GeneratorHooks(_Hooks):
             last._move(at)
 
     def _close(self, generator: _Closing) -> None:
-        loop = _running_loop()
-        if loop is not None:
-            loop._ready.append(_CloseGenerator(generator, loop))
+        loop = get_running_loop()
+        loop._ready.append(_CloseGenerator(generator, loop))
 
 
 class _CloseGenerator(_Ready):
@@ -925,9 +927,7 @@ class Task[T](Future[T], _Ready):
         return self._cancels
 
     def _run(self) -> None:
-        """One step: run the coroutine until it waits or ends."""
-        if self._state != _PENDING:
-            return
+        """One step: run the coroutine until it waits or ends. The loop has a task that did not end at most once."""
         if self._waits_for is not None:
             self._waits_for = None
         if not self._must_cancel:
@@ -1025,6 +1025,11 @@ def current_task() -> _AnyFuture | None:
     return found
 
 
+def _this_task() -> _AnyFuture:
+    """The task a coroutine runs in: there is always one."""
+    return __emit_cpp__[_AnyFuture]("NatPy::rt::natpy_self_ref(get_running_loop()->_current)")
+
+
 def all_tasks() -> set[_AnyFuture]:
     """The tasks of the running loop that are not done."""
     return set(get_running_loop()._tasks)
@@ -1072,8 +1077,9 @@ def _cancel_all(loop: AbstractEventLoop) -> None:
         task.cancel()
     loop.run_until_complete(_all_done(left, loop))
     for task in left:
-        if not task.cancelled() and task._exception is not None:
-            loop._report("unhandled exception during asyncio.run() shutdown", task._exception)
+        exc = task._exception
+        if exc is not None and not task.cancelled():
+            loop._report("unhandled exception during asyncio.run() shutdown", exc)
 
 
 async def _all_done(futures: list[_AnyFuture], loop: AbstractEventLoop) -> None:
@@ -1157,9 +1163,10 @@ class Timeout:
 
     def reschedule(self, when: float | None) -> None:
         """Move the deadline."""
+        task = self._task
+        if task is None:
+            raise RuntimeError("Timeout has not been entered")
         if self._status != _ACTIVE:
-            if self._status == _CREATED:
-                raise RuntimeError("Timeout has not been entered")
             raise RuntimeError(f"Cannot change state of {self._status_name()} Timeout")
         self._when = when
         timer = self._timer
@@ -1169,9 +1176,9 @@ class Timeout:
         if when is not None:
             loop = get_running_loop()
             if when <= loop.time():
-                self._timer = loop.call_soon(lambda: self._on_timeout())
+                self._timer = loop.call_soon(lambda: self._on_timeout(task))
             else:
-                self._timer = loop.call_at(when, lambda: self._on_timeout())
+                self._timer = loop.call_at(when, lambda: self._on_timeout(task))
 
     def expired(self) -> bool:
         """Whether the deadline passed inside it."""
@@ -1183,9 +1190,7 @@ class Timeout:
     async def __aenter__(self) -> Timeout:
         if self._status != _CREATED:
             raise RuntimeError("Timeout has already been entered")
-        task = current_task()
-        if task is None:
-            raise RuntimeError("Timeout should be used inside a task")
+        task = _this_task()
         self._status = _ACTIVE
         self._task = task
         self._cancelling = task.cancelling()
@@ -1197,18 +1202,15 @@ class Timeout:
         if timer is not None:
             timer.cancel()
             self._timer = None
-        task = self._task
-        if self._status == _EXPIRING and task is not None:
+        if self._status == _EXPIRING:
             self._status = _EXPIRED
-            if task.uncancel() <= self._cancelling and isinstance(exc_value, CancelledError):
+            if _this_task().uncancel() <= self._cancelling and isinstance(exc_value, CancelledError):
                 raise TimeoutError() from exc_value
         elif self._status == _ACTIVE:
             self._status = _EXITED
 
-    def _on_timeout(self) -> None:
-        task = self._task
-        if task is not None:
-            task.cancel()
+    def _on_timeout(self, task: _AnyFuture) -> None:
+        task.cancel()
         self._status = _EXPIRING
         self._timer = None
 
@@ -1597,43 +1599,35 @@ class TaskGroup:
     """Tasks that end before the `async with` does. When one fails the others are cancelled, and the failures are raised
     together in an `ExceptionGroup`."""
 
-    _loop: AbstractEventLoop | None
-    _parent: _AnyFuture | None
+    _parent: _AnyFuture | None  # the task of the `async with`
     _tasks: list[_AnyFuture]
     _errors: list[Exception]
     _exit_error: Exception | None
-    _entered: bool
     _exiting: bool
     _aborting: bool
     _parent_cancel_requested: bool
     _all_ended: Future[bool] | None
 
     def __init__(self) -> None:
-        self._loop = None
         self._parent = None
         self._tasks = []
         self._errors = []
         self._exit_error = None
-        self._entered = False
         self._exiting = False
         self._aborting = False
         self._parent_cancel_requested = False
         self._all_ended = None
 
     async def __aenter__(self) -> TaskGroup:
-        if self._entered:
+        if self._parent is not None:
             raise RuntimeError("TaskGroup has already been entered")
-        self._loop = get_running_loop()
-        self._parent = current_task()
-        if self._parent is None:
-            raise RuntimeError("TaskGroup cannot determine the parent task")
-        self._entered = True
+        self._parent = _this_task()
         return self
 
     def create_task[T](self, coro: Coroutine[Any, Any, T], *, name: str | None = None) -> Task[T]:
         """Run `coro` in the group."""
-        loop = self._loop
-        if loop is None:
+        parent = self._parent
+        if parent is None:
             coro.close()
             raise RuntimeError("TaskGroup has not been entered")
         if self._exiting and len(self._tasks) == 0:
@@ -1642,9 +1636,9 @@ class TaskGroup:
         if self._aborting:
             coro.close()
             raise RuntimeError("TaskGroup is shutting down")
-        task = loop.create_task(coro, name=name)
+        task = parent._loop.create_task(coro, name=name)
         self._tasks.append(task)
-        task._add_waiter(_GroupChild(self, task))
+        task._add_waiter(_GroupChild(self, task, parent))
         return task
 
     async def __aexit__(self, exc_type: object | None, exc_value: object | None, traceback: object | None) -> None:
@@ -1660,10 +1654,8 @@ class TaskGroup:
         if exc_value is not None and not self._aborting:
             self._abort()
         while len(self._tasks) > 0:
-            ended = self._all_ended
-            if ended is None:
-                ended = Future[bool]()
-                self._all_ended = ended
+            ended = Future[bool]()
+            self._all_ended = ended
             try:
                 await ended
             except CancelledError as exc:
@@ -1695,7 +1687,7 @@ class TaskGroup:
             if not task.done():
                 task.cancel()
 
-    def _task_done(self, task: _AnyFuture) -> None:
+    def _task_done(self, task: _AnyFuture, parent: _AnyFuture) -> None:
         self._tasks = [t for t in self._tasks if t is not task]
         ended = self._all_ended
         if ended is not None and len(self._tasks) == 0 and not ended.done():
@@ -1708,13 +1700,10 @@ class TaskGroup:
         self._errors.append(exc)
         if isinstance(exc, SystemExit) and self._exit_error is None:
             self._exit_error = exc
-        parent = self._parent
-        if parent is None:
-            return
         if parent.done():
             task._loop._report("Task has errored out but its parent task is already completed", exc)
             return
-        if not self._aborting and not self._parent_cancel_requested:
+        if not self._aborting:
             self._abort()
             self._parent_cancel_requested = True
             parent.cancel()
@@ -1723,13 +1712,15 @@ class TaskGroup:
 class _GroupChild(_Ready):
     _group: TaskGroup
     _task: _AnyFuture
+    _parent: _AnyFuture
 
-    def __init__(self, group: TaskGroup, task: _AnyFuture) -> None:
+    def __init__(self, group: TaskGroup, task: _AnyFuture, parent: _AnyFuture) -> None:
         self._group = group
         self._task = task
+        self._parent = parent
 
     def _run(self) -> None:
-        self._group._task_done(self._task)
+        self._group._task_done(self._task, self._parent)
 
 
 # ---- synchronization ----
@@ -1964,7 +1955,7 @@ class Semaphore:
             finally:
                 self._waiters._remove(future)
         except CancelledError:
-            if future.done() and not future.cancelled():
+            if not future.cancelled():
                 self._value += 1  # it was let through, and does not go
             raise
         finally:
@@ -2055,12 +2046,7 @@ class Barrier:
                     self._phase = _DRAINING
                     self._condition.notify_all()
                 else:
-                    try:
-                        await self._condition.wait_for(lambda: self._phase != _FILLING)
-                    except CancelledError:
-                        self._phase = _BROKEN
-                        self._condition.notify_all()
-                        raise
+                    await self._condition.wait_for(lambda: self._phase != _FILLING)
                     if self._phase == _BROKEN or self._phase == _RESETTING:
                         raise BrokenBarrierError("Abort or reset of barrier")
                 return index
@@ -2077,19 +2063,17 @@ class Barrier:
 
     async def reset(self) -> None:
         """Make the tasks that wait raise BrokenBarrierError, and start again."""
-        async with self._condition:
-            if self._count > 0:
-                if self._phase != _RESETTING:
-                    self._phase = _RESETTING
-            else:
-                self._phase = _FILLING
-            self._condition.notify_all()
+        await self._condition.acquire()
+        self._phase = _RESETTING if self._count > 0 else _FILLING
+        self._condition.notify_all()
+        self._condition.release()
 
     async def abort(self) -> None:
         """Break the barrier."""
-        async with self._condition:
-            self._phase = _BROKEN
-            self._condition.notify_all()
+        await self._condition.acquire()
+        self._phase = _BROKEN
+        self._condition.notify_all()
+        self._condition.release()
 
     async def __aenter__(self) -> int:
         return await self.wait()
@@ -2248,11 +2232,7 @@ class LifoQueue[T](Queue[T]):
 
 
 def _before[T](a: T, b: T) -> bool:
-    __emit_cpp__("""
-    if constexpr (NatPy::rt::NatpyPythonOrderable<T>) return NatPy::rt::natpy_less(a, b);
-    else NatPy::rt::natpy_throw_unorderable<T>();
-    """)
-    return False
+    return __emit_cpp__[bool]("NatPy::rt::natpy_less(a, b)")
 
 
 class PriorityQueue[T](Queue[T]):
@@ -2336,12 +2316,12 @@ class Runner:
         return self.get_loop().run_until_complete(coro)
 
     def close(self) -> None:
-        """Cancel the tasks left, and close the async generators and the loop."""
+        """Cancel the tasks left, and close the async generators and the loop. One that has no loop yet can still run."""
         loop = self._loop
-        self._loop = None
-        self._closed = True
         if loop is None:
             return
+        self._loop = None
+        self._closed = True
         try:
             _cancel_all(loop)
             loop.run_until_complete(loop.shutdown_asyncgens())

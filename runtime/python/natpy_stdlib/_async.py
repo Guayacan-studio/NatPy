@@ -151,6 +151,11 @@ def _set_hooks(hooks: _Hooks) -> None:
     _hooks = hooks
 
 
+def _installed_hooks() -> _Hooks:
+    """asyncio's, whose loop is what runs an async generator."""
+    return __emit_cpp__[_Hooks]("_hooks.unwrap()")
+
+
 class _AsyncGenerator[T](AsyncGenerator[T], _Closing):
     """What a call of an `async def` that yields gives."""
 
@@ -184,19 +189,16 @@ class _AsyncGenerator[T](AsyncGenerator[T], _Closing):
         raise RuntimeError(("aclose" if closing else "anext") + "(): asynchronous generator is already running")
 
     def _track(self) -> None:
-        hooks = _hooks
-        if hooks is None:
-            return
         if self._close_needed():
-            hooks._adopt(self)
+            _installed_hooks()._adopt(self)
         else:
-            hooks._release(self)
+            _installed_hooks()._release(self)
 
     def _move(self, place: int) -> int:
         return __emit_cpp__[int]("std::exchange(this->_place, place)")
 
     async def _advance(self) -> bool:
-        return __emit_cpp__[bool]("co_await this->_natpy_next()")
+        raise NotImplementedError("_AsyncGenerator._advance is a compiler intrinsic")  # it awaits `_natpy_next`
 
     def _value(self) -> T:
         return __emit_cpp__[T]("std::move(this->_impl.current())")
@@ -208,9 +210,8 @@ class _AsyncGenerator[T](AsyncGenerator[T], _Closing):
 
     def _abandon(self) -> None:
         """The `async for` over it was left."""
-        hooks = _hooks
-        if __emit_cpp__[bool]("this->_sole") and self._close_needed() and hooks is not None:
-            hooks._close(self)
+        if __emit_cpp__[bool]("this->_sole") and self._close_needed():
+            _installed_hooks()._close(self)
 
     def _close_needed(self) -> bool:
         return __emit_cpp__[bool]("this->_impl.close_needed()")

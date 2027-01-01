@@ -3,6 +3,7 @@
 // memory backend, with tests/unit/rt_state_tu.cpp as the state's owner.
 #include <array>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -66,19 +67,19 @@ CoroutineImpl<int64_t> nested(CoroStart, int64_t depth, int64_t turns) {
     co_return 1 + co_await nested(CoroStart::Now, depth - 1, turns);
 }
 
-CoroutineImpl<void> nothing(CoroStart) {
+CoroutineImpl<bool> traced(CoroStart) {
     trail("ran");
-    co_return;
+    co_return true;
 }
 
 void starts() {
-    const CoroutineImpl<void> empty;
+    const CoroutineImpl<bool> empty;
     NATPY_CHECK(!empty);
     {
-        const CoroutineImpl<void> later = nothing(CoroStart::Later);
+        const CoroutineImpl<bool> later = traced(CoroStart::Later);
         NATPY_CHECK_EQ(trail.taken(), "");  // dropped without running
     }
-    Runner<CoroutineImpl<void>> task(nothing(CoroStart::Later));
+    Runner<CoroutineImpl<bool>> task(traced(CoroStart::Later));
     NATPY_CHECK(task.step() && trail.taken() == "ran");
     Runner<CoroutineImpl<int64_t>> at_once(nested(CoroStart::Later, 10, 0));
     NATPY_CHECK(at_once.step());
@@ -196,6 +197,12 @@ void frames() {
     std::thread([&] { many.resize(1500); }).join();  // freed on a thread that made none
     many.clear();
     std::thread([&] { frame_of<100>(); }).join();
+    // Freed after its thread gave up the list of free ones, which the first frame it freed made.
+    std::thread([] {
+        static thread_local CoroutineImpl<int64_t> outlives;
+        outlives = holds<400>(CoroStart::Later, 1);
+        frame_of<400>();
+    }).join();
 }
 
 class Owner : public virtual object {
@@ -232,6 +239,41 @@ void receivers() {
         int64_t{12}));
     NATPY_CHECK_EQ(closure.turns(), 2);
     NATPY_CHECK_EQ(closure.coroutine.result(), 42);
+}
+
+enum class Ends { Foreign, RaisesInFinally, StopsInFinally };
+// It has a `finally`, and ends by an exception of its own.
+AsyncGeneratorImpl<int64_t> ending(CoroStart, Ends how) {
+    try {
+        co_yield ProtectedYield<int64_t>{1};
+    } catch (const GeneratorExitSignal&) {
+        if (how == Ends::RaisesInFinally) natpy_raise(natpy_make_ref<Exception>("finally"));
+        throw;
+    }
+    throw std::runtime_error("foreign");
+}
+
+CoroutineImpl<int64_t> stepped(CoroStart, AsyncGeneratorImpl<int64_t>& g, bool close) {
+    const bool first = co_await g.next();
+    NATPY_CHECK(first && g.close_needed());
+    co_return (close ? co_await g.close() : co_await g.next()) ? 1 : 0;
+}
+
+void generators_that_fail() {
+    for (const Ends how : {Ends::Foreign, Ends::RaisesInFinally, Ends::StopsInFinally}) {
+        AsyncGeneratorImpl<int64_t> g = ending(CoroStart::Later, how);
+        Runner<CoroutineImpl<int64_t>> task(stepped(CoroStart::Later, g, how != Ends::Foreign));
+        NATPY_CHECK(task.step());
+        std::string thrown;
+        try {
+            NATPY_CHECK_EQ(task.coroutine.result(), 0);
+        } catch (const NatpyThrown&) {
+            thrown = "raised";
+        } catch (const std::runtime_error&) {
+            thrown = "foreign";
+        }
+        NATPY_CHECK_EQ(thrown, how == Ends::Foreign ? "foreign" : how == Ends::RaisesInFinally ? "raised" : "");
+    }
 }
 
 AsyncGeneratorImpl<int64_t> counted(CoroStart, int64_t n, bool raise) {
@@ -299,6 +341,7 @@ int main() {
     async_test::frames();
     async_test::receivers();
     async_test::generators();
+    async_test::generators_that_fail();
     async_test::page();
     return natpy::test::finish("async_test");
 }
