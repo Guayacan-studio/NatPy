@@ -4214,6 +4214,10 @@ void emit_variance_view(std::ostringstream& out, const ClassInterface& ci, const
                 call_arg_pieces.push_back(t_param_name);
                 continue;
             }
+            if (m.is_coroutine_body && !m.is_async_generator && i == 0) {
+                call_arg_pieces.push_back("NatPy::rt::CoroStart::NowBorrowed");  // the view awaits it, and holds its object
+                continue;
+            }
             std::string f_param_type = cpp_storage_type(fp.type, current_module, &ctx);
             call_arg_pieces.push_back("NatPy::rt::natpy_variance_convert<" + f_param_type + ">(" + t_param_name + ")");
         }
@@ -4226,7 +4230,20 @@ void emit_variance_view(std::ostringstream& out, const ClassInterface& ci, const
         for (size_t i = 0; i < call_arg_pieces.size(); ++i) call_args += (i == 0 ? "" : ", ") + call_arg_pieces[i];
 
         std::string inner_call = "__inner->" + cpp_name + "(" + call_args + ")";
-        if (m.is_generator || !t_sig.returns_none) {
+        if (m.is_coroutine_body && m.is_async_generator) {
+            out << "        return " << inner_call << ";\n";
+        } else if (m.is_coroutine_body) {
+            const std::string element = cpp_storage_type(*t_sig.element_type, current_module, &ctx);
+            out << "        co_return NatPy::rt::natpy_variance_convert<" << element << ">(co_await " << inner_call << ");\n";
+        } else if (m.is_async && !m.is_async_generator) {
+            out << "        return NatPy::rt::natpy_make_ref<" << bare_reference_inner_type(t_sig.return_type, current_module, &ctx) << ">("
+                << covariant_call_name(ci, kCoroPrefix + m.name, cpp_method_name(kCoroPrefix + m.name, /*is_value_type=*/false), ctx, current_module)
+                << "(NatPy::rt::CoroStart::Later";
+            for (const ResolvedParam& p : t_sig.params) {
+                if (p.kind != natpy::frontend::ParamKind::KeywordOnly) out << ", std::move(" << cpp_safe_identifier(p.name) << ")";
+            }
+            out << (t_kw_struct.empty() ? "" : ", std::move(" + kwonly_arg_name() + ")") << "));\n";
+        } else if (m.is_generator || !t_sig.returns_none) {
             out << "        return NatPy::rt::natpy_variance_convert<" << t_ret_type << ">(" << inner_call << ");\n";
         } else {
             out << "        " << inner_call << ";\n";

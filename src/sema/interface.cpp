@@ -293,7 +293,9 @@ void infer_module_type_param_variance(const std::string& module_dotted_name,
             // in *either* direction, which a stored Covariant (this design's
             // own predecessor) got wrong whenever the phantom was reached
             // contravariantly through some other class's own base clause.
-            ci.type_params[i].variance = w[i];
+            // An `await` or `async for` of these two takes the coroutine out of the object: a view has none.
+            const bool held = module_dotted_name == kAsyncModule && (name == "_Coroutine" || name == "_AsyncGenerator");
+            ci.type_params[i].variance = held ? Variance::Invariant : w[i];
         }
     }
 }
