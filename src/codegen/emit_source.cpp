@@ -4693,6 +4693,15 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // `assert x, msg` evaluates `msg` only to raise AssertionError(msg).
         const Led cond = led(test, Lifetime::Block, [&] { return emit_negated_condition(test); });
         BuiltinExceptionConstruction ctor{"NatPy::rt::AssertionError"};
+        if (contains_await(node.children[1])) {  // no part of a function that raises out of line
+            const TypedNode& message = node.children[1];
+            write_led(out, indent, cond.prelude, [&](int at) {
+                out << ind(at) << "if (" << cond.text << ") {\n";
+                const std::string text = lead(out, at + 1, message, Lifetime::Block, [&] { return emit_expr(message); });
+                out << ind(at + 1) << "NatPy::rt::natpy_raise_new<" << ctor.cls << ">(" << text << ");\n" << ind(at) << "}\n";
+            });
+            return;
+        }
         const std::string raise = builtin_exception_raise_text(ctor, node.children, 1);
         write_led(out, indent, cond.prelude, [&](int at) { out << ind(at) << "if (" << cond.text << ") { " << raise << "; }\n"; });
     }
@@ -6168,7 +6177,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const TypedNode& exc = node.children[0];
         // `raise Builtin(args...)` [`from cause`]: lowered out of line from the call's own arguments, decided on the
         // typed node (builtin_exception_construction), never on the text the expression would have rendered.
-        if (const BuiltinExceptionConstruction* ctor = builtin_exception_construction(exc)) {
+        if (const BuiltinExceptionConstruction* ctor = contains_await(node) ? nullptr : builtin_exception_construction(exc)) {
             if (node.children.size() == 1) {
                 out << ind(indent) << builtin_exception_raise_text(*ctor, exc.children, 0) << ";\n";
             } else {
@@ -6574,7 +6583,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const bool dropped = o.hoist() && group.reads[i] == 0;
             const bool twice = o.temporary == Operand::Temporary::Given && !o.node->type->is_generator && group.reads[i] > 1;
             if (!dropped && !twice) continue;
-            if (natpy::ir::verify_requested()) {
+            // A lowering that loops over a comprehension in place (`sum([await f(x) for x in xs])`) is found out here.
+            if (natpy::ir::verify_requested() && !(dropped && contains_await(*o.node))) {
                 broken_invariant("single read of operand " + std::to_string(i + 1) + " of the expression on line " +
                                  std::to_string(node.span.line.value_or(0)));
             }
@@ -6985,11 +6995,16 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // coroutine it holds, or runs its `__await__` (async.md §4).
     std::string emit_await(const TypedNode& node) {
         const TypedNode& operand = node.children[0];
+        if (operand.annotations.awaited_directly && !operand.children.empty() && is_async_generator(operand.children[0]) &&
+            operand.ast->node("func").string_field("attr") == "_advance") {
+            return "(co_await " + next_item(operand.children[0], emit_receiver_expr(operand.children[0])) + ")";
+        }
         std::string text;
+        bool by_shape = false;
         if (operand.annotations.awaited_directly) {
             const auto outer = std::exchange(awaited_call_, AwaitedCall{&operand, awaited_start(operand)});
             text = emit_expr(operand);
-            awaited_call_ = outer;
+            by_shape = std::exchange(awaited_call_, outer).by_shape;
         } else {
             text = emit_expr(operand);
             const TypeId& id = operand.type->id;
@@ -6999,13 +7014,25 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                                  : "->" + std::string(kCoroPrefix) + "__await__(NatPy::rt::CoroStart::Now)");
         }
         text = "(co_await " + text + ")";
+        if (by_shape) return as_declared(node, text);
         return reads_void_result(node) ? void_result_value(text) : text;
+    }
+
+    static bool is_async_generator(const TypedNode& items) {
+        return is_class(items.type, natpy::frontend::kAsyncModule, "_AsyncGenerator");
+    }
+    // What to await for the next item of an `async for` over `items`, which `text` holds: an async generator's own step, with
+    // no coroutine around it.
+    static std::string next_item(const TypedNode& items, const std::string& text) {
+        return text + (is_async_generator(items) ? "->_natpy_next()"
+                                                 : "->" + std::string(kCoroPrefix) + "_advance(NatPy::rt::CoroStart::NowBorrowed)");
     }
 
     // The awaited call being rendered, and the CoroStart its coroutine gets.
     struct AwaitedCall {
         const TypedNode* call = nullptr;
         const char* start = "";
+        bool by_shape = false;  // the class that a Protocol bound stands for declares it: what it gives may be another type
     };
     AwaitedCall awaited_call_;
 
@@ -12311,8 +12338,12 @@ private:
             if (ci == nullptr) {
                 const bool bound = node.annotations.callee.has_value();  // by a type parameter's bound
                 const std::string call =
-                    (bound ? receiver_text : emit_receiver_expr(node.children[0])) + "->" + attr + "(" +
+                    (bound ? receiver_text : emit_receiver_expr(node.children[0])) + "->" + called_body(node) + attr + "(" +
                     (bound ? render_type_param_call_args(node, by_ast) : render_raw_args(node, by_ast)) + ")";
+                if (awaited_call_.call == &node) {
+                    awaited_call_.by_shape = true;
+                    return call;
+                }
                 return bound ? as_declared(node, call) : call;
             }
             const ResolvedFunction* m = bound_signature(find_method_recursive(*ci, attr, ctx_), node);
@@ -12863,8 +12894,10 @@ private:
             return;
         }
         const AstNode& gen = generators[gen_idx].as_node();
-        const TypedNode& iter_typed = node.children[child_idx++];
-        const TypedNode& target_typed = node.children[child_idx++];
+        const bool is_async = gen.int_field("is_async").value_or(0) != 0;
+        const TypedNode& iter_typed = is_async ? node.children[child_idx].children[0] : node.children[child_idx];
+        const TypedNode& target_typed = node.children[child_idx + 1];
+        child_idx += 2;
         const bool frozen = may_freeze && gen_idx < 32 && ((node.annotations.frozen_clauses >> gen_idx) & 1) != 0;
         // Nothing can release what a frozen clause iterates: a field is read where it is.
         auto read_in_place = [&](const TypedNode& source) {
@@ -12958,6 +12991,15 @@ private:
             pop_scope();
         };
 
+        if (is_async) {
+            const std::string from = fresh_temp_name("__aiter");
+            out << ind(indent) << "{\n" << ind(indent + 1) << "auto " << from << " = " << iter_text << ";\n";
+            out << ind(indent + 1) << "while (co_await " << next_item(iter_typed, from) << ") {\n";
+            out << ind(indent + 2) << "auto " << tname_cpp << " = " << from << "->_value();\n";
+            emit_body(out, indent + 2);
+            out << ind(indent + 1) << "}\n" << ind(indent) << "}\n";
+            return;
+        }
         if (indexed.has_value()) {
             write_indexed_loop(out, indent, *indexed, *node.ast, [&](int at, const std::vector<std::string>& read) {
                 items = read;

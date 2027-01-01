@@ -1,4 +1,5 @@
 #include "type_mapping.h"
+#include "coroutine_bodies.h"
 
 #include "cpp_text.h"
 #include "int_range.h"
@@ -1266,6 +1267,7 @@ std::vector<const natpy::sema::ResolvedParam*> collect_keyword_only_params(
 }
 
 std::string kwonly_struct_name(const std::string& function_or_method_name) {
+    if (is_coroutine_body_name(function_or_method_name)) return kwonly_struct_name(without_coro_prefix(function_or_method_name));
     return function_or_method_name + "__KwOnly";
 }
 

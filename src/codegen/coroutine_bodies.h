@@ -22,6 +22,7 @@ bool any_async(const std::map<std::string, natpy::sema::ResolvedInterface>& inte
 // Adds the body of every `async def` to `interfaces`.
 void add_coroutine_bodies(std::map<std::string, natpy::sema::ResolvedInterface>& interfaces);
 
+bool is_coroutine_body_name(const std::string& name);
 // The key of the function that `key` names the body of (`C.__natpy_coro_f` -> `C.f`), or `key` itself.
 std::string without_coro_prefix(std::string key);
 // The key of the body of the function `key` names.

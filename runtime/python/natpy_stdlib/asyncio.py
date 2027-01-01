@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Condition as _ThreadCondition
 from typing import Any, AsyncIterator, Awaitable, Callable, Coroutine, Final, Iterable, Iterator, Sequence
 
-from _async import CancelledError, _Closing, _Coroutine, _adopters, _closers, _turn
+from _async import CancelledError, _Closing, _Coroutine, _Hooks, _set_hooks, _turn
 
 from natpy import __cpp_include__, __emit_cpp__
 
@@ -477,6 +477,49 @@ def new_event_loop() -> AbstractEventLoop:
     return AbstractEventLoop()
 
 
+class _GeneratorHooks(_Hooks):
+    def _adopt(self, generator: _Closing) -> None:
+        loop = _running_loop()
+        if loop is not None:
+            generator._move(len(loop._generators))
+            loop._generators.append(generator)
+
+    def _release(self, generator: _Closing) -> None:
+        at = generator._move(-1)
+        loop = _running_loop()
+        if loop is None or at >= len(loop._generators) or loop._generators[at] is not generator:
+            return  # it ends in another loop than it began in, or the loop is closing them all
+        last = loop._generators.pop()
+        if at < len(loop._generators):
+            loop._generators[at] = last
+            last._move(at)
+
+    def _close(self, generator: _Closing) -> None:
+        loop = _running_loop()
+        if loop is not None:
+            loop._ready.append(_CloseGenerator(generator, loop))
+
+
+class _CloseGenerator(_Ready):
+    _generator: _Closing
+    _loop: AbstractEventLoop
+
+    def __init__(self, generator: _Closing, loop: AbstractEventLoop) -> None:
+        self._generator = generator
+        self._loop = loop
+
+    def _run(self) -> None:
+        self._loop.create_task(self._generator.aclose())
+
+
+def _hook_generators() -> bool:
+    _set_hooks(_GeneratorHooks())
+    return True
+
+
+_HOOKED: bool = _hook_generators()
+
+
 class _AnyFuture:
     """What a `Future[T]` or `Task[T]` has whatever its result."""
 
@@ -641,7 +684,7 @@ class Future[T](_AnyFuture, Awaitable[T]):
 
     def _outcome(self) -> object | None:
         if self._state == _FINISHED and self._exception is None:
-            return self.result()
+            return __emit_cpp__[object | None]("NatPy::rt::natpy_as_object(*this->_value)")
         return super()._outcome()
 
     def add_done_callback(self, fn: Callable[[Future[T]], None]) -> None:

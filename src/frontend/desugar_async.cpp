@@ -154,7 +154,9 @@ private:
             at = node_val(as_kind(n, "With"));
             at.as_node_mutable().set_field(kIsAsyncField, AstValue(int64_t{1}));
         } else if (kind == "comprehension" && n.int_field("is_async").value_or(0) != 0) {
-            n.field("iter") = node_val(items_of(std::move(n.field("iter"))));
+            // An `Await`, so that the passes see that the clause suspends.
+            const SourceSpan span = n.node("iter").span();
+            n.field("iter") = node_val(make_await(node_val(items_of(std::move(n.field("iter")))), span));
         } else if (kind == "Attribute" && !is_library_ && kTyping.count(n.string_field("attr").value_or("")) != 0 &&
                    typing_modules_.count(dotted(n.node("value"))) != 0) {
             at = node_val(library_name(n.string_field("attr").value_or(""), n.span()));
@@ -166,7 +168,16 @@ private:
                 used = true;
             }
         }
-        if (kind == "Call") lower_gather(at.as_node_mutable());
+        if (kind == "Call") {
+            AstNode& call = at.as_node_mutable();
+            lower_gather(call);
+            // `anext(it, default)`
+            AstNode& func = call.field("func").as_node_mutable();
+            if (func.kind() == "Attribute" && func.string_field("attr") == "anext" && dotted(func.node("value")) == kAsyncModuleAlias &&
+                call.list("args").size() == 2) {
+                func.field("attr") = AstValue(std::string("_anext_or"));
+            }
+        }
         used |= kind == "Await" || kind == "AsyncWith";
     }
 
@@ -306,7 +317,9 @@ private:
         if (sole) loops_.pop_back();
         walk_list(n.field("orelse").as_list_mutable());
         const SourceSpan iter_span = n.node("iter").span();
-        out.push_back(node_val(make_assign(node_val(make_name(it, "Store", span)), node_val(items_of(std::move(n.field("iter")))), span)));
+        AstNode items = items_of(std::move(n.field("iter")));
+        if (sole) items.set_field(kSoleUserField, AstValue(true));
+        out.push_back(node_val(make_assign(node_val(make_name(it, "Store", span)), node_val(std::move(items)), span)));
         std::vector<AstValue> body;
         body.push_back(node_val(make_assign(std::move(n.field("target")), node_val(call_method(it, "_value", span)), span)));
         for (AstValue& s : n.field("body").as_list_mutable()) body.push_back(std::move(s));
@@ -414,6 +427,29 @@ void mark_handlers(AstNode& n) {
     for_each_child_value(n, [](AstValue& c, const std::string&) { mark_handlers(c.as_node_mutable()); });
 }
 
+bool names_anywhere(const AstNode& n, const std::string& id) {
+    return (n.kind() == "Name" && n.string_field("id") == id) || any_child(n, [&](const AstNode& c) { return names_anywhere(c, id); });
+}
+
+// `Generator` is the annotation of `__await__` alone, which took it along: no module has it.
+void drop_generator_import(AstNode& module_ast) {
+    if (names_anywhere(module_ast, "Generator")) return;
+    std::vector<AstValue>& stmts = module_ast.field("body").as_list_mutable();
+    for (AstValue& s : stmts) {
+        const std::string from = s.as_node().kind() == "ImportFrom" ? s.as_node().string_field("module").value_or("") : "";
+        if (from != "typing" && from != "collections.abc") continue;
+        std::vector<AstValue>& names = s.as_node_mutable().field("names").as_list_mutable();
+        names.erase(std::remove_if(names.begin(), names.end(),
+                                   [](const AstValue& a) { return a.as_node().string_field("name") == "Generator"; }),
+                    names.end());
+    }
+    stmts.erase(std::remove_if(stmts.begin(), stmts.end(),
+                               [](const AstValue& s) {
+                                   return s.as_node().kind() == "ImportFrom" && s.as_node().list("names").empty();
+                               }),
+                stmts.end());
+}
+
 }  // namespace
 
 bool desugar_async(AstNode& module_ast, const std::string& module) {
@@ -422,6 +458,7 @@ bool desugar_async(AstNode& module_ast, const std::string& module) {
     desugarer.walk(module_ast);
     if (is_library || desugarer.used) mark_handlers(module_ast);
     if (is_library || !desugarer.used) return false;
+    drop_generator_import(module_ast);
     std::vector<AstValue>& stmts = module_ast.field("body").as_list_mutable();
     const SourceSpan span = stmts.front().as_node().span();
     AstNode alias("alias", span);

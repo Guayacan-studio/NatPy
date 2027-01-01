@@ -58,6 +58,8 @@ void add_coroutine_bodies(std::map<std::string, ResolvedInterface>& interfaces) 
     }
 }
 
+bool is_coroutine_body_name(const std::string& name) { return name.starts_with(kCoroPrefix); }
+
 std::string without_coro_prefix(std::string key) {
     const size_t at = key.find(kCoroPrefix);
     if (at != std::string::npos) key.erase(at, std::strlen(kCoroPrefix));

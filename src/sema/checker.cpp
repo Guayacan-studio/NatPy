@@ -17,6 +17,7 @@
 
 #include "../codegen/cpp_text.h"
 #include "../codegen/type_mapping.h"
+#include "../frontend/ast_build.h"
 #include "../frontend/desugar_async.h"
 #include "../frontend/glue_call.h"
 #include "binding.h"
@@ -3376,9 +3377,33 @@ private:
         return !base.has_value() || base->args == slot.id.args;
     }
 
+    // `f: Future[int] = loop.create_future()`: where no argument says a type argument, the slot does.
+    void instantiate_open_call_as(TypedNode& node, const ResolvedType& want) {
+        const auto call = node.kind == TypedNodeKind::Call ? open_calls_.find(node.ast) : open_calls_.end();
+        if (call == open_calls_.end() || !node.type.has_value() || node.type->is_generator ||
+            !contains_out_of_scope_type_param(node.type->id) || want.id.args.empty() || contains_out_of_scope_type_param(want.id)) {
+            return;
+        }
+        const ResolvedFunction& fn = call->second;
+        const std::optional<TypeId> result = find_base_instantiation(fn.return_type.id, want.id.module, want.id.name);
+        std::map<std::string, TypeId> bindings;
+        if (!result.has_value() || !bind_type_params_to(*result, want.id, bindings)) return;
+        std::vector<TypeId> args;
+        for (const ResolvedTypeParam& tp : fn.type_params) {
+            const auto bound = bindings.find(tp.name);
+            args.push_back(bound != bindings.end() ? bound->second : unsaid_type_argument(tp));
+            if (bound_violation(fn.name, tp, args.back(), /*of_function=*/true).has_value()) return;
+        }
+        std::vector<ResolvedType> spelled;
+        for (const TypeId& a : args) spelled.push_back(type_from_id(a));
+        node.type = substitute_resolved_type_with_params(fn.return_type, fn.type_params, args);
+        node.annotations.explicit_call_type_args = std::move(spelled);
+    }
+
     // `x: Box[Animal] = Box(cat)`, `x: list[int] = sorted([])`: a call whose type arguments were inferred is
     // instantiated as its slot asks when its arguments fit that instantiation's parameters.
     void retarget_inferred_call(TypedNode& node, const ResolvedType& want) {
+        instantiate_open_call_as(node, want);
         // A result a variance conversion already views at the slot's type stays as its arguments gave it.
         if (node.kind != TypedNodeKind::Call || node.annotations.inferred_signature == nullptr ||
             node.annotations.conversions.has(ConversionKind::Variance) || !node.type.has_value() ||
@@ -11817,20 +11842,32 @@ private:
             std::optional<ResolvedType> elem_type;
             std::optional<ResolvedType> iter_type;
             enum_class_positions_.insert(&iter);
-            TypedNode iter_node = type_expr(iter);
-            settle_iterated(iter_node, target);
-            elem_type = element_type_of_iterable(iter_node.type);
-            check_iterable_source(iter_node, elem_type);
-            annotate_dunder_iteration(iter_node);
-            if (std::optional<ResolvedType> display_elem = tuple_display_element_type(iter_node)) {
-                settle_iterated_items(iter_node, *display_elem);
-                elem_type = display_elem;
+            const bool is_async = gen.int_field("is_async").value_or(0) != 0;
+            TypedNode iter_node = type_expr(is_async ? iter.node("value") : iter);
+            if (is_async) {
+                TypedNode awaited;
+                awaited.kind = TypedNodeKind::Await;
+                awaited.ast = &iter;
+                awaited.span = iter.span();
+                awaited.type = iter_node.type;
+                if (iter_node.type.has_value() && iter_node.type->id.args.size() == 1) elem_type = type_from_id(iter_node.type->id.args[0]);
+                awaited.children.push_back(std::move(iter_node));
+                iter_node = std::move(awaited);
+            } else {
+                settle_iterated(iter_node, target);
+                elem_type = element_type_of_iterable(iter_node.type);
+                check_iterable_source(iter_node, elem_type);
+                annotate_dunder_iteration(iter_node);
+                if (std::optional<ResolvedType> display_elem = tuple_display_element_type(iter_node)) {
+                    settle_iterated_items(iter_node, *display_elem);
+                    elem_type = display_elem;
+                }
+                route_range_iteration_through_view(iter_node);
             }
-            route_range_iteration_through_view(iter_node);
             iter_type = iter_node.type;
             node.children.push_back(std::move(iter_node));
             std::optional<ResolvedType> item_type =
-                target.kind() == "Name" ? elem_type : iteration_item_type(iter_type, elem_type);
+                target.kind() == "Name" || is_async ? elem_type : iteration_item_type(iter_type, elem_type);
             TypedNode target_node = type_expr(target, /*is_store=*/true);
             bind_target(target, target_node, item_type, nullptr, TargetKind::Comprehension, false);
             bind_narrow_target(target, std::nullopt, std::nullopt, false);
@@ -17555,6 +17592,7 @@ private:
         }
         node.annotations.never_returns = fn.is_noreturn;
         // A method with type parameters that subclasses redefine is reached through the slot of its plain form.
+        node.annotations.calls_async_generator = fn.is_async_generator;
         node.annotations.calls_async = fn.is_async && !fn.is_async_generator && !fn.dispatches && !fn.has_static_slot;
         if (!fn.overloads.empty()) {
             std::optional<size_t> chosen = select_overload(fn, expr, pos_ast, kw_args);
@@ -17619,6 +17657,14 @@ private:
         return fn.return_type;
     }
 
+    // Whether `call` is one of an async generator function, and so makes the generator.
+    bool calls_async_generator(const AstNode& call) {
+        const size_t reported = diagnostics_.size();
+        const bool makes = type_expr(call).annotations.calls_async_generator;
+        diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(reported), diagnostics_.end());
+        return makes;
+    }
+
     // `_Pulled(ITER.__aiter__())`: an async generator gives its items itself, so the whole becomes ITER (async.md §7). True
     // once `call` is ITER.
     bool settle_async_items(const AstNode& call) {
@@ -17636,7 +17682,13 @@ private:
         // Each overload of a function types this one tree, and ITER may be another type in the next.
         if (type->id.name != "_AsyncGenerator" || function_stack_.back()->is_overload) return false;
         AstNode& whole = const_cast<AstNode&>(call);
+        const bool sole = call.has(natpy::frontend::kSoleUserField) && calls_async_generator(source);
+        const SourceSpan span = source.span();
         AstNode inner = std::move(const_cast<AstNode&>(source));
+        if (sole) {
+            using namespace natpy::frontend::ast_build;
+            inner = make_call(node_val(make_attribute(node_val(std::move(inner)), "_for_loop", "Load", span)), {}, span);
+        }
         whole = std::move(inner);
         return true;
     }

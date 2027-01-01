@@ -401,6 +401,7 @@ struct TypedAnnotations {
     // A Call bound to an `async def`, whose coroutine starts inside an `await` of it; and the operand of one
     // (`awaited_directly`), for which no Coroutine object is made (async.md §4).
     bool calls_async = false;
+    bool calls_async_generator = false;  // ... and for one that yields
     bool awaited_directly = false;
     std::optional<CallBindingPlan> call_binding;
     // A call of a nested `def` bound by parameter (control-flow.md §2): per parameter in declaration order, its

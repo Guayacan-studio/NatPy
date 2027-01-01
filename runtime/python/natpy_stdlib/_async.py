@@ -114,7 +114,7 @@ class AsyncGenerator[T](AsyncIterator[T]):
 
 
 class _Closing:
-    """An async generator with a `finally` still to run."""
+    """An async generator with a `finally` that has to run."""
 
     @abstractmethod
     async def aclose(self) -> None: ...
@@ -122,10 +122,33 @@ class _Closing:
     @abstractmethod
     def _close_needed(self) -> bool: ...
 
+    @abstractmethod
+    def _move(self, place: int) -> int:
+        """Note where the loop keeps it, -1 for nowhere; where it was."""
 
-# Registers a generator with the running loop, which closes it at the end; and has the loop close one now.
-_adopters: list[Callable[[_Closing], None]] = []
-_closers: list[Callable[[_Closing], None]] = []
+
+class _Hooks:
+    """What asyncio does about async generators that stop half way."""
+
+    @abstractmethod
+    def _adopt(self, generator: _Closing) -> None:
+        """Close it at the end of the loop, if nobody does before."""
+
+    @abstractmethod
+    def _release(self, generator: _Closing) -> None:
+        """It ended."""
+
+    @abstractmethod
+    def _close(self, generator: _Closing) -> None:
+        """Nobody has it any more: close it now."""
+
+
+_hooks: _Hooks | None = None
+
+
+def _set_hooks(hooks: _Hooks) -> None:
+    global _hooks
+    _hooks = hooks
 
 
 class _AsyncGenerator[T](AsyncGenerator[T], _Closing):
@@ -134,43 +157,71 @@ class _AsyncGenerator[T](AsyncGenerator[T], _Closing):
     __emit_cpp__("""
     public:
         NatPy::rt::AsyncGeneratorImpl<T> _impl;
+        int64_t _place = -1;
+        bool _sole = false;
         explicit _AsyncGenerator(NatPy::rt::AsyncGeneratorImpl<T> impl) : _impl(std::move(impl)) {}
-        bool _adopted = false;
+
+        struct Next : NatPy::rt::AsyncGeneratorImpl<T>::Awaiter {
+            _AsyncGenerator* of;
+            bool await_resume() const {
+                if (of->_impl.close_needed() != (of->_place >= 0)) of->_track();
+                return NatPy::rt::AsyncGeneratorImpl<T>::Awaiter::await_resume();
+            }
+        };
+        // Awaited, it runs to the next `yield`; whether there was one.
+        Next _natpy_next() {
+            if (_impl.running()) _raise_running(false);
+            return Next{_impl.next(), this};
+        }
+        Next _natpy_close() {
+            if (_impl.running()) _raise_running(true);
+            return Next{_impl.close(), this};
+        }
     """)
 
-    def _begin(self, what: str) -> None:
-        if __emit_cpp__[bool]("this->_impl.running()"):
-            raise RuntimeError(what + "(): asynchronous generator is already running")
+    @staticmethod
+    def _raise_running(closing: bool) -> None:
+        raise RuntimeError(("aclose" if closing else "anext") + "(): asynchronous generator is already running")
+
+    def _track(self) -> None:
+        hooks = _hooks
+        if hooks is None:
+            return
+        if self._close_needed():
+            hooks._adopt(self)
+        else:
+            hooks._release(self)
+
+    def _move(self, place: int) -> int:
+        return __emit_cpp__[int]("std::exchange(this->_place, place)")
 
     async def _advance(self) -> bool:
-        """Run to the next `yield`; whether there was one."""
-        self._begin("anext")
-        more: bool = __emit_cpp__[bool]("co_await this->_impl.next()")
-        if self._close_needed() and not __emit_cpp__[bool]("std::exchange(this->_adopted, true)"):
-            for adopt in _adopters:
-                adopt(self)
-        return more
+        return __emit_cpp__[bool]("co_await this->_natpy_next()")
 
     def _value(self) -> T:
         return __emit_cpp__[T]("std::move(this->_impl.current())")
 
+    def _for_loop(self) -> _AsyncGenerator[T]:
+        """The same, which only the loop that takes it will have."""
+        __emit_cpp__("this->_sole = true;")
+        return self
+
     def _abandon(self) -> None:
-        """Left by the only loop over it."""
-        if self._close_needed():
-            for close in _closers:
-                close(self)
+        """The `async for` over it was left."""
+        hooks = _hooks
+        if __emit_cpp__[bool]("this->_sole") and self._close_needed() and hooks is not None:
+            hooks._close(self)
 
     def _close_needed(self) -> bool:
         return __emit_cpp__[bool]("this->_impl.close_needed()")
 
     async def __anext__(self) -> T:
-        if not await self._advance():
+        if not __emit_cpp__[bool]("co_await this->_natpy_next()"):
             raise StopAsyncIteration()
         return self._value()
 
     async def aclose(self) -> None:
-        self._begin("aclose")
-        if __emit_cpp__[bool]("co_await this->_impl.close()"):
+        if __emit_cpp__[bool]("co_await this->_natpy_close()"):
             raise RuntimeError("async generator ignored GeneratorExit")
 
 

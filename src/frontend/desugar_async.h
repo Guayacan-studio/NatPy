@@ -20,6 +20,8 @@ inline constexpr const char* kIsAsyncField = "is_async";
 inline constexpr const char* kAsyncioAlias = "__natpy_asyncio";
 // On a call of `asyncio.gather`, whose function the checker picks by the types of the awaitables (async.md §10).
 inline constexpr const char* kGatherField = "__natpy_gather";
+// On such a call for a loop over a call, which is the one user of what that gives.
+inline constexpr const char* kSoleUserField = "__natpy_sole_user";
 // On an `except Exception` that does not catch a CancelledError.
 inline constexpr const char* kPassesCancelField = "__natpy_passes_cancel";
 // On the `_Pulled(ITER.__aiter__())` of an `async for` and of an async comprehension clause.

@@ -728,6 +728,22 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
             if (base_m->returns_none || m.returns_none) continue;  // nothing to vary / a real mismatch elsewhere
             ResolvedType base_return = substitute_type_params(base_m->return_type, subst, classified_by(lookup));
             if (base_return.id == m.return_type.id) continue;  // already identical -- nothing to do
+            if (base_m->is_async && !base_m->is_async_generator && !m.is_async_generator) {
+                // What an `await` of each gives is compared, and a narrower one has a slot of its own.
+                const TypeId& have = m.return_type.id.args[0];
+                const TypeId& want = base_return.id.args[0];
+                const bool none_differs = have.name == "_NoneType" || want.name == "_NoneType";
+                if (none_differs || !ci.type_params.empty() || !returns_as(have, want, ci, lookup)) {
+                    diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                             "'" + ci.name + "." + m.name + "' overrides an async method that returns '" +
+                                                 type_id_display(want, true) + "' and cannot return '" + type_id_display(have, true) +
+                                                 "'" + (ci.type_params.empty() ? invariance_hint(have, want, lookup)
+                                                                               : " in a generic class; declare the base's type") +
+                                                 " (async.md §3)",
+                                             m.span);
+                }
+                continue;
+            }
             const TypeId& have = m.return_type.id;
             const TypeId& want = base_return.id;
             const ClassInterface* returned = lookup(have);
