@@ -15,7 +15,7 @@
 | `tuple` | [tuple.md](../02-runtime-library/tuple.md), methods in [05-stdlib/tuple.md](tuple.md) | named tuples (tuple.md §6) |
 | `range` | [builtins.md §3a](builtins.md), its loops in [control-flow.md §3](../03-semantics/control-flow.md) | |
 | `type`, `property` | [builtins.md §3b](builtins.md), [classes-inheritance.md §7](../01-type-system/classes-inheritance.md) | `type(name, bases, dict)`, metaclasses, `property(...)` called as a constructor |
-| exceptions | [builtins.md §2](builtins.md), [exceptions.md](../02-runtime-library/exceptions.md) | `BaseException`, exception groups, the `Warning` family, the socket and process subclasses of `OSError` |
+| exceptions | [builtins.md §2](builtins.md), [exceptions.md](../02-runtime-library/exceptions.md) | `BaseException`, `except*`, the `Warning` family, the socket and process subclasses of `OSError` |
 
 `str`'s case conversions and `is*` predicates follow the full Unicode tables (`runtime/include/natpy_rt/unicode_tables.h`,
 which `tools/gen_unicode_tables.py` generates from the host CPython): `"Straße".upper()` is `"STRASSE"`. ASCII text takes

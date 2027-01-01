@@ -10074,7 +10074,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     << ind(indent) << "}\n";
                 return;
             }
-            out << ind(indent) << "for (const auto& __e : " << range << ") {\n"
+            // `std::vector<bool>` gives a proxy, which no template takes for a `bool`.
+            const bool bits = container && is_builtin(n.type, {"list"}) && n.type->id.args[0] == TypeId{"", "bool", {}};
+            out << ind(indent) << (bits ? "for (const bool __e : " : "for (const auto& __e : ") << range << ") {\n"
                 << ind(indent + 1) << body << "\n" << ind(indent) << "}\n";
             return;
         }

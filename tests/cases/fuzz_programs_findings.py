@@ -186,6 +186,13 @@ def test_none_default_of_a_type_parameter() -> None:
     print(_Defaults[str]("s").pick(False), _Defaults[object | None](1).pick(False))
 
 
+def test_bools_unpacked_as_objects() -> None:
+    flags: list[bool] = [True, False]
+    xs: list[object | None] = [*flags, 1, None]
+    ys: list[object] = [*([False] * 2), "s"]
+    print(xs, ys)
+
+
 def test_display_repeated_twice() -> None:
     n = 1
     xs: list[int | None] = [n, n] * 2 * 1
@@ -204,4 +211,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_closure_in_the_else_of_a_loop, test_closure_in_the_else_of_a_loop.__name__)
     registry.add_test_method(test_repeated_display_for_an_interface, test_repeated_display_for_an_interface.__name__)
     registry.add_test_method(test_none_default_of_a_type_parameter, test_none_default_of_a_type_parameter.__name__)
+    registry.add_test_method(test_bools_unpacked_as_objects, test_bools_unpacked_as_objects.__name__)
     registry.add_test_method(test_display_repeated_twice, test_display_repeated_twice.__name__)

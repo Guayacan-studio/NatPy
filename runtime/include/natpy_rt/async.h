@@ -148,7 +148,7 @@ inline void deallocate(void* p, size_t n) noexcept {
     if (l.ended || l.held[c] == kMostCached) return drop(b);
     if (!l.registered) {
         l.registered = true;
-        static thread_local ThreadEnd end;
+        static thread_local ThreadEnd end;  // natpy-state: frees this image's list, at the end of the thread
         (void)end;
     }
     b->next = l.first[c];
