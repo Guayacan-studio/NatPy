@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <map>
 #include <optional>
 #include <string_view>
@@ -41,6 +42,15 @@ bool opens_lambda(const std::string& code, size_t i) {
     while (word > 0 && is_ident_char(code[word - 1])) --word;
     const std::string_view keyword(code.data() + word, prev - word);
     return keyword == "return" || keyword == "co_return" || keyword == "co_await" || keyword == "co_yield" || keyword == "throw";
+}
+
+// Whether the `{` at `i`, which is no lambda's body, starts a list of values: a block follows a `)`, a statement, another
+// block's `{` or `else`. The braces inside a list follow its own.
+bool opens_initializer(const std::string& code, size_t i) {
+    size_t prev = i;
+    while (prev > 0 && std::isspace(static_cast<unsigned char>(code[prev - 1]))) --prev;
+    if (prev == 0 || std::strchr(");{}", code[prev - 1]) != nullptr) return false;
+    return prev < 4 || code.compare(prev - 4, 4, "else") != 0;
 }
 
 }  // namespace
@@ -399,12 +409,12 @@ std::string strip_capture_default(std::string text) {
     return text;
 }
 
-bool awaits_in_plain_lambda(const std::string& text) {
+bool awaits_out_of_place(const std::string& text) {
     static const std::string kAwait = "co_await ";
     if (text.find(kAwait) == std::string::npos) return false;
     const std::string code = blank_comments_and_literals(text);
     std::vector<std::pair<size_t, size_t>> pending;  // as in strip_capture_default, with where the introducer starts
-    std::vector<bool> plain{false};                  // per open `{`, whether the innermost lambda around it is no coroutine
+    std::vector<bool> misplaced{false};              // per open `{`, whether a `co_await` directly in it is
     size_t nesting = 0;
     for (size_t i = 0; i < code.size(); ++i) {
         const char c = code[i];
@@ -416,15 +426,15 @@ bool awaits_in_plain_lambda(const std::string& text) {
         } else if (c == '{') {
             const bool body = !pending.empty() && pending.back().second == nesting;
             if (!body) {
-                plain.push_back(plain.back());
+                misplaced.push_back(misplaced.back() || opens_initializer(code, i));
                 continue;
             }
             const size_t start = pending.back().first;
             pending.pop_back();
-            plain.push_back(code.substr(start, i - start).find("-> NatPy::rt::CoroutineImpl<") == std::string::npos);
+            misplaced.push_back(code.substr(start, i - start).find("-> NatPy::rt::CoroutineImpl<") == std::string::npos);
         } else if (c == '}') {
-            plain.pop_back();
-        } else if (plain.back() && code.compare(i, kAwait.size(), kAwait) == 0) {
+            misplaced.pop_back();
+        } else if (misplaced.back() && code.compare(i, kAwait.size(), kAwait) == 0) {
             return true;
         }
     }

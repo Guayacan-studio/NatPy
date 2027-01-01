@@ -1282,7 +1282,7 @@ public:
     // Expressions written without hoists, and operands not given up, because their lowering cannot (render_with_operands).
     std::set<const TypedNode*> unordered_;
     std::set<const TypedNode*> read_twice_;
-    // Expressions whose C++ has its operands in a lambda: one that awaits is a statement ahead of them.
+    // Expressions whose C++ has its operands where no `co_await` may be (awaits_out_of_place): those that await go ahead.
     std::set<const TypedNode*> awaits_ahead_;
     // The statements of the expression being rendered itself, after its operands'.
     Prelude* own_prelude_ = nullptr;
@@ -6600,7 +6600,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             return !o.hoist() && contains_await(*o.node);
         });
         // A statement of its own is in no lambda of this expression.
-        if (awaits_in_place && awaits_in_plain_lambda(text)) {
+        if (awaits_in_place && awaits_out_of_place(text)) {
             awaits_ahead_.insert(&node);
             text = render_with_operands(node, into, render);
             awaits_ahead_.erase(&node);

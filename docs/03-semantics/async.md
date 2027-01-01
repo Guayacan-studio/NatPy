@@ -117,7 +117,7 @@ loops, handlers and `finally` included. Operands run once and in order: what sta
 it waits, whatever other tasks do meanwhile. That takes a C++ local before the expression. In an operand that runs only
 sometimes, a later operand of a condition's `and`/`or` has it in an `if` of its own, and the arm of a conditional expression or
 the link of a comparison chain in a small coroutine around it; with nothing to read first, the `co_await` stands where the
-`await` does. `await` outside an `async def`, in a lambda, a default value or a plain nested `def` is an error.
+`await` does, except among the values of a C++ braced list (a display, an f-string), which it goes ahead of too. `await` outside an `async def`, in a lambda, a default value or a plain nested `def` is an error.
 
 A handler that waits keeps the exception it handles: a bare `raise` and the `__context__` of a new exception are its own,
 whatever the other tasks handle in between.
