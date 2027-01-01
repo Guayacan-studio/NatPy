@@ -1,6 +1,6 @@
 # natpy-test: kind=error expect=error error-stage=resolve
 # summary: a decorator that awaits what the `async def` it decorates gives
-# exercises: 03-semantics/function-decorators.md ง3, 03-semantics/async.md ง3
+# exercises: 03-semantics/function-decorators.md ยง3, 03-semantics/async.md ยง3
 # expect-error: decorator 'traced' awaits what it decorates, which is not supported
 from __future__ import annotations
 

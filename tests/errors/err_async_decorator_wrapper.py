@@ -1,6 +1,6 @@
 # natpy-test: kind=error expect=error error-stage=resolve
 # summary: an `async def` as the wrapper of a decorator
-# exercises: 03-semantics/function-decorators.md ง3, 03-semantics/async.md ง3
+# exercises: 03-semantics/function-decorators.md ยง3, 03-semantics/async.md ยง3
 # expect-error: decorator wrapper 'wrapper' cannot be an 'async def'
 from __future__ import annotations
 
