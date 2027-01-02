@@ -116,6 +116,8 @@ LIBRARY_BUNDLE_E2E_SCRIPTS = [
     # Same shape again: Phases 3e-3g -- arrays, byte sequences, field chains and `while` regions, box guards, loop-safe
     # calls and the allocations removed (tests/cases/refcount_frozen_sequences.py runs the same functions).
     HARNESS_DIR / "test_frozen_sequences_e2e.py",
+    # Same shape again: expressions lowered without an object or a call of their own; each fixture it reads also runs.
+    HARNESS_DIR / "test_direct_lowerings_e2e.py",
     # Codegen-property check of where the `await` of a conditional operand stands (async.md §5).
     HARNESS_DIR / "test_await_in_place_e2e.py",
     # -fnative-numbers across bundle boundaries: no interface or flavor change, each side keeps its own arithmetic.

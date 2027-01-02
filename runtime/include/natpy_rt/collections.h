@@ -14,6 +14,7 @@
 #include <list>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
@@ -1749,22 +1750,6 @@ bool natpy_less(const T& a, const T& b) {
     else natpy_throw_unorderable<T>();
 }
 
-// Keyed comparator: wraps a key-extraction callable and delegates element
-// comparison to PythonLess{} applied to the key values. Used by
-// `list[T].sort[U](key=Callable[[T], U])` when a key function is provided.
-template <typename F>
-struct PythonLessWithKey {
-    F key_fn;
-
-    explicit PythonLessWithKey(F fn) : key_fn(std::move(fn)) {}
-
-    // Two types: a `list[bool]` compares its bits through proxies, and with values.
-    template <typename A, typename B>
-    bool operator()(const A& lhs, const B& rhs) const {
-        return PythonLess{}(key_fn(lhs), key_fn(rhs));
-    }
-};
-
 // `@dataclass`-synthesized `__eq__`/`__hash__`/ordering (classes-inheritance.md §5a) over the
 // fields with `compare=True`, CPython 3.13+'s shape: `==` field by field, `hash()` of the field
 // tuple, and ordering as tuple comparison (the first field that is not `==` decides). A field type
@@ -1898,6 +1883,203 @@ using SetStorage = sgcl::unordered_map<T, natpy_rt_detail::GcSetMarker, PythonHa
 
 #endif
 
+// The items of a list being sorted, out of it until the sort ends, so that a key function or a `__lt__` that reads the
+// list finds it empty, as in CPython. They go back however the sort ends; what the program put there meanwhile goes.
+template <typename Storage>
+class SortedItems {
+public:
+    explicit SortedItems(Storage& home) : home_(home) { items.swap(home_); }
+    SortedItems(const SortedItems&) = delete;
+    SortedItems& operator=(const SortedItems&) = delete;
+    ~SortedItems() { home_.swap(items); }
+    bool home_changed() const noexcept { return home_.capacity() != 0; }
+
+    Storage items;
+
+private:
+    Storage& home_;
+};
+
+// Puts at each `i` the item that is at `from(i)`, a permutation in `n` places it may write over.
+template <typename Storage, typename From>
+void natpy_apply_order(Storage& items, size_t n, From from) {
+    for (size_t i = 0; i < n; ++i) {
+        if (from(i) == i) continue;
+        typename Storage::value_type held(std::move(items[i]));
+        size_t at = i;
+        while (from(at) != i) {
+            const size_t next = from(at);
+            items[at] = std::move(items[next]);
+            from(at) = at;
+            at = next;
+        }
+        items[at] = std::move(held);
+        from(at) = at;
+    }
+}
+
+// Sorts `first..last` by PythonLess of `key_of` each, equal ones staying as they were, in `reverse` too.
+template <typename It, typename KeyOf>
+void natpy_stable_sort(It first, It last, bool reverse, KeyOf key_of) {
+    using T = typename std::iterator_traits<It>::value_type;
+    if (reverse) {
+        std::stable_sort(first, last, [&](const T& x, const T& y) { return PythonLess{}(key_of(y), key_of(x)); });
+    } else {
+        std::stable_sort(first, last, [&](const T& x, const T& y) { return PythonLess{}(key_of(x), key_of(y)); });
+    }
+}
+
+// A stable merge sort of `at[0..n)`, through a `spare` of half the size. It asks `less` for about n log2(n) - n answers, and
+// for about n of a sequence already in order; `std::stable_sort` may compare every pair of a short run.
+template <typename P, typename Less>
+void natpy_merge_sort(P* at, size_t n, P* spare, const Less& less) {
+    if (n <= 6) {
+        for (size_t i = 1; i < n; ++i) {
+            const P held = at[i];
+            size_t j = i;
+            for (; j > 0 && less(held, at[j - 1]); --j) at[j] = at[j - 1];
+            at[j] = held;
+        }
+        return;
+    }
+    const size_t half = n / 2;
+    natpy_merge_sort(at, half, spare, less);
+    natpy_merge_sort(at + half, n - half, spare, less);
+    if (!less(at[half], at[half - 1])) return;
+    std::copy(at, at + half, spare);
+    size_t left = 0, right = half, out = 0;
+    // A loop for each side: a branch, which the processor guesses past to load the next keys, where a choice of one of the
+    // two would wait for every key.
+    while (right < n) {
+        while (!less(at[right], spare[left])) {
+            at[out++] = spare[left++];
+            if (left == half) return;
+        }
+        do at[out++] = at[right++];
+        while (right < n && less(at[right], spare[left]));
+    }
+    std::copy(spare + left, spare + half, at + out);
+}
+
+// Where a sort finds one of its keys, and which it is.
+template <typename K>
+struct SortSlot {
+    const K* slot;
+    size_t at;
+    SortSlot() = default;
+    SortSlot(const K& key, size_t i) noexcept : slot(&key), at(i) {}
+    const K& key() const noexcept { return *slot; }
+};
+#if defined(NATPY_RT_NO_GC)
+// A handle is one pointer, compared from a copy of its bits: one load less for each of its keys.
+template <typename K>
+    requires natpy_is_ref_handle_v<K>
+struct SortSlot<K> {
+    void* bits;
+    size_t at;
+    SortSlot() = default;
+    SortSlot(const K& key, size_t i) noexcept : at(i) { std::memcpy(&bits, static_cast<const void*>(&key), sizeof(bits)); }
+    const K& key() const noexcept { return reinterpret_cast<const K&>(bits); }
+};
+#endif
+
+// Sorts `items` as the values `keys[i]` say. Only slots move while a `__lt__` may run: an exception from one leaves every
+// item where it was.
+template <typename Storage, typename Keys>
+void natpy_sort_by(Storage& items, const Keys& keys, bool reverse) {
+    using Slot = SortSlot<typename Keys::value_type>;
+    const size_t n = items.size();
+    if (n < 2) return;
+    std::vector<Slot> slots(n + n / 2);
+    for (size_t i = 0; i < n; ++i) slots[i] = Slot(keys[i], i);
+    if (reverse) {
+        natpy_merge_sort(slots.data(), n, slots.data() + n,
+                         [](const Slot& x, const Slot& y) { return PythonLess{}(y.key(), x.key()); });
+    } else {
+        natpy_merge_sort(slots.data(), n, slots.data() + n,
+                         [](const Slot& x, const Slot& y) { return PythonLess{}(x.key(), y.key()); });
+    }
+    natpy_apply_order(items, n, [&](size_t i) -> size_t& { return slots[i].at; });
+}
+
+// Sorts `items` by themselves, under the same rule.
+template <typename Storage>
+void natpy_sort_by_itself(Storage& items, bool reverse) {
+    natpy_sort_by(items, items, reverse);
+}
+#if defined(NATPY_RT_NO_GC)
+// The bits of handles can be put back in another order, with no count changed.
+template <typename R>
+void natpy_sort_by_itself(RefListStorage<R>& items, bool reverse) {
+    const size_t n = items.size();
+    if (n < 2) return;
+    std::vector<void*> bits(n + n / 2);
+    std::memcpy(bits.data(), static_cast<const void*>(items.data()), n * sizeof(void*));
+    const auto less = [](void* const& x, void* const& y) {
+        return PythonLess{}(reinterpret_cast<const R&>(x), reinterpret_cast<const R&>(y));
+    };
+    if (reverse) {
+        natpy_merge_sort(bits.data(), n, bits.data() + n, [&](void* const& x, void* const& y) { return less(y, x); });
+    } else {
+        natpy_merge_sort(bits.data(), n, bits.data() + n, less);
+    }
+    std::memcpy(static_cast<void*>(items.data()), bits.data(), n * sizeof(void*));
+}
+#endif
+
+// Numbers and fixed tuples of them: comparing two runs no code of the program's, and moving one costs nothing.
+template <typename T>
+inline constexpr bool natpy_sorts_in_place_v = std::is_arithmetic_v<T>;
+template <typename... Ts>
+inline constexpr bool natpy_sorts_in_place_v<std::tuple<Ts...>> = (natpy_sorts_in_place_v<Ts> && ...);
+
+// `list.sort()`.
+template <typename Storage>
+void natpy_sort_items(Storage& storage, bool reverse) {
+    using T = typename Storage::value_type;
+    if constexpr (natpy_sorts_in_place_v<T>) {
+        natpy_stable_sort(storage.begin(), storage.end(), reverse, [](const T& x) -> const T& { return x; });
+    } else if constexpr (NatpyPythonOrderable<T>) {
+        bool changed;
+        {
+            SortedItems<Storage> sorted(storage);
+            natpy_sort_by_itself(sorted.items, reverse);
+            changed = sorted.home_changed();
+        }
+        if (changed) natpy_throw_value_error("list modified during sort");
+    } else if (storage.size() > 1) {
+        natpy_throw_unorderable<T>();
+    }
+}
+
+// `list.sort(key=...)`: `key` is called once for each item, in order, before anything moves.
+template <typename U, typename Storage, typename Key>
+void natpy_sort_items_by_key(Storage& storage, const Key& key, bool reverse) {
+    bool changed;
+    {
+        SortedItems<Storage> sorted(storage);
+        const size_t n = sorted.items.size();
+        if constexpr (std::is_arithmetic_v<U>) {
+            std::vector<std::pair<U, size_t>> keyed;
+            keyed.reserve(n);
+            for (size_t i = 0; i < n; ++i) keyed.emplace_back(key(sorted.items[i]), i);
+            natpy_stable_sort(keyed.begin(), keyed.end(), reverse, [](const auto& k) { return k.first; });
+            natpy_apply_order(sorted.items, n, [&](size_t i) -> size_t& { return keyed[i].second; });
+        } else {
+            ListStorage<U> keys;
+            keys.reserve(n);
+            for (size_t i = 0; i < n; ++i) keys.push_back(key(sorted.items[i]));
+            if constexpr (NatpyPythonOrderable<U>) {
+                natpy_sort_by(sorted.items, keys, reverse);
+            } else if (n > 1) {
+                natpy_throw_unorderable<U>();
+            }
+        }
+        changed = sorted.home_changed();
+    }
+    if (changed) natpy_throw_value_error("list modified during sort");
+}
+
 // Where an iterator over a `dict` (`D`), its values or its items stands; it keeps the dict alive.
 template <typename D>
 class DictCursor {
@@ -1930,6 +2112,21 @@ void natpy_hashed_reserve(Storage& storage, size_t n) {
 template <typename C>
 Ref<C> natpy_display(std::initializer_list<typename C::natpy_item> items) {
     return natpy_make_ref<C>(items);
+}
+
+// The `str` literals of one display, which `texts()` gives, as objects of the class `S`: one instantiation for all of
+// them. Each is made once, as a literal written by itself is (string.h). A `ListStorage` of them would bring the code that
+// grows one into every object file that has such a display.
+template <typename S, typename Texts>
+const std::vector<Ref<S>>& natpy_literals(Texts texts) {
+    // natpy-state: immutable objects; CPython promises nothing about a literal's identity
+    static const auto* const values = [&] {
+        auto* made = new std::vector<Ref<S>>();
+        made->reserve(texts().size());
+        for (const auto& text : texts()) made->push_back(natpy_make_ref<S>(text));
+        return made;
+    }();
+    return *values;
 }
 
 // Room in a list for the items a comprehension will append, one for each of `[start, stop)`. Only a hint: the loop may

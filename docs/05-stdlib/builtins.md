@@ -159,18 +159,9 @@ Behavioral notes:
   `U = int` is used instead (an
   arbitrary placeholder that trivially satisfies `<`; the `key=None` branch
   never actually touches a `U` value at that instantiation, but the
-  branch's `U`-typed code still has to compile). Internally, `sorted`
-  computes each element's key once up front into a parallel `list[U]`
-  (CPython's own one-`key()`-call-per-element approach, not one per
-  comparison) and runs the same stable insertion sort over both lists in
-  lockstep; `reverse=True` flips the shift condition's operand order rather
-  than reversing the finished ascending list, preserving CPython's
-  stability guarantee (equal-key elements keep their original relative
-  order) in both directions. See `builtins.py`'s own `sorted` body comment
-  for the full trace, including why the guard-clause `if key is None: ...
-  return` shape (rather than `if key is not None: ... else: ...`) is
-  required — this compiler's `if`/`else` narrowing only narrows a no-`else`
-  body that always exits, not an `else` branch (nullability.md §4).
+  branch's `U`-typed code still has to compile). `sorted` copies the
+  items into a list and sorts that ([collections.md §4b](../02-runtime-library/collections.md)): the key is called once
+  per item, in order, before any comparison.
 - **What `sorted`/`list.sort` compare must have a `<`.** With no key (or
   `key=None`) they compare the elements; with one, the key's results only, so
   a `@value_type` record with no ordering sorts fine by a field
@@ -182,13 +173,10 @@ Behavioral notes:
   §8). A key that is `None` only at run time cannot be seen statically: the
   sort then raises CPython's `TypeError` itself, and only once it holds two
   elements to compare (`NatpyPythonOrderable`, collections.h).
-- **`sum` is `Sequence[int] -> int` only**, not generic over `T`: there is no
-  generic "T's zero" mechanism in this compiler for CPython's `sum([]) == 0`
-  (no numeric type-parameter bound, no `T()` default-construction
-  convention); there is no way to synthesize one for a value-typed `T` via
-  this module's own `cast`/`natpy_unbox<T>` special form (`natpy_unbox<T>` takes a
-  `Ref<object>`, not a raw numeric literal) — see `builtins.py`'s own header
-  comment for the full trace.
+- **`sum` is over `int`s or `float`s**, its constraint set; `sum([])` is that type's zero.
+- **A `list` is read without an iterator** by `sum`, `min`, `max`, `any` and `all`. Numbers and strings are read where they lie. The
+  items of any other list are read by index, and its length again before each one, so a `__lt__`, a `__bool__` or a `key`
+  that changes the list has the effect it has in CPython (`natpy_rt/fold.h`).
 - **`any`/`all` take any iterable** and test each element's Python
   truthiness (`natpy_truthy`, which a type-parameter operand of `if`/`not`
   always routes through): `all(["a", ""])` is `False`.
@@ -287,7 +275,8 @@ backing these functions' iteration: `Iterable[T]`/
 `Sized`/`Mapping[K, V]` are themselves ordinary compiled classes declared in
 `natpy_stdlib/builtins.py` (§abc hierarchy near the top of that file), and
 every function in §3 above just writes a plain `for x in items:` (or, for
-`min`/`max`/`iter`/`reversed`, calls `items.__iter__()` directly) — dispatched
+`min`/`max`/`iter`/`reversed`, calls `items.__iter__()` directly), after the branch
+for a `list` in the five that fold — dispatched
 through the general `Iterable[T]`/`Iterator[T]` protocol (control-flow.md §1),
 the same mechanism any user-defined `Iterable[T]` implementer gets, not a
 container-specific fast path.

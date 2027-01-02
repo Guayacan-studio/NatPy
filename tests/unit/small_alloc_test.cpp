@@ -44,7 +44,9 @@ void test_sizes() {
     }
     std::set<unsigned char*> distinct;
     for (const Held& h : held) {
-        NATPY_CHECK(reinterpret_cast<uintptr_t>(h.p) % sa::kGranule == 0);
+        // Above the largest class the system aligns, to 8 bytes only on wasm.
+        const size_t aligned = h.n <= sa::kLargest ? sa::kGranule : size_t{__STDCPP_DEFAULT_NEW_ALIGNMENT__};
+        NATPY_CHECK(reinterpret_cast<uintptr_t>(h.p) % aligned == 0);
         NATPY_CHECK(intact(h));
         distinct.insert(h.p);
         sa::deallocate(h.p, h.n);

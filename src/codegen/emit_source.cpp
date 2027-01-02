@@ -1132,10 +1132,6 @@ public:
     // keeps the old value alive until the full-expression ends (control-flow.md §5, "evaluation order"). Filled by
     // hoist_statement_walrus_targets; an ordinary walrus stays the plain `(name = value)`.
     std::set<const TypedNode*> walrus_hold_nodes_;
-    // Walrus targets of a super().__init__() argument, already computed by the delegating constructor
-    // (emit_delegating_walrus_ctor) and declared under their own name -- the one shape emit_named_expr reads back
-    // rather than assigns.
-    std::set<std::string> walrus_prebound_names_;
     // Generator-method-on-a-temporary-receiver lifetime fix (emit_for's
     // `is_generator_iter` branch): a lazy generator's coroutine frame only
     // actually dereferences its captured `this` on its first `.resume()`
@@ -2823,6 +2819,12 @@ public:
         return bare_reference_inner_type(ResolvedType{base}, own_.dotted_name, &ctx_);
     }
 
+    // Whether an operand of `node` is evaluated ahead of it, which takes a statement.
+    bool evaluates_operands_ahead(const TypedNode& node) {
+        const std::vector<Operand> operands = evaluation_order().operands(node, /*awaits_ahead=*/false);
+        return std::any_of(operands.begin(), operands.end(), [](const Operand& o) { return o.hoist(); });
+    }
+
     // `Base(args)` for the `super().__init__(args)` call of a value type. `Base` is a dataclass, whose constructor takes
     // its fields: a value type cannot override an `__init__` its base declares (modules.md §5).
     std::string value_base_construction(const TypeId& base, const TypedNode& call) {
@@ -2901,7 +2903,8 @@ public:
         // that run still maps onto declaration order one-for-one:
         //   - the scan starts at the body's first statement (a docstring is
         //     transparent, and a `super().__init__(...)` ahead of every field is
-        //     the base's own initializer) and stops for good at the first
+        //     the base's own initializer, unless its arguments must be evaluated
+        //     in order, each in a statement) and stops for good at the first
         //     statement that isn't a hoistable `self.f = expr`;
         //   - each hoisted field must be declared *after* the previously
         //     hoisted one, so init-list order (declaration order) and source
@@ -2926,7 +2929,7 @@ public:
             const TypedNode& stmt = stmts[i];
             if (hoisting && !ci.bases.empty() && base_init.empty() && hoisted_fields.empty() &&
                 is_super_init_call_stmt(stmt) &&
-                !ast_contains_walrus(*stmt.ast) && reads_only_hoisted_self_fields(*stmt.ast, body.receiver_name, {})) {
+                !evaluates_operands_ahead(stmt.children[0]) && !ast_contains_walrus(*stmt.ast) && reads_only_hoisted_self_fields(*stmt.ast, body.receiver_name, {})) {
                 base_init = value_base_construction(ci.bases[0].id, stmt.children[0]);
                 continue;
             }
@@ -3476,7 +3479,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     void begin_function_body(const TypedNode& body_block) {
         natpy::codegen::plan_local_declarations(body_block, local_decl_plan_);
         walrus_assignment_names_.clear();
-        walrus_prebound_names_.clear();
         walrus_hold_nodes_.clear();
         pattern_storage_.clear();
         note_pattern_storage(body_block);
@@ -3704,7 +3706,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         emit_assign_general(out, node, indent);
     }
 
-    // `a, b = x, y` that declares every name on the left: one declaration each.
+    // `a, b = x, y` (or `= [x, y]`) that declares every name on the left: one declaration each.
     bool emit_parallel_declarations(std::ostream& out, const TypedNode& node, int indent) {
         if (node.children.size() != 2 || node.annotations.deferred_borrow_store ||
             node.annotations.assign_value_first) {
@@ -3712,7 +3714,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         const TypedNode& target = node.children[0];
         const TypedNode& value = node.children[1];
-        if (target.kind != TypedNodeKind::TupleExpr || value.kind != TypedNodeKind::TupleExpr ||
+        if (target.kind != TypedNodeKind::TupleExpr ||
+            (value.kind != TypedNodeKind::TupleExpr && value.kind != TypedNodeKind::ListExpr) ||
             display_has_unpack(value) || target.children.size() != value.children.size()) {
             return false;
         }
@@ -4414,7 +4417,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (target_ast->kind() == "Attribute") {
             hoist_receiver(target_node.children[0]);
         } else if (target_ast->kind() == "Subscript") {
-            hoist_receiver(target_node.children[0]);
+            // A region that hoisted the storage reads no receiver (subscript_hoist).
+            if (subscript_hoist(target_node) == nullptr) hoist_receiver(target_node.children[0]);
             // The receiver conversion (box/move/variance -- never a per-dunder overload
             // cast, which only ever applies to a *key*/argument slot) is the same
             // expression re-type-checked, so it is deterministically identical between
@@ -4717,6 +4721,18 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                                  const std::string& elem_cpp_type) {
         if (is_declared(tname)) return resolved_name(tname);
         return elem_cpp_type + " " + tname_cpp;
+    }
+
+    // A loop over the bytes of `source`, a local that holds a `bytes` or a `bytearray`: its first line, and each item in it.
+    // A `bytearray` is read as it is at each step, since the body may resize it.
+    struct PackedLoop {
+        std::string head;
+        std::string item;
+    };
+    static PackedLoop packed_loop(const TypeId& type, const std::string& source) {
+        if (type.name == "bytes") return {"for (const uint8_t __b : " + source + "->natpy_storage()) {\n", "static_cast<int64_t>(__b)"};
+        return {"for (int64_t __li = 0; __li < NatPy::rt::natpy_len(" + source + "); ++__li) {\n",
+                "static_cast<int64_t>(" + source + "->natpy_cdata()[__li])"};
     }
 
     // `for i in range(...):` (Path B decision -- direct compiler-native
@@ -5537,7 +5553,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             hoisted_generator_receiver = true;
             for_indent = indent + 1;
         }
-        std::string iter_text = emit_expr(iter_node);
+        // A cursor's shadows are owned again after the loop, from a list that still holds the items.
+        const bool from_array = fits_array(iter_node) && node.annotations.deferred_owned_locals.empty();
+        std::string iter_text = from_array ? display_array(iter_node) : emit_expr(iter_node);
         // Defensive: only the hoisted Call node above should ever set this,
         // and emit_call always consumes it on read -- but if this loop's
         // iter_node wasn't actually the shape that reads it (e.g. a
@@ -5603,17 +5621,25 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // exactly as in any other loop. Must NOT fire for a generator whose *element* type is a
         // tuple (`for x, y in zip(a, b):`): that yields one tuple per iteration rather than
         // being one (ResolvedType::is_generator is the discriminator).
-        if (is_core_type(iter_node.type, "tuple")) {
-            std::string elem_t = storage_of(node.children[1].type);
-            std::string items = "NatPy::rt::natpy_tuple_items<" + elem_t + ">(" + iter_text + ")";
-            if (is_declared(tname)) {
-                out << ind(indent) << "for (const auto& __e : " << items << ") {\n";
-                out << ind(indent + 1) << resolved_name(tname) << " = __e;\n";
+        // So are the items of a list display, which nothing but the loop ever sees. Each item is read where it lies, and
+        // may be taken from there.
+        if (is_core_type(iter_node.type, "tuple") || from_array) {
+            const std::string elem_t = from_array ? display_slot_types(iter_node).at(0) : storage_of(node.children[1].type);
+            const std::string items =
+                from_array ? iter_text : "NatPy::rt::natpy_tuple_items<" + elem_t + ">(" + iter_text + ")";
+            const bool cursor = fresh_target && node.children[1].annotations.storage == TypedAnnotations::Storage::Borrow;
+            if (!fresh_target || cursor) {
+                out << ind(indent) << "for (const auto& __e : " << items << ") {\n"
+                    << ind(indent + 1)
+                    << (cursor ? bare_reference_inner_type(required(node.children[1].type, "type of a loop variable"),
+                                                           own_.dotted_name, &ctx_) + "* " + tname_cpp + " = __e.get();\n"
+                               : resolved_name(tname) + " = __e;\n");
             } else {
-                out << ind(indent) << "for (" << elem_t << " " << tname_cpp << " : " << items << ") {\n";
+                out << ind(indent) << "for (" << elem_t << "& " << tname_cpp << " : " << items << ") {\n";
             }
             push_scope();
             if (fresh_target) mark_declared(tname);
+            if (cursor) mark_borrowed(tname);
             emit_for_target_bind(out, indent + 1, node, target_ast, tname);
             emit_block_stmts(out, body_block, indent + 1);
             pop_scope();
@@ -5702,6 +5728,20 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 }
             }
             if (block) out << ind(indent - 1) << "}\n";
+            return;
+        }
+        if (is_builtin(iter_node.type, {"bytes", "bytearray"})) {
+            const PackedLoop packed = packed_loop(iter_node.type->id, "__bytes");
+            out << ind(indent) << "{\n";
+            out << ind(indent + 1) << loop_source_decl(iter_node, node.ast, "__bytes") << iter_text << ";\n";
+            out << ind(indent + 1) << packed.head;
+            out << ind(indent + 2) << loop_var_binding(tname, tname_cpp, "int64_t") << " = " << packed.item << ";\n";
+            push_scope();
+            if (fresh_target) mark_declared(tname);
+            emit_block_stmts(out, body_block, indent + 2);
+            pop_scope();
+            out << ind(indent + 1) << "}\n";
+            out << ind(indent) << "}\n";
             return;
         }
         if (is_member_iter) {
@@ -7072,26 +7112,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             case TypedNodeKind::Attribute: {
                 std::string text = node.kind == TypedNodeKind::Attribute ? emit_attribute(node)
                                                                         : emit_name(node);
-                // A walrus target prebound via the delegating-constructor tuple mechanism
-                // (walrus_prebound_names_, emit_constructor's own comment on it) already reads
-                // back its fully-computed, already-narrowed value straight out of the shared
-                // tuple slot -- narrowed_from still records the ORIGINAL declared type of the
-                // name it shadows (e.g. a nullable `Color | None` parameter), which no longer
-                // describes what this substituted expression actually holds, so applying
-                // narrowing it here would double-unwrap an already-unwrapped value (e.g.
-                // `std::get<0>(tuple).value()` on a tuple slot that is plain `Color`, not
-                // `std::optional<Color>`) instead of reading it back as-is.
-                bool is_prebound_walrus = node.kind == TypedNodeKind::Name &&
-                    walrus_prebound_names_.count(node.ast->string_field("id").value_or("")) != 0;
                 lent_.erase(&node);
-                if (!is_prebound_walrus) {
-                    const std::string storage = node.kind == TypedNodeKind::Name ? resolved_name(name_of(node)) : text;
-                    if (std::optional<std::string> pointer = lent_pointer(node, storage)) lent_[&node] = *pointer;
-                }
+                const std::string storage = node.kind == TypedNodeKind::Name ? resolved_name(name_of(node)) : text;
+                if (std::optional<std::string> pointer = lent_pointer(node, storage)) lent_[&node] = *pointer;
                 if (is_borrowed_name(node) && !reads_bare_pointer(node)) {
                     return borrowed_as_handle(node);
                 }
-                if (!is_prebound_walrus && node.annotations.narrowed_from.has_value()) {
+                if (node.annotations.narrowed_from.has_value()) {
                     text = apply_steps(node.annotations.narrowing, nullptr, node.annotations.narrowed_from, text, stored_in_place(node));
                 }
                 return text;
@@ -7263,34 +7290,22 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         for (const TypedNode& c : node.children) collect_walrus_holds_scan(c, walruses, reads);
     }
 
-    // `(name := value)`. Two shapes are lowered:
-    //   - an ordinary statement's walrus (flagged by hoist_statement_walrus_targets right before the statement is
-    //     emitted): a genuine C++ assignment expression, `(name = value)` -- unwrapped when `name` is deferred
-    //     storage (Scope::deferred) -- so this node both performs the side effect and evaluates to the assigned
-    //     value at its own textual position, exactly like Python's walrus and composable the same way (inside a
-    //     Compare, a BoolOp operand, a nested NamedExpr's own value, ...).
-    //   - a walrus inside a super().__init__() argument (walrus_prebound_names_): the delegating-constructor
-    //     mechanism already computed its value exactly once and declared it under the target's own name, so this
-    //     just reads it back.
-    //   - Anywhere else (a walrus reachable only through a codegen path that never flags it): fail loudly at
-    //     compile time rather than silently read a stale value.
+    // `(name := value)`: a C++ assignment expression, `(name = value)` -- unwrapped when `name` is deferred storage
+    // (Scope::deferred) -- so it assigns and has the value at its own place in the statement, which
+    // hoist_statement_walrus_targets prepared.
     std::string emit_named_expr(const TypedNode& node) {
         const std::string target = walrus_target(node);
-        if (walrus_assignment_names_.count(target) != 0) {
-            std::string value_text = emit_stored_value_expr(node.children[0]);
-            std::string assigned =
-                walrus_hold_nodes_.count(&node) != 0
-                    ? "NatPy::rt::natpy_walrus_rebind(" + resolved_name(target) + ", " + value_text + ")"
-                    : "(" + resolved_name(target) + " = " + value_text + ")";
-            std::optional<DeferredStorage> storage = deferred_storage(target);
-            if (!storage.has_value()) {
-                // A `T | None` target assigned a plain `T`: the expression has the value's type.
-                return node.annotations.walrus_unwrap ? "NatPy::rt::natpy_unwrap(" + assigned + ")" : assigned;
-            }
-            return assigned + (*storage == DeferredStorage::NullableRef ? ".unwrap()" : ".value()");
+        if (walrus_assignment_names_.count(target) == 0) broken_invariant("place for the walrus target", target);
+        std::string value_text = emit_stored_value_expr(node.children[0]);
+        std::string assigned = walrus_hold_nodes_.count(&node) != 0
+                                   ? "NatPy::rt::natpy_walrus_rebind(" + resolved_name(target) + ", " + value_text + ")"
+                                   : "(" + resolved_name(target) + " = " + value_text + ")";
+        std::optional<DeferredStorage> storage = deferred_storage(target);
+        if (!storage.has_value()) {
+            // A `T | None` target assigned a plain `T`: the expression has the value's type.
+            return node.annotations.walrus_unwrap ? "NatPy::rt::natpy_unwrap(" + assigned + ")" : assigned;
         }
-        if (walrus_prebound_names_.count(target) == 0) broken_invariant("place for the walrus target", target);
-        return local_value_text(target);
+        return assigned + (*storage == DeferredStorage::NullableRef ? ".unwrap()" : ".value()");
     }
 
     std::string emit_constant(const TypedNode& node) {
@@ -8377,6 +8392,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     if (additive) return call("i" + name(), plain_int_literal(lhs), plain_int_literal(rhs));
                     return "(NatPy::rt::natpy_py_int_shift{static_cast<int64_t>(" + lhs + ")} " + binop_symbol(op) + " " +
                            rhs + ")";
+                }
+                if (const std::optional<int64_t> exp = literal_int_index(*r.ast); op == "Pow" && (exp == 2 || exp == 3)) {
+                    return "NatPy::rt::natpy_int_power<" + std::to_string(*exp) + ">(static_cast<int64_t>(" + lhs + "))";
                 }
                 if (op == "Pow") return call("int_pow", "static_cast<int64_t>(" + lhs + ")", "static_cast<int64_t>(" + rhs + ")");
                 return call("i" + name(), plain_int_literal(lhs), plain_int_literal(rhs));
@@ -10826,18 +10844,6 @@ private:
         }
         std::string list_t = qualified_generic_class_name("list", ctx_) + "<" + elem_cpp + ">";
         if (node.annotations.enum_class_builtin_call == TypedAnnotations::EnumClassBuiltinCall::Sorted) {
-            // Deliberately NOT built as materialize-into-`list[T]`-then-`->sort(...)`, unlike
-            // List/Reversed just below: `list[T].sort`'s compiled body (natpy_stdlib/builtins.py)
-            // is a runtime `if (key) {...} else {std::stable_sort(..., PythonLess{})}` -- BOTH
-            // branches get instantiated (and so must compile) regardless of which one actually
-            // runs, so it requires `T` to support the *default* comparator even when a key is
-            // always given and makes that branch dead code. Every enum's compiled struct EXCEPT
-            // IntEnum's own has no such default `<` (confirmed with a real build: even
-            // `enum_class_iteration__Shade`, a StrEnum, fails to compile through `list[T].sort()`
-            // this way) -- so this call shape sorts directly instead, via `std::stable_sort` +
-            // `NatPy::rt::PythonLessWithKey` (the exact comparator `list[T].sort`'s own `if (key)`
-            // branch already uses), which only ever needs the KEY's result type to be comparable,
-            // never `T` itself.
             size_t next_child = 1;
             std::string key_lambda;
             std::string key_ret_cpp;
@@ -10859,27 +10865,22 @@ private:
                         ? required(key_node.children.back().type, "type of a sort key")
                         : classify_nested_type_id(required(key_node.type, "type of a sort key").id.args.back(), ctx_);
                 key_ret_cpp = storage_of(ret);
-            } else {
-                // The members' own `<`. A plain Enum has none in Python, whose sorted() raises TypeError; S5 accepts it.
-                key_lambda = "[](const " + elem_cpp + "& __e) { return __e; }";
-                key_ret_cpp = elem_cpp;
             }
-            std::string fn_t = "NatPy::rt::Function<" + key_ret_cpp + "(" + elem_cpp + ")>";
-            std::string reverse_text =
-                node.annotations.enum_class_sorted_has_reverse ? emit_expr(node.children[next_child++]) : "";
-            std::ostringstream out;
-            out << "[&] { " << "std::array<" << elem_cpp << ", "
-                << members.size() << "> __natpy_enum_members = {" << enum_members_text(*eci);
-            out << "}; std::stable_sort(__natpy_enum_members.begin(), __natpy_enum_members.end(), "
-                << "NatPy::rt::PythonLessWithKey<" << fn_t << ">(" << fn_t << "(" << key_lambda << ")));";
-            if (node.annotations.enum_class_sorted_has_reverse) {
-                out << " if (" << reverse_text << ") { std::reverse(__natpy_enum_members.begin(), "
-                    << "__natpy_enum_members.end()); }";
-            }
-            out << " auto __natpy_enum_list = NatPy::rt::natpy_make_ref<" << list_t << ">(); "
-                << "for (const auto& __e : __natpy_enum_members) { __natpy_enum_list->append(__e); } "
-                << "return __natpy_enum_list; }()";
-            return out.str();
+            // The members' own `<` without a key. A plain Enum has none in Python, whose sorted() raises TypeError; S5
+            // accepts it.
+            const bool has_key = node.annotations.enum_class_sorted_has_key;
+            const std::string reverse_text =
+                node.annotations.enum_class_sorted_has_reverse ? emit_expr(node.children[next_child]) : "false";
+            const std::string members_list =
+                "NatPy::rt::natpy_display<" + list_t + ">({" + enum_members_text(*eci) + "})";
+            const std::string sorted = qualified_generic_class_name("sorted", ctx_) + "<" + elem_cpp;
+            if (!has_key) return sorted + ">(" + members_list + ", {}, " + reverse_text + ")";
+            const std::string key_text =
+                "NatPy::rt::Function<" + key_ret_cpp + "(" + elem_cpp + ")>(" + key_lambda + ")";
+            const std::string call = sorted + ", " + key_ret_cpp + ">(" + members_list + ", ";
+            if (!node.annotations.enum_class_sorted_has_reverse) return call + key_text + ")";
+            // The key is evaluated before the direction, which C++ leaves open for two arguments.
+            return "[&] { const auto __key = " + key_text + "; return " + call + "__key, " + reverse_text + "); }()";
         }
         bool reverse_order = node.annotations.enum_class_builtin_call == TypedAnnotations::EnumClassBuiltinCall::Reversed;
         std::ostringstream out;
@@ -11206,6 +11207,7 @@ private:
             return emit_stdlib_intrinsic_call(node, by_ast);
         }
         if (std::optional<std::string> fused = emit_fused_comprehension(node, by_ast)) return *fused;
+        if (std::optional<std::string> folded = emit_folded_display(node, by_ast)) return *folded;
 
         bool has_receiver = node.annotations.call_binding.has_value() && node.annotations.call_binding->has_receiver;
         std::string receiver_text;
@@ -11741,6 +11743,7 @@ private:
                 // not in the ref_map rename table, so spelled literally)
                 // `__len__()` exists on its vtable.
                 bool arg_has_raw_len = is_builtin(arg_type, {"list", "dict", "set", "frozenset", "str"});
+                if (fits_array(node.children[0])) return "static_cast<int64_t>(" + display_array(node.children[0]) + ".size())";
                 if (!arg_has_raw_len) return "static_cast<int64_t>(" + emit_member_prefix(node.children[0]) + "__len__())";
                 const std::string arg = emit_expr(node.children[0]);
                 return "NatPy::rt::natpy_len(" + object_of(node.children[0], arg) + ")";
@@ -12238,53 +12241,14 @@ private:
                     synthesized_init.params = ctor_param_types(*base_ci);
                     base_method = &synthesized_init;
                 }
-                // A walrus (`:=`) embedded in one of this call's own
-                // arguments, whose target another of this same call's
-                // arguments reads back (e.g.
-                // `super().__init__(padding=padding, children=[outline :=
-                // Panel(...)])`, read again by a later positional argument),
-                // is not safe left inline: unlike Python's own left-to-right
-                // argument evaluation, C++ gives no ordering guarantee
-                // between one call's own arguments (only within each one),
-                // so a later argument's read can run before an earlier
-                // argument's embedded assignment does. Hoisted here into its
-                // own preceding statement, ahead of computing the call text
-                // below -- render_bound_args's own emit_expr calls, reaching
-                // the very same NamedExpr node, see walrus_prebound_names_
-                // already covering it and emit a bare read instead of
-                // re-assigning (emit_named_expr's own comment). Skipped
-                // whenever this call embeds no walrus at all, the
-                // overwhelming common case.
-                std::vector<const TypedNode*> embedded_walruses;
-                for (size_t i = 1; i < node.children.size(); ++i) {
-                    collect_embedded_named_exprs(node.children[i], embedded_walruses);
-                }
-                std::string hoist_prefix;
-                std::vector<std::string> hoisted_targets;
-                for (const TypedNode* ne : embedded_walruses) {
-                    const std::string target = walrus_target(*ne);
-                    walrus_assignment_names_.erase(target);
-                    std::string value_text = emit_expr(ne->children[0]);
-                    hoist_prefix += resolved_name(target) + " = " + value_text + "; ";
-                    walrus_prebound_names_.insert(target);
-                    hoisted_targets.push_back(target);
-                }
                 if (unbound_call && is_value_class(base_ci)) base_type_text.clear();
                 const std::string qualifier = receiver_prefix + (base_type_text.empty() ? "" : base_type_text + "::");
-                std::string call_text;
                 if (attr == "__init__" && base_takes_exception_args) {
-                    call_text = qualifier + "__init__(" + exception_args_expr(node.children, 1) + ")";
-                } else {
-                    // A base that inherits only `object`'s `__init__` declares none.
-                    call_text = qualifier + cpp_name + "(" +
-                                (base_method == nullptr ? "" : method_args(node, by_ast, *base_method, *base_ci, super_id)) + ")";
+                    return qualifier + "__init__(" + exception_args_expr(node.children, 1) + ")";
                 }
-                for (const std::string& target : hoisted_targets) {
-                    walrus_prebound_names_.erase(target);
-                    walrus_assignment_names_.insert(target);  // the statement's own (note_walrus_targets)
-                }
-                if (hoist_prefix.empty()) return call_text;
-                return "[&]() { " + hoist_prefix + call_text + "; }()";
+                // A base that inherits only `object`'s `__init__` declares none.
+                return qualifier + cpp_name + "(" +
+                       (base_method == nullptr ? "" : method_args(node, by_ast, *base_method, *base_ci, super_id)) + ")";
             }
 
             // math.trunc(obj)/math.floor(obj)/math.ceil(obj) on a user-
@@ -12797,6 +12761,44 @@ private:
         });
     }
 
+    // Whether `node` is a list display whose items, where one expression or loop is all that reads them, go in an array
+    // instead of a list. An array of more would take a large part of a stack frame, and an `await` among them may need a
+    // coroutine of its own, whose result is the list.
+    static bool fits_array(const TypedNode& node) {
+        return node.kind == TypedNodeKind::ListExpr && !node.children.empty() && node.children.size() <= 64 &&
+               !display_has_unpack(node) && !contains_await(node);
+    }
+
+    // Its items, evaluated in order.
+    std::string display_array(const TypedNode& node) {
+        return with_prelude(node, [&] {
+            const std::string elem = display_slot_types(node).at(0);
+            std::vector<std::string> items;
+            for (const TypedNode& c : node.children) items.push_back(emit_literal_element(c, elem));
+            return "std::array<" + elem + ", " + std::to_string(items.size()) + ">{" + comma_list(items) + "}";
+        });
+    }
+
+    // `sum`, `min`, `max`, `any` or `all` of a list display alone: a fold of an array (control-flow.md §4a).
+    std::optional<std::string> emit_folded_display(const TypedNode& node,
+                                                   const std::map<const AstNode*, const TypedNode*>& by_ast) {
+        static const std::map<std::string, std::string> kFolds = {{"builtins::sum", "sum_of("},
+                                                                  {"builtins::min", "best_of<false>("},
+                                                                  {"builtins::max", "best_of<true>("},
+                                                                  {"builtins::any", "one_is<true>("},
+                                                                  {"builtins::all", "one_is<false>("}};
+        if (!node.annotations.callee.has_value() || !node.annotations.call_binding.has_value()) return std::nullopt;
+        const auto fold = kFolds.find(node.annotations.callee->key);
+        if (fold == kFolds.end()) return std::nullopt;
+        const std::vector<const AstNode*>& args = node.annotations.call_binding->args_in_param_order;
+        const TypedNode& display = typed_argument(by_ast, args.at(0));
+        if (!fits_array(display) || std::any_of(args.begin() + 1, args.end(), [](const AstNode* a) { return a != nullptr; })) {
+            return std::nullopt;
+        }
+        return (fold->first == "builtins::all" ? "!NatPy::rt::natpy_" : "NatPy::rt::natpy_") + fold->second +
+               display_array(display) + ")";
+    }
+
     // With `repeat`, the non-empty literal `node` times that count (repeats_list_literal).
     std::string emit_list_literal(const TypedNode& node, const TypedNode* repeat = nullptr) {
         const std::string elem = display_slot_types(node).at(0);
@@ -12813,9 +12815,32 @@ private:
                    comma_list(items) + "}, static_cast<int64_t>(" + emit_expr(*repeat) + ")}.make()";
         }
         if (display_has_unpack(node)) return emit_unpacking_display(node, list_t, "append", elem);
+        if (literal_column(node, 0, node.children.size(), elem)) {
+            return "NatPy::rt::natpy_make_ref<" + list_t + ">(" + literal_table(node, 0, node.children.size()) + ")";
+        }
         std::vector<std::string> items;
         for (const TypedNode& c : node.children) items.push_back(emit_literal_element(c, elem));
         return "NatPy::rt::natpy_display<" + list_t + ">({" + comma_list(items) + "})";
+    }
+
+    // Whether `n` children of a display from `first` on, stored in slots of C++ type `slot`, are `str` literals, and so many
+    // that they are written as one table: `"..."_s` is an instantiation of its own for each (strings.md §2).
+    bool literal_column(const TypedNode& display, size_t first, size_t n, const std::string& slot) {
+        const auto at = display.children.begin() + static_cast<std::ptrdiff_t>(first);
+        return n >= 16 && slot == "NatPy::rt::Ref<" + render_imported_name("builtins", "str") + ">" &&
+               std::all_of(at, at + static_cast<std::ptrdiff_t>(n),
+                           [](const TypedNode& c) { return c.kind == TypedNodeKind::Constant; });
+    }
+
+    // That table, as the array of the `str` objects they denote.
+    std::string literal_table(const TypedNode& display, size_t first, size_t n) {
+        std::string texts;
+        for (size_t i = first; i < first + n; ++i) {
+            texts += (i == first ? "" : ",\n" + ind(1)) + render_static_str_literal(display.children[i].ast->get("value")->as_string());
+        }
+        return "NatPy::rt::natpy_literals<" + render_imported_name("builtins", "str") +
+               ">([] {\n" + ind(1) + "static constexpr NatPy::rt::StaticStr __texts[] = {\n" + ind(1) + texts + "};\n" + ind(1) +
+               "return std::span(__texts);\n})";
     }
 
     std::string emit_dict_literal(const TypedNode& node) {
@@ -12832,6 +12857,24 @@ private:
         std::string dict_t = qualified_generic_class_name("dict", ctx_) + "<" + key_t + ", " + val_t + ">";
         if (n == 0) return "NatPy::rt::natpy_make_init<" + dict_t + ">()";
         if (display_has_unpack(node)) return emit_unpacking_dict_display(node, dict_t, key_t, val_t);
+        if (literal_column(node, 0, n, key_t) || literal_column(node, n, n, val_t)) {
+            return filled(node, dict_t, [&](std::ostream& out, const std::string& result) {
+                // The literals of one column have no effects, so the other may be evaluated by itself.
+                auto column = [&](const char* name, size_t first, const std::string& slot) {
+                    if (literal_column(node, first, n, slot)) {
+                        out << "const auto& " << name << " = " << literal_table(node, first, n) << ";\n";
+                        return;
+                    }
+                    std::vector<std::string> items;
+                    for (size_t i = first; i < first + n; ++i) items.push_back(emit_literal_element(node.children[i], slot));
+                    out << "const " << slot << " " << name << "[] = {" << comma_list(items) << "};\n";
+                };
+                out << "{\n" << result << "->natpy_reserve(" << n << ");\n";
+                column("__keys", 0, key_t);
+                column("__values", n, val_t);
+                out << "for (size_t __i = 0; __i < " << n << "; ++__i) " << result << "->setitem(__keys[__i], __values[__i]);\n}\n";
+            });
+        }
         std::vector<std::string> entries;
         for (size_t i = 0; i < n; ++i) {
             entries.push_back("{" + emit_literal_element(node.children[i], key_t) + ", " +
@@ -12905,6 +12948,12 @@ private:
         // `SetCollection<T>` RT storage type.
         std::string set_t = qualified_generic_class_name("set", ctx_) + "<" + elem + ">";
         if (display_has_unpack(node)) return emit_unpacking_display(node, set_t, "add", elem);
+        if (literal_column(node, 0, node.children.size(), elem)) {
+            return filled(node, set_t, [&](std::ostream& out, const std::string& result) {
+                out << "for (const auto& __text : " << literal_table(node, 0, node.children.size()) << ") " << result
+                    << "->add(__text);\n";
+            });
+        }
         std::vector<std::string> items;
         for (const TypedNode& c : node.children) items.push_back(emit_literal_element(c, elem));
         return "NatPy::rt::natpy_display<" + set_t + ">({" + comma_list(items) + "})";
@@ -13137,6 +13186,19 @@ private:
                 out << ind(indent) << "for (" << (by_ref ? "const " : "") << elem_cpp_type << (by_ref ? "& " : " ")
                     << tname_cpp << " : *" << source << ") {\n";
             }
+            emit_body(out, indent + 1);
+            out << ind(indent) << "}\n";
+            if (held) out << ind(indent - 1) << "}\n";
+            return;
+        }
+        if (is_builtin(iter_typed.type, {"bytes", "bytearray"})) {
+            const std::string source = hold_source(iter_typed, "__bytes");
+            if (reserve_into != nullptr) {
+                out << ind(indent) << "NatPy::rt::natpy_reserve_items(*" << reserve_into << ", 0, NatPy::rt::natpy_len("
+                    << source << "));\n";
+            }
+            const PackedLoop packed = packed_loop(iter_typed.type->id, source);
+            out << ind(indent) << packed.head << ind(indent + 1) << "int64_t " << tname_cpp << " = " << packed.item << ";\n";
             emit_body(out, indent + 1);
             out << ind(indent) << "}\n";
             if (held) out << ind(indent - 1) << "}\n";

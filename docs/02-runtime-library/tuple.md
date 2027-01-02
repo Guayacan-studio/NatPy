@@ -137,7 +137,7 @@ there. Two tuples of one length join slot by slot ([collections.md §10](collect
 
 | Operation | Lowering (`natpy_rt/tuple.h`) | Type |
 |---|---|---|
-| `for x in t:` / `[... for x in t]` | `for (T x : natpy_tuple_items<T>(t))` — the converted slots as a `std::array` | join `T` |
+| `for x in t:` / `[... for x in t]` | `for (T& x : natpy_tuple_items<T>(t))` — the converted slots as a `std::array` | join `T` |
 | `t[i]`, `i` known only at runtime | `natpy_tuple_getitem<T>(t, i)` (CPython's normalization, `IndexError: tuple index out of range`); a tuple of up to 8 slots selects the one slot by a compare chain the optimizer inlines (no indirect call), a larger one by a per-slot table of converting accessors — either way no copy of the whole tuple and no reference-count traffic on the slots not read. A homogeneous constexpr `Final` tuple is read through its array companion instead (below) | join `T` |
 | `t[a:b:c]`, literal bounds | the fixed tuple of the slots taken, `std::make_tuple(std::get<I>(t)...)` | `tuple[...]` |
 | `t[a:b]`, a runtime bound | `tuple[T, ...]` (§6) conversion, then its own slicing | `tuple[T, ...]` |

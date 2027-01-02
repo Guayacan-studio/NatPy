@@ -65,6 +65,8 @@ Consequences:
 - Code that is only accidentally correct because the GIL made a `+=`, a
   `list.append`, or a `dict` update effectively atomic is a genuine data
   race under NatPy. Guard shared mutable state with a `Lock`.
+- Under the default backend a `__del__` runs on the collector's thread, in a program that starts none too. What it shares
+  with the program needs an `RLock` ([dunder-methods.md §1](dunder-methods.md), "Which thread runs it").
 - CPU-bound multithreaded code scales across cores, which CPython's cannot.
 - Every fixture in `tests/cases/threading_wave6.py` that asserts an exact
   result across threads does so through a `Lock`; the CPython oracle

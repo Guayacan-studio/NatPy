@@ -80,13 +80,13 @@ The design is two-tiered:
   place that still raises `StopIteration`, when asked for an element an exhausted iterator does not have: see
   dunder-methods.md §8.)
   `str`/`bytes`/`bytearray` (alongside `list[T]`'s own fast path above) are
-  a third, direct fast-path case: each is a real stdlib class (module
-  `builtins`) whose class-body `__emit_cpp__` block declares its own
-  internal member `begin()`/`end()` pair — `str`'s `CharIterator` yields
-  `Ref<builtins::str>` per codepoint; `bytes`/`bytearray` iterate their
-  `std::vector<uint8_t>` field, yielding `uint8_t` — so codegen dereferences
-  the `Ref` and range-fors over those members, with no `.__iter__()` call
-  and no hand-written RT type in sight. `dict`/`set`/`frozenset` are not in
+  a third, direct fast-path case, with no `.__iter__()` call: each is a real
+  stdlib class (module `builtins`) that codegen reads by itself. `str` has its
+  own internal member `begin()`/`end()` pair, whose `CharIterator` yields
+  `Ref<builtins::str>` per codepoint. A `bytes` never changes, so the loop
+  range-fors over its `std::vector<uint8_t>` field (`natpy_storage()`); a
+  `bytearray`, which the body may resize, is read by index, its length again
+  before each byte, as a `list` is (`packed_loop`, in comprehensions too). `dict`/`set`/`frozenset` are not in
   this category: they are real stdlib classes with genuine `__iter__`
   methods and route through the general/abstract protocol case above.
   An *ordinary* generator call (§3's coroutine lowering) is a fourth,
@@ -861,6 +861,19 @@ for (const rt::Ref<Order>& o : *orders) {
   (`hold_before_items`). What the iterable only reads (`self.items`, `range(self.n)`) is held in a local where one of
   those arguments has effects, so the loop runs over what was there before them. A list display is evaluated whole first.
 - `sep.join(...)` appends to one buffer; an f-string element is added piece by piece, never built as a `str`.
+
+**Displays.** A list display whose items one expression or loop uses up builds no list either, whatever its items are
+(`fits_array`: up to 64 of them, none starred nor awaited). They are evaluated in order, all before the first use, into a
+`std::array` nothing else can reach, so the loop reads each where it lies:
+
+```cpp
+for (int64_t& t : std::array<int64_t, 3>{a, b, INT64_C(7)}) { ... }          // for t in [a, b, 7]:
+int64_t n = rt::natpy_sum_of(std::array<int64_t, 2>{a, b});                  // n = sum([a, b])
+```
+
+- `for t in [...]` (not a comprehension's clause), and `sum`, `min`, `max`, `any`, `all` of a display alone, with no
+  `key`, `default` or start (`natpy_rt/fold.h`), and `len`.
+- `x, y = [a, b]` that declares both names is one declaration each, as `x, y = a, b` is.
 
 The callee must be the builtin itself, not a name that shadows it.
 

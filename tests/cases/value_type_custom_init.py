@@ -163,6 +163,17 @@ class SuperInBranch(Base):
             super().__init__(0)
 
 
+def noted(x: int, seen: list[int]) -> int:
+    seen.append(x)
+    return x
+
+
+@value_type
+class SuperInOrder(Base):
+    def __init__(self, seen: list[int]) -> None:
+        super().__init__(noted(1, seen), float(noted(2, seen)), noted(3, seen))
+
+
 @value_type
 class NoSuper(Base):
     def __init__(self, a: int) -> None:
@@ -181,6 +192,9 @@ def test_super_init() -> None:
     t = SuperLate(1, q=7)
     assert (t.a, t.b, t.c, t.n, t.k) == (15, 3.5, 15, 1, 19)
     assert SuperInBranch(3).d == "big" and SuperInBranch(1).a == 0
+    seen: list[int] = []
+    v = SuperInOrder(seen)
+    assert seen == [1, 2, 3] and (v.a, v.b, v.c) == (1, 2.0, 3)
     u = NoSuper(9)
     assert (u.a, u.b, u.c, u.d, u.e, u.o) == (9, 1.5, 4, "z", [1], "o")
 

@@ -197,7 +197,7 @@ trade-off, so it is worth stating precisely:
   always; equality is only possible when every codepoint is exactly one
   byte, i.e. the whole string is ASCII.
 - **Indexing/slicing a pure-ASCII string is O(1)**: codepoint index == byte
-  index (`is_ascii()`'s invariant), so `getitem_storage`/slicing index
+  index (`is_ascii()`'s invariant), so `codepoint_at`/slicing index
   straight into `data_` with no decode.
 - **Indexing/slicing a non-ASCII string is O(1) amortized, after a one-time O(n) index build.**
   A codepoint index maps to a byte offset through `byte_offset()`: the first lookup on a
@@ -224,6 +224,12 @@ trade-off, so it is worth stating precisely:
   200k-codepoint string indexed and sliced 200k times) and `tests/unit/string_storage_test.cpp`
   (the 255/256-codepoint boundary, stride boundaries, invalid and truncated UTF-8, concurrent first
   access).
+- **A string of one byte is shared.** `s[i]`, `for c in s` (and every other iteration of a string), a slice or a piece of a
+  `split`, `strip` or `partition` that comes to one byte, `chr(n)` and `str(n)` of a one-digit `int` give the thread
+  the same object each time (`str::natpy_character`). The 256 of them are made together the first time a thread asks for one,
+  and never destroyed (`str::_natpy_byte`, defined once, in `builtins`' own `.cpp`). There are up to 16 tables, which threads
+  take in turn: threads that shared a string would contend for its reference count. Programs must not rely on any of it: the
+  identity of equal strings is unspecified.
 - Methods written over slices (`find`, `rfind`, `count`, `replace`, ...) are O(n * m) by
   construction -- one slice per candidate position -- whatever the encoding; prefer
   `in`/`split`/`startswith` where they fit.
@@ -251,19 +257,13 @@ public:
     // 1 byte); see the complexity contract above.
     bool is_ascii() const noexcept { return ncodepoints_ == data_.size(); }
 
-    // __getitem__(self, index: int) -> str — single codepoint, returned as
-    // a fresh string (str has no scalar "char" type). O(1) on ASCII text
+    // __getitem__(self, index: int) -> str — the bytes of a single codepoint
+    // (str has no scalar "char" type). O(1) on ASCII text
     // (codepoint index == byte index); otherwise byte_offset(): a checkpoint
     // table lookup plus a walk of fewer than 64 codepoints.
-    StringStorage getitem_storage(int64_t index) const {
-        size_t n = length();
-        size_t safe_idx = natpy_normalize_and_check_index(index, n);
-        if (is_ascii()) {
-            return StringStorage(data_.substr(safe_idx, 1), 1);
-        }
-        size_t off = byte_offset(safe_idx);
-        size_t cp_len = utf8_codepoint_length(static_cast<unsigned char>(data_[off]));
-        return StringStorage(data_.substr(off, cp_len), 1);
+    std::string_view codepoint_at(int64_t index) const {
+        const size_t at = byte_offset(natpy_normalize_and_check_index(index, length(), "string index out of range"));
+        return bytes().substr(at, utf8_codepoint_length(static_cast<unsigned char>(data_[at])));
     }
 
     // __getitem__(self, index: slice) -> str — reuses the same
@@ -403,7 +403,11 @@ NatPy::rt::StaticStr{"caf\303\251", 5, 4}
   in CPython: a literal is written `"paid"_s`, whose operator (`natpy_rt/string.h`)
   returns it from a function-local static that nothing destroys (equal literals of
   an image share it). A literal longer than 48 bytes has a static of its own at the
-  place it is written (`natpy_long_literal`).
+  place it is written (`natpy_long_literal`). A list or set display of 16 or more
+  literals, and a dict display of as many literal keys or values, writes them as one
+  constant table (`natpy_literals`), from which the container is filled: each
+  `"..."_s` is a template instantiation, about 2.5 ms of compile time and
+  2 KB of object code at `-O3`. The objects are made once all the same.
   `bytes` literals are shared the same way.
 
 **Escaping rule**, normative: every byte `< 0x20`, `0x7f`, or `>= 0x80` (when

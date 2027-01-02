@@ -100,6 +100,20 @@ def sort_maybe_keyed(items: list[P], key: Callable[[P], float] | None) -> str:
     return "sorted"
 
 
+def sort_by[K](items: list[P], key: Callable[[P], K]) -> str:
+    try:
+        items.sort(key=key)
+    except TypeError as e:
+        return str(e)
+    return "sorted"
+
+
+def test_keys_without_an_order() -> None:
+    assert sort_by(sample(), by_y) == "sorted"
+    assert sort_by(sample(), lambda p: p) == "'<' not supported between instances of 'P' and 'P'"
+    assert sort_by([P(1.0, 1.0, 0)], lambda p: p) == "sorted"
+
+
 def test_runtime_none_key_raises_type_error() -> None:
     assert sort_maybe_keyed(sample(), by_y) == "sorted"
     assert sort_maybe_keyed(sample(), None) == "'<' not supported between instances of 'P' and 'P'"
@@ -115,4 +129,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_sorted_with_key, test_sorted_with_key.__name__)
     registry.add_test_method(test_sort_orderable_value_types_without_key,
                              test_sort_orderable_value_types_without_key.__name__)
+    registry.add_test_method(test_keys_without_an_order, test_keys_without_an_order.__name__)
     registry.add_test_method(test_runtime_none_key_raises_type_error, test_runtime_none_key_raises_type_error.__name__)

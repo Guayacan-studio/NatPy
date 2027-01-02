@@ -196,13 +196,13 @@ void test_resize_reserve_and_algorithms() {
 // A repetition the system refuses counts no reference: the list and its objects are as before.
 void test_refused_repetition() {
     {
-        const size_t too_many = (size_t{1} << 45) - 1;
         Storage pair;
         pair.push_back(item(1));
         pair.push_back(item(2));
         Storage one;
         one.push_back(item(3));
         for (Storage* source : {&pair, &one}) {
+            const size_t too_many = PTRDIFF_MAX / sizeof(void*) / source->size() - 2;
             bool refused = false;
             try {
                 NatPy::rt::natpy_append_repeated(*source, *source, too_many);
@@ -216,6 +216,18 @@ void test_refused_repetition() {
         NatPy::rt::natpy_append_repeated(pair, pair, 2);
         NATPY_CHECK(values(pair) == (std::vector<int>{1, 2, 1, 2, 1, 2}));
     }
+    NATPY_CHECK_EQ(live, 0);
+}
+
+// A release leaves nothing for later, however much only it kept alive.
+void test_nothing_is_freed_later() {
+    Storage s;
+    for (int i = 0; i < 100000; ++i) s.push_back(item(i));
+    Storage shared;
+    shared.push_back(s[7]);
+    s = Storage();
+    NATPY_CHECK_EQ(live, 1);
+    shared.pop_back();
     NATPY_CHECK_EQ(live, 0);
 }
 
@@ -285,6 +297,7 @@ void test_buffer_address() {
 
 int main() {
     ref_list_storage_test::test_vector_interface();
+    ref_list_storage_test::test_nothing_is_freed_later();
     ref_list_storage_test::test_push_insert_erase();
     ref_list_storage_test::test_self_range_insert_and_copies();
     ref_list_storage_test::test_resize_reserve_and_algorithms();

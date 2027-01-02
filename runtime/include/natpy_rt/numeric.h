@@ -399,9 +399,12 @@ inline double natpy_fmod(double a, double b) {
     return m;
 }
 
-// `a * b` on int64_t, reporting overflow instead of invoking C++ UB; portable to MSVC (no
-// `__builtin_mul_overflow` there).
+// `a * b` on int64_t into `*out`, which is unspecified when the answer is that it overflows. Only MSVC, which has no
+// builtin for it, needs the division.
 inline bool natpy_mul_overflows(int64_t a, int64_t b, int64_t* out) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_mul_overflow(a, b, out);
+#else
     if (a == 0 || b == 0) {
         *out = 0;
         return false;
@@ -410,6 +413,7 @@ inline bool natpy_mul_overflows(int64_t a, int64_t b, int64_t* out) noexcept {
     if ((a == -1 && b == INT64_MIN) || (b == -1 && a == INT64_MIN) || r / b != a) return true;
     *out = r;
     return false;
+#endif
 }
 
 // Python `int ** int` on 64-bit ints (operators-dunders.md §5): exact by squaring. A result past
@@ -431,6 +435,18 @@ inline int64_t natpy_int_pow(int64_t base, int64_t exp) {
         if (exp == 0) break;
         if (natpy_mul_overflows(b, b, &b)) {
             // A higher exponent bit remains, so this square is a factor of the result.
+            natpy_throw_overflow_error("int ** int result too large for a 64-bit int");
+        }
+    }
+    return result;
+}
+
+// `base ** Exp` for a small exponent written in the program.
+template <int Exp>
+inline int64_t natpy_int_power(int64_t base) {
+    int64_t result = base;
+    for (int i = 1; i < Exp; ++i) {
+        if (natpy_mul_overflows(result, base, &result)) {
             natpy_throw_overflow_error("int ** int result too large for a 64-bit int");
         }
     }

@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "../analysis/class_cycles.h"
 #include "../analysis/conversion_verify.h"
 #include "../analysis/definite_assign.h"
 #include "../analysis/definite_init.h"
@@ -902,6 +903,13 @@ static RunResult run_with(const natpy::cli::Config& config, const std::string& e
     } else if (!cold_front_end_pass()) {
         result.exit_code = 1;
         return result;
+    }
+    if (config.verbose) {
+        std::vector<std::string> own_modules;
+        for (const auto& [dotted_name, outline] : outlines) own_modules.push_back(dotted_name);
+        for (const std::string& line : natpy::analysis::report_class_cycles(resolved_interfaces, own_modules)) {
+            verbose_log(config, "class cycles: " + line);
+        }
     }
     if (config.check_only) {
         // --check's whole contract is "does this type-check", and it just

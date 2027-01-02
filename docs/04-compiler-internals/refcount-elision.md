@@ -399,7 +399,7 @@ nothing to release and the list keeps its storage and length, which is all the r
 the scan also accepts the synthesized constructor of a plain data class (`CalleeRef::SynthesizedDataclassCtor`)
 called with every field positionally, so no field default runs, over inert or plain data arguments: `Body(x, y,
 vx + dx * m)`. Everything else that could change a list stays rejected: `append`, `insert`, `pop`, `del`,
-`clear`, `extend`, a slice store, `L += ...`, `L[k] += v` (an augmented subscript store, not yet lowered here), and
+`clear`, `extend`, a slice store, `L += ...`, and
 any user call — passing the list to a function included. A list rebound inside the region is not hoisted
 (`hoistable_list`). An alias of the same list that stores elements too changes nothing: no store reallocates, and
 the hoisted pointer of either name sees each store, as Python's alias does.
@@ -413,6 +413,12 @@ writes the hoisted storage — `__lb_L[k] = v;` when the index is proven in rang
 before the index, as in CPython; a value with side effects next to an index with side effects keeps
 `emit_subscript_assign`'s temporary. A value type read into a local (`bi = bodies[i]`) is a copy, so a later
 store into that slot does not change it — Python's old object stays the old object. This bumped `NATPY_REFCOUNT_OPT_VER` to 4.
+
+**Updates and swaps.** `L[k] op= v` over inert values is such a store too: the element is read and written through the
+one hoisted storage, the index evaluated once, each half checked with its own message unless the index is proven.
+An assignment of one tuple display to another, neither with a star, is judged target by target
+against the item it gets (`LoopBodyScan::pairwise`): `L[i], L[j] = L[j], L[i]` evaluates every item into a tuple and
+then stores them from left to right, so a store that raises leaves the earlier ones. `NATPY_REFCOUNT_OPT_VER` is 8.
 
 **Not done here.** A stepped `range`; `tuple` / `_VarTuple` element borrows. A constant bound is Phase 3d; a
 `while` region, a symbolic bound (`n - 1 - i`, `i * 12 + k`) and a list read through a field (`self.items[k]`)
@@ -520,6 +526,10 @@ of `bytes`, `bytearray` and the stdlib's `array` (by origin, `ResolvedInterface:
 a number; the storage keeps its size); reads and stores through a `cython.pointer[T]` to a number or a plain data
 `@value_type` (primitives.md §2.4); and calls of loop-safe functions (Phase 3g). It records every attribute name the
 region stores (`LoopBodyScan::stored_attrs`).
+
+**Its lists.** A `while` region hoists its bare-name lists as a `for` does, those its test indexes included: the test
+runs for every iteration, over the same storage. What bounds an index in the body says nothing of one in the test, so
+the latter stays checked against the hoisted length. `NATPY_REFCOUNT_OPT_VER` is 9.
 
 **More hoists.** Besides its bare-name lists, a region hoists (`TypedAnnotations::region_hoists`, a `RegionHoist`
 each) every sequence it indexes with an `int` that is
@@ -634,7 +644,8 @@ of plain, non-nullable field reads (`c = a.b.f`; the last field may be `T | None
 no statement of the region can store it, a `__del__` included, since a release that may run one is part of the effect. A
 cursor itself releases nothing, so the module's candidates are all taken to borrow at first and those the effects refute are
 taken away until none is: `left = e.left; return total(left)` borrows although `total` calls itself. A
-store by another thread that is not ordered after the last use is a data race of the program: ordering it takes a lock or
+store by another thread that is not ordered after the last use is a data race of the program, and so is one by a `__del__`
+that the collector runs on its own ([dunder-methods.md §1](../03-semantics/dunder-methods.md)): ordering it takes a lock or
 the like, which the region may not contain. `with self.lock: p = self.part` followed by a use of `p` thus owns `p`.
 Generators are out.
 
@@ -722,9 +733,12 @@ temporary array per row that a buffer kept between frames would replace.
   list, `float`/`int`/tuple lists, a value type nesting another, a copy taken before its slot is overwritten,
   checked stores (a negative index, one past the end raising CPython's `IndexError` after the earlier stores), the
   value evaluated before the index, an aliased list, and the negative shapes (a `str` field, a user `__init__`, a
-  list of lists, a constructor taking a field default, a call that receives the list, an `append`, a rebound list,
-  `L[k] += v`). `tests/cases/refcount_frozen_native.py` (native-only) runs the same lowerings with `from cython
-  import double as float`. `test_frozen_plain_store_e2e.py` asserts the mutable hoist and the direct stores,
+  list of lists, a constructor taking a field default, a call that receives the list, an `append`, a rebound list).
+  `tests/cases/refcount_frozen_updates.py`: every `op=`, swaps, the errors each half raises and what they leave stored,
+  lists read by a `while` and by its test (an insertion sort, a sift down a heap, a merge, a binary search), and the
+  shapes left alone (a list of `str`, a value type with its own `+`, an assignment with a star).
+  `tests/cases/refcount_frozen_native.py` (native-only) runs the same lowerings with `from cython import double as
+  float`. `test_frozen_plain_store_e2e.py` asserts the mutable hoist and the direct stores,
   `setitem` in every negative shape, and the native module's borrows, frozen loop, stores and IEEE `/`.
 - `tests/cases/refcount_frozen_guarded.py` (Phase 3d): an n-body pair step over `range(N)` / `range(i + 1, N)`
   with `N: Final`, reads over a literal and a `Final` bound, stores over a literal bound, a list longer than the

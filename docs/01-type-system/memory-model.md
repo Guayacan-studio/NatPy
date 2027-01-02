@@ -323,6 +323,9 @@ What happens when `main()` returns differs by backend:
 - **`--no-gc`:** the allocation is freed synchronously when the last handle to
   it goes away — no garbage-collection pause, ever. Here that is at the latest
   at scope exit; the compiler may move or drop a handle earlier (below).
+  Nothing is put off: when the release returns, all that only it kept alive has been destroyed and its memory can be used
+  again, however large the structure. Dropping a million objects thus takes the time of freeing a million; a program for
+  which that is too long keeps a pool of its own objects.
 - **Default (SGCL):** the `Dog` becomes unreachable once both `Ref` handles
   go out of scope, but its destructor runs on SGCL's background collector
   thread at a non-deterministic later time, not synchronously at the closing
@@ -343,7 +346,9 @@ What happens when `main()` returns differs by backend:
   `try`/`finally` with an explicit `close()` serves as well: the `finally` is a use.
 
 A `__del__` is thus a last-resort cleanup, as Python's own language reference has it, which does not say when, or
-whether, it runs. A program must not use one to mark a point in its execution.
+whether, it runs. A program must not use one to mark a point in its execution. By default it runs on the collector's
+thread while the program runs, so what it shares with the program needs a lock ([dunder-methods.md
+§1](../03-semantics/dunder-methods.md), "Which thread runs it").
 
 `__del__` is an ordinary virtual method; the topmost class of a `__del__`
 hierarchy adds a once-only `natpy_finalize()` that runs the most-derived

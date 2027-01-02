@@ -10,7 +10,10 @@ functions against CPython on both backends -- with the pass on and with `-fno-re
     in range, else checked against the hoisted length with setitem's own message;
   - a list the region only reads keeps the read-only `natpy_cbegin()`;
   - a value type with a `str` field or a user `__init__`, a list of lists, a constructor taking a field default, a
-    call that receives the list, an `append`, a rebound list and `L[k] += v` keep `setitem`, with no hoist;
+    call that receives the list, an `append` and a rebound list keep `setitem`, with no hoist;
+  - `L[k] op= v` and the swap of two elements (`tests/cases/refcount_frozen_updates.py`) read and write the hoisted
+    storage, and a `while` region hoists the lists its body and its test index; over a list of `str`, a value type
+    with its own `+` or an assignment with a star they stay calls;
   - `-fno-refcount-opt` emits none of it;
   - over `cython.*` numeric scalars (`tests/cases/refcount_frozen_native.py`, `from cython import double as float`)
     the same regions, borrows, frozen loops and plain data stores apply, and `/` stays IEEE division.
@@ -30,6 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 CASES = REPO_ROOT / "tests" / "cases"
 MODULE = "refcount_frozen_plain_stores"
 NATIVE = "refcount_frozen_native"
+UPDATES = "refcount_frozen_updates"
 
 
 def main() -> int:
@@ -44,7 +48,7 @@ def main() -> int:
     work = reset_workdir(Path(args.workdir))
     src = work / "src"
     src.mkdir(parents=True, exist_ok=True)
-    for name in (f"{MODULE}.py", f"{NATIVE}.py", "test_registry.py"):
+    for name in (f"{MODULE}.py", f"{NATIVE}.py", f"{UPDATES}.py", "test_registry.py"):
         shutil.copyfile(CASES / name, src / name)
 
     def emit(extra: list[str], tag: str, module: str = MODULE) -> str:
@@ -105,10 +109,34 @@ def main() -> int:
 
     # ---- negative: no element-store region ----
     for name in ("named_store", "nested_store", "custom_store", "defaulted_store", "calls_with_list", "appends",
-                 "rebinds", "aug_store", "store_order"):
+                 "rebinds", "store_order"):
         body = fn(cpp_on, name)
         want(body != "" and "->begin()" not in body and "setitem(" in body,
              f"{name}: must keep setitem with no mutable hoist", body)
+
+    # ---- updates and swaps ----
+    upd = emit([], "updates", UPDATES)
+    for name, lst, store in (("scale_all", "xs", "__lb_xs[i] = "), ("every_operator", "xs", "__lb_xs[i] = "),
+                             ("histogram", "bins", "__lb_bins["), ("bubble", "xs", "__lb_xs["),
+                             ("rotate", "ys", "__lb_ys["), ("Grid::bump", "self_cells", "__lb_self_cells_f0[i] = ")):
+        body = fn(upd, name)
+        want(f"__lb_{lst}" in body and "->begin();" in body and store in body and "setitem(" not in body and
+             "getitem(" not in body, f"{name}: `{lst}` updated through its hoisted storage", body)
+    for name, test in (("insertion_sort", "__lb_xs["), ("find", "__lb_xs["), ("binary_search", ""), ("merge", "")):
+        body = fn(upd, name)
+        want("const auto __lb_" in body and "getitem(" not in body and "setitem(" not in body and
+             any(test in head for head in re.findall(r"while \((.*)\) \{", body)),
+             f"{name}: a `while` reads the storage its region hoisted, in its test too", body)
+    for name, lst in (("sift_down", "heap"), ("while_else", "xs")):
+        body = fn(upd, name)
+        want(f"const auto __lb_{lst} = " in body and body.count("while (") == 1,
+             f"{name}: the region ends with the loop, so the `else:` clause asks for no guard", body)
+    for name in ("growing", "rebound"):
+        body = fn(upd, name)
+        want(body != "" and "__lb_" not in body, f"{name}: no hoist of a list the loop grows or rebinds", body)
+    for name in ("texts", "sums", "starred", "spread", "once"):
+        body = fn(upd, name)
+        want(body != "" and "->begin()" not in body and "setitem(" in body, f"{name}: must keep setitem", body)
 
     want("__lb_" not in cpp_off, "-fno-refcount-opt must not hoist list storage", "")
 

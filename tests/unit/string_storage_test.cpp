@@ -46,7 +46,7 @@ void check_against_reference(const std::string& text) {
     for (size_t i = 0; i < offsets.size(); ++i) {
         NATPY_CHECK_EQ(storage->byte_offset(i), offsets[i]);
         size_t end = i + 1 < offsets.size() ? offsets[i + 1] : text.size();
-        NATPY_CHECK_EQ(storage->getitem_storage(static_cast<int64_t>(i)).bytes(),
+        NATPY_CHECK_EQ(storage->codepoint_at(static_cast<int64_t>(i)),
                        std::string_view(text).substr(offsets[i], end - offsets[i]));
     }
     NATPY_CHECK_EQ(storage->byte_offset(offsets.size()), text.size());
@@ -98,7 +98,7 @@ void test_invalid_and_truncated_utf8() {
         Ref<StringStorage> storage = natpy_make_ref<StringStorage>(truncated);
         NATPY_CHECK_EQ(storage->length(), size_t{301});
         check_against_reference(truncated);
-        NATPY_CHECK_EQ(storage->getitem_storage(int64_t{300}).bytes(), std::string_view(tail));
+        NATPY_CHECK_EQ(storage->codepoint_at(int64_t{300}), std::string_view(tail));
         NATPY_CHECK_EQ(storage->byte_offset(301), truncated.size());
     }
 
@@ -118,7 +118,7 @@ void test_concurrent_first_access() {
             threads.emplace_back([&, t] {
                 for (size_t i = static_cast<size_t>(t); i < offsets.size(); i += 8) {
                     if (storage->byte_offset(i) != offsets[i]) ++bad[static_cast<size_t>(t)];
-                    if (storage->getitem_storage(static_cast<int64_t>(i)).length() != 1) ++bad[static_cast<size_t>(t)];
+                    if (storage->codepoint_at(static_cast<int64_t>(i)).empty()) ++bad[static_cast<size_t>(t)];
                 }
             });
         }
