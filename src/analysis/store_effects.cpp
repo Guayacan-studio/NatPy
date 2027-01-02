@@ -99,16 +99,6 @@ StoreSummary to_summary(const Eff& e) {
     return s;
 }
 
-// Types whose values run no user code when compared, hashed, printed or released.
-bool is_inert_builtin(const TypeId& id) {
-    if (!(id.module == "builtins" || id.module.empty())) return false;
-    for (const char* n : {"int", "float", "bool", "str", "bytes", "bytearray", "complex", "None", "NoneType",
-                          "_NoneType", "range", "slice", "type"}) {
-        if (id.name == n) return true;
-    }
-    return false;
-}
-
 // The stdlib modules whose glue takes no lock a program can see; any other's may.
 bool orders_no_thread(const std::string& module) {
     static const std::set<std::string> kModules = {
@@ -265,43 +255,6 @@ private:
         }
         // A generic class's storage holds its type arguments.
         for (const TypeId& a : id.args) type_effect(a, held, e, seen);
-    }
-    // A class's own `__emit_cpp__` block releases nothing a NatPy program can observe only when every declaration in
-    // it is a data member of a native scalar or a raw pointer (`MIX_Mixer* _mixer = nullptr;`), between access
-    // specifiers: a raw pointer owns nothing, a scalar holds no handle. Anything else -- a container or template
-    // (`std::vector<Box>` may hold a value type with a handle inside), an alias, a method body, a destructor -- may
-    // release anything. A whitelist, not a blacklist of names: a member can hold a reference under any spelling.
-    static bool inert_class_glue(const ClassInterface& c) {
-        static const std::set<std::string> specifiers = {
-            "static",       "const",         "constexpr",    "mutable",       "volatile",      "inline",
-            "bool",         "char",          "short",        "int",           "long",          "unsigned",
-            "signed",       "float",         "double",       "size_t",        "ptrdiff_t",     "int8_t",
-            "int16_t",      "int32_t",       "int64_t",      "uint8_t",       "uint16_t",      "uint32_t",
-            "uint64_t",     "intptr_t",      "uintptr_t",    "std::size_t",   "std::int64_t",  "std::uint64_t",
-            "std::int32_t", "std::uint32_t", "std::uint8_t", "std::intptr_t", "std::uintptr_t"};
-        for (std::string text : c.emit_cpp) {
-            for (const std::string access : {"public:", "private:", "protected:"}) {
-                for (size_t at = text.find(access); at != std::string::npos; at = text.find(access)) {
-                    text.replace(at, access.size(), ";");
-                }
-            }
-            std::istringstream declarations(text);
-            for (std::string declaration; std::getline(declarations, declaration, ';');) {
-                if (declaration.find_first_of("(){}<>[]~#&,\"'") != std::string::npos) return false;
-                declaration.erase(std::min(declaration.find('='), declaration.size()));
-                if (declaration.find('/') != std::string::npos) return false;  // a comment may hold a '*'
-                if (declaration.find('*') != std::string::npos) continue;  // a raw pointer of any pointee owns nothing
-                std::istringstream stream(declaration);
-                std::vector<std::string> words{std::istream_iterator<std::string>(stream), {}};
-                if (words.empty()) continue;
-                words.pop_back();  // the member's name
-                if (words.empty()) return false;
-                for (const std::string& word : words) {
-                    if (specifiers.count(word) == 0) return false;
-                }
-            }
-        }
-        return true;
     }
     void release_of(const std::optional<ResolvedType>& t, Eff& e) {
         if (!t.has_value() || t->is_native_cpp) return;
