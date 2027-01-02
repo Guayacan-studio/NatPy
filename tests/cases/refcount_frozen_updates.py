@@ -358,7 +358,28 @@ def test_while() -> None:
     assert while_else([3, 4]) == 3 and while_else([3, -4, 5]) == -4
 
 
+def given(xs: list[int] | None) -> int:
+    total = 0
+    if xs is not None:
+        for i in range(len(xs)):
+            total += xs[i]
+        k = 0
+        while k < len(xs):
+            total += xs[k]
+            k += 1
+    return total
+
+
+def pairs_seen(seen: dict[tuple[int, int], int], n: int) -> None:
+    for i in range(n):
+        seen[(i, i + 1)] += i
+
+
 def test_left_as_they_are() -> None:
+    assert given([1, 2, 3]) == 12 and given(None) == 0
+    seen = {(i, i + 1): 10 for i in range(3)}
+    pairs_seen(seen, 3)
+    assert [seen[(i, i + 1)] for i in range(3)] == [10, 11, 12]
     ss = ["a", "b", "c"]
     texts(ss)
     assert ss == ["b!", "c!", "a"]

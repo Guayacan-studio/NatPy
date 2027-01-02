@@ -134,6 +134,14 @@ def test_a_list_changed_while_it_is_read() -> None:
     print(any(gs), len(gs))
 
 
+def test_what_is_not_a_list() -> None:
+    words = ("pear", "fig", "apple", "kiwi", "plum")
+    assert min(words) == "apple" and max(words) == "plum"
+    assert min(words, key=len) == "fig" and max(words, key=len) == "apple"
+    assert min((w for w in words if len(w) == 4), key=lambda w: w[1]) == "pear"
+    assert max((w for w in words if len(w) == 4), key=lambda w: w[1]) == "plum"
+
+
 def test_any_and_all() -> None:
     zero = [0, 0, 0]
     some = [0, 3, 0]
@@ -157,4 +165,5 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_nan_and_signed_zeros, test_nan_and_signed_zeros.__name__)
     registry.add_test_method(test_the_first_of_equals, test_the_first_of_equals.__name__)
     registry.add_test_method(test_a_list_changed_while_it_is_read, test_a_list_changed_while_it_is_read.__name__)
+    registry.add_test_method(test_what_is_not_a_list, test_what_is_not_a_list.__name__)
     registry.add_test_method(test_any_and_all, test_any_and_all.__name__)
