@@ -23,6 +23,13 @@ NATPY_RT_API void natpy_rt_process_init(int argc, char** argv);
 // which run under the Windows loader lock after the other threads are gone.
 NATPY_RT_API void natpy_rt_process_shutdown();
 
+// Under --no-gc a release of a large structure leaves part of it for later (detail/release.h). `some` destroys a part
+// of what the calling thread left, or else of what others gave up, in some 10 us, and returns whether more waits;
+// `rest` destroys all that the calling thread left. On the
+// default backend there is never any.
+NATPY_RT_API bool natpy_rt_release_some() noexcept;
+NATPY_RT_API void natpy_rt_release_rest() noexcept;
+
 // True once the last natpy_rt_process_shutdown has drained the executor pools: `submit` refuses from then on, as
 // CPython's does from its `atexit` callbacks ("cannot schedule new futures after interpreter shutdown").
 NATPY_RT_API bool natpy_rt_process_executors_closed() noexcept;

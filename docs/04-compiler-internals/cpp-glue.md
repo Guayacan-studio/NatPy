@@ -745,6 +745,9 @@ The supported pattern is:
 
 A class cannot inherit from an opaque C++ base with no NatPy `ClassDecl`.
 
+The destructor of hand-written storage must not call compiled Python: on `--no-gc` it may run later than the last use,
+inside another allocation or on another thread ([memory-model.md §4b](../01-type-system/memory-model.md)).
+
 `typing.Sequence[T]`, `Iterable[T]`, `Mapping[K, V]`, and similar interfaces
 remain ordinary compiler-builtin interfaces.
 

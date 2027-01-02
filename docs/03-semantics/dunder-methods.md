@@ -90,9 +90,9 @@ and (having no method form) `value.__del__()` is a compile error.
 
 The timing contract is the memory-model's ([memory-model.md
 §4](../01-type-system/memory-model.md), "Object lifetime"): the automatic run may come at any moment after the object's
-last use, on either backend. Under `--no-gc` it is synchronous with the release that drops the count to zero, but the
-compiler is free to make that release earlier than CPython would; under the default SGCL backend it runs on the
-collector's background thread at a later time. A program that needs teardown at a precise point (closing a
+last use, on either backend. Under `--no-gc` it is synchronous with the release that drops the count to
+zero (memory-model.md §4b has the one exception), but the compiler is free to make that release earlier than CPython
+would; under the default SGCL backend it runs on the collector's background thread at a later time. A program that needs teardown at a precise point (closing a
 file handle, releasing a lock) uses `with`, on a class with `__enter__` and `__exit__`. Module-level
 objects are not finalized when the process exits (in either backend), unlike
 CPython's interpreter shutdown.
