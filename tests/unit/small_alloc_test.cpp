@@ -10,9 +10,6 @@
 #include <vector>
 
 #include "natpy_rt/natpy.h"
-#if defined(NATPY_RT_NO_GC)
-#include "natpy_rt/detail/block_pool.h"
-#endif
 #include "test_check.h"
 
 #if defined(NATPY_RT_NO_GC)
@@ -150,69 +147,9 @@ void test_concurrent() {
     for (int b : bad) NATPY_CHECK_EQ(b, 0);
 }
 
-// The threads' shared stacks: each chain put in comes out once, whoever takes it, and the nodes are used again.
-void test_stacks() {
-    namespace pool = NatPy::rt::block_pool;
-    constexpr size_t kChains = 5000;  // more than the first segment of nodes holds
-    static constinit pool::Stacks stacks;
-    static constinit pool::Stacks::Head heads[2]{};
-    std::vector<std::atomic<int>> held(kChains);
-    for (size_t i = 0; i < kChains; ++i) stacks.push(heads[i % 2], &held[i]);
-    std::vector<std::thread> threads;
-    std::atomic<int> wrong{0};
-    for (int t = 0; t < 8; ++t) {
-        threads.emplace_back([&, t] {
-            for (int i = 0; i < 100000; ++i) {
-                auto* const chain = static_cast<std::atomic<int>*>(stacks.pop(heads[(i + t) % 2]));
-                if (chain == nullptr) continue;
-                if (chain->fetch_add(1) != 0) ++wrong;
-                chain->fetch_sub(1);
-                stacks.push(heads[i % 2], chain);
-            }
-        });
-    }
-    for (std::thread& t : threads) t.join();
-    NATPY_CHECK_EQ(wrong, 0);
-    std::set<void*> left;
-    for (pool::Stacks::Head& head : heads) {
-        while (void* const chain = stacks.pop(head)) left.insert(chain);
-        NATPY_CHECK(stacks.pop(head) == nullptr);
-    }
-    NATPY_CHECK_EQ(left.size(), kChains);
-}
-
-// Threads that carve from the same chunks get memory of their own, also where several make the next chunk at once.
-void test_fresh() {
-    namespace pool = NatPy::rt::block_pool;
-    static constinit pool::Fresh fresh;
-    std::vector<std::vector<char*>> got(8);
-    std::vector<std::thread> threads;
-    for (std::vector<char*>& mine : got) {
-        threads.emplace_back([&mine] {
-            for (int i = 0; i < 200; ++i) mine.push_back(fresh.take());
-        });
-    }
-    for (std::thread& t : threads) t.join();
-    std::set<char*> batches;
-    for (const std::vector<char*>& mine : got) batches.insert(mine.begin(), mine.end());
-    NATPY_CHECK_EQ(batches.size(), got.size() * 200);
-    for (auto it = batches.begin(); std::next(it) != batches.end(); ++it) {
-        NATPY_CHECK(*std::next(it) - *it >= static_cast<std::ptrdiff_t>(pool::Fresh::kBatch));
-    }
-
-    // The thread that comes second drops what it made.
-    int first = 1, second = 2, dropped = 0;
-    std::atomic<int*> at{&first};
-    pool::Stacks::publish(at, &second, [&](int* mine) { dropped = *mine; });
-    NATPY_CHECK(at == &first);
-    NATPY_CHECK_EQ(dropped, 2);
-}
-
 }  // namespace small_alloc_test
 
 int main() {
-    small_alloc_test::test_stacks();
-    small_alloc_test::test_fresh();
     small_alloc_test::test_sizes();
     small_alloc_test::test_after_thread_end();
     small_alloc_test::test_allocator();

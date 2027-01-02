@@ -258,7 +258,6 @@ NatPy/
 │   │   │   ├── ref_list_storage.h # --no-gc storage of a list of handles: one untyped
 │   │   │   │                     #   vector (collections.md)
 │   │   │   ├── small_alloc.h    # --no-gc allocator of small blocks (memory-model.md §4a)
-│   │   │   ├── block_pool.h     # its lock-free shared pools, for state_impl.h alone
 │   │   │   ├── state_impl.h     # the runtime's process-wide state, defined by `builtins`
 │   │   │   │                     #   (shared-libraries.md §3)
 │   │   │   └── gc_set_adapter.h # sgcl::unordered_map-based set/frozenset adapter

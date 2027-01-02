@@ -2,9 +2,8 @@
 // lists, so allocating and freeing one costs a few instructions and no lock (docs/01-type-system/memory-model.md §4a).
 //
 // Each image keeps its own lists, but every block has the same origin: chunks the `builtins` owner carves and never
-// returns to the system. A block may therefore be freed by any thread and through any image. What threads share is
-// lock-free (detail/block_pool.h): none waits for another. Builds under a sanitizer use the system's allocator, which
-// the sanitizer watches.
+// returns to the system. A block may therefore be freed by any thread and through any image. Builds under a sanitizer
+// use the system's allocator, which the sanitizer watches.
 #pragma once
 
 #include <cstddef>
