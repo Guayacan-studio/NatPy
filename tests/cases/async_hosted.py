@@ -186,10 +186,10 @@ def __main__() -> int:
     host.run()
     assert task.done() and log[-2:] == ["posted", "done"]
 
-    timer = loop.create_task(asyncio.sleep(0.02, 5))
+    timer = loop.create_task(asyncio.sleep(3600.0, 5))  # far enough that no slow machine reaches it
     loop.call_soon_threadsafe(lambda: None)
     host.run(0.0)
-    assert not timer.done() and len(host.due) == 1 and 0.0 < host.due[0][0] <= 0.02
+    assert not timer.done() and len(host.due) == 1 and 0.0 < host.due[0][0] <= 3600.0
 
     def post() -> None:
         loop.call_soon_threadsafe(lambda: log.append("from a thread"))
@@ -200,6 +200,10 @@ def __main__() -> int:
     assert len(host.due) == 2
     host.run(0.0)
     assert log[-1] == "from a thread"
+    assert not timer.done()
+    timer.cancel()
+    timer = loop.create_task(asyncio.sleep(0.02, 5))
+    loop.call_soon_threadsafe(lambda: None)
     while not timer.done():
         host.run()
     assert timer.result() == 5
