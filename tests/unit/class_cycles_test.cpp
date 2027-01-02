@@ -215,9 +215,11 @@ void test_generics() {
     t.add("Ints", {{"pair", own("Pair", {type("int"), type("int")})}});
     t.add("Selves", {{"pair", own("Pair", {own("Selves"), own("Selves")})}});
     t.add("Late", {{"pair", own("Pair", {own("Late", {param("T")}), param("T")})}}, {}, {"T"});
+    t.add("Early", {{"pair", own("Pair", {own("Early", {type("int")}), param("T")})}}, {}, {"T"});
     NATPY_CHECK(t.kind(own("Ints")) == Kind::Acyclic);
     NATPY_CHECK_EQ(t.why(own("Selves")), std::string("pair: Pair (Twice) / u: Selves"));
     NATPY_CHECK_EQ(t.why(own("Late", {param("T")})), std::string("pair: Pair (Twice) / u: Late"));
+    NATPY_CHECK_EQ(t.why(own("Early", {param("T")})), std::string("pair: Pair (Twice) / u: Early"));
 
     // Tuples of different lengths are different types.
     Scene u;
