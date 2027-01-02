@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
+
+import cython
 
 
 async def number() -> int:
@@ -21,10 +23,16 @@ def plain() -> int:
     return 1
 
 
-async def awaits() -> None:
+def counted() -> Iterator[int]:
+    yield 1
+
+
+async def awaits(raw: cython.int) -> None:
     n: str = await number()  # ERR 'int' is not assignable to 'str'
     await plain()  # ERR 'int' is not awaitable: it has no '__await__'
     await 3  # ERR 'int' is not awaitable
+    await counted()  # ERR 'Generator[int]' is not awaitable
+    await raw  # ERR 'cython.int' is not awaitable
     await None  # ERR None cannot be awaited
     number()  # ERR this coroutine is never awaited
     nothing()  # ERR this coroutine is never awaited

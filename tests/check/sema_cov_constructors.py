@@ -171,12 +171,24 @@ def subscripted_callees_rejected(xs: list[int], t: tuple[int, ...]) -> None:
     z = sizeof[0](1)  # ERR cython.sizeof cannot be subscripted; write cython.sizeof(T)
 
 
+class Packs[T]:
+    @staticmethod
+    def count(*xs: T) -> int:
+        return len(xs)
+
+    @staticmethod
+    def total(*xs: list[T]) -> int:
+        return len(xs)
+
+
 def class_values_rejected(ts: list[type[C]], c: C) -> None:
     ts[0].m(c)  # ERR 'C.m' is an instance method: call it on an instance
     missing[0].make()  # ERR name 'missing' is not defined
     Box[int].get()  # ERR 'Box[int].get' is an instance method: call it on an instance
     Box[int].nope()  # ERR type object 'Box[int]' has no attribute 'nope'
     Box.make(1)  # ERR 'Box.make' depends on the type parameters of 'Box': name them in the call ('Box[...].make(...)')
+    Packs.count(1)  # ERR 'Packs.count' depends on the type parameters of 'Packs': name them in the call ('Packs[...].count(...)')
+    Packs.total()  # ERR 'Packs.total' depends on the type parameters of 'Packs': name them in the call ('Packs[...].total(...)')
     gt()  # ERR cannot call the class value 'gt': NatPy constructs a class by its name ('C(...)'), not through a 'type' value
 
 

@@ -2,7 +2,7 @@
 # summary: inside a generic body a value of its type parameter is no int, no other parameter and not what a None alone bound
 # expect-error: incompatible type: 'T' is not assignable to 'int'
 # expect-error: incompatible type: 'T' is not assignable to 'U'
-# expect-error: incompatible type: 'T' is not assignable to '_NoneType'
+# expect-error: incompatible type: 'T' is not assignable to 'None'
 # expect-error: incompatible type: 'int' is not assignable to 'T'
 from __future__ import annotations
 

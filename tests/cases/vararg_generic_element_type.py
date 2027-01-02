@@ -58,6 +58,18 @@ def vge__chain_all[T](*iterables: Iterable[T]) -> Iterator[T]:
             yield x
 
 
+def vge__tagged[T, U = str](item: T, *tags: U, **named: U) -> list[T]:
+    return [item for _ in range(1 + len(tags) + len(named))]
+
+
+def vge__kept[T: vge__Base](n: int, *more: T) -> int:
+    return n + len(more)
+
+
+def vge__empties[T, U = str](*items: T, **named: U) -> list[T]:
+    return [item for item in items]
+
+
 def vge__count(items: Iterable[vge__Base]) -> int:
     total = 0
     for _ in items:
@@ -99,6 +111,17 @@ def test_free_generic_vararg_joins_arguments() -> None:
     assert len(numbers) == 2
     assert numbers[0] == 1.0
     assert numbers[1] == 2.5
+
+
+def test_empty_collections() -> None:
+    """Nothing collected says `U`: its default does, its bound, or the slot of the result."""
+    assert vge__tagged(1) == [1] and vge__tagged(1, 2, 3) == [1, 1, 1] and vge__tagged("a", k=2) == ["a", "a"]
+    assert vge__kept(4) == 4 and vge__kept(4, vge__Node()) == 5
+    a: list[int] = vge__empties()
+    b: list[str] = vge__empties() if len(a) == 0 else vge__empties()
+    a.append(1)
+    b.append("b")
+    assert a == [1] and b == ["b"]
 
 
 def test_generic_vararg_generator() -> None:
@@ -147,5 +170,6 @@ def test_discovery(registry: ITestRegistry) -> None:
                              test_generic_receiver_vararg_widens_elements.__name__)
     registry.add_test_method(test_free_generic_vararg_joins_arguments,
                              test_free_generic_vararg_joins_arguments.__name__)
+    registry.add_test_method(test_empty_collections, test_empty_collections.__name__)
     registry.add_test_method(test_generic_vararg_generator, test_generic_vararg_generator.__name__)
     registry.add_test_method(test_itertools_chain_varargs, test_itertools_chain_varargs.__name__)

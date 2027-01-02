@@ -3380,8 +3380,9 @@ private:
     // `f: Future[int] = loop.create_future()`: where no argument says a type argument, the slot does.
     void instantiate_open_call_as(TypedNode& node, const ResolvedType& want) {
         const auto call = node.kind == TypedNodeKind::Call ? open_calls_.find(node.ast) : open_calls_.end();
-        if (call == open_calls_.end() || !node.type.has_value() || node.type->is_generator ||
-            !contains_out_of_scope_type_param(node.type->id) || want.id.args.empty() || contains_out_of_scope_type_param(want.id)) {
+        // A call is open only with the return type of its function, which is no generator (type_of_bound_call).
+        if (call == open_calls_.end() || !contains_out_of_scope_type_param(node.type->id) || want.id.args.empty() ||
+            contains_out_of_scope_type_param(want.id)) {
             return;
         }
         const ResolvedFunction& fn = call->second;
@@ -3400,6 +3401,14 @@ private:
         node.annotations.conversions.erase(ConversionKind::Variance);  // of the type it had
         node.annotations.explicit_call_type_args = std::move(spelled);
         open_types_.erase(node.ast);
+        // Its `*args` and `**kwargs` are empty: an argument there would have said a type argument.
+        if (!node.annotations.call_binding.has_value()) return;  // its arguments were refused
+        CallBindingPlan& plan = *node.annotations.call_binding;
+        const auto item_of = [&](size_t param) {
+            return substitute_resolved_type_with_params(*fn.params[param].variadic_element_type, fn.type_params, args);
+        };
+        if (plan.vararg_param_index.has_value()) plan.vararg_concrete_element_type = item_of(*plan.vararg_param_index);
+        if (plan.kwarg_param_index.has_value()) plan.kwarg_concrete_value_type = item_of(*plan.kwarg_param_index);
     }
 
     // `x: list[int | None] = await f([1])`: the slot of an `await` is the one of what its coroutine gives.
@@ -12366,6 +12375,7 @@ private:
                 if (adapter.has_value()) return std::move(*adapter);
             }
         }
+        open_calls_.erase(&expr);  // what an earlier typing of a lambda's body said
         TypedNode node = type_expr_impl(expr, is_store);
         // `[] + []`, `[] * n`: each side is built as a list of objects when no slot says more, and so is the result.
         if (node.kind == TypedNodeKind::BinOp && node.type.has_value() && contains_out_of_scope_type_param(node.type->id) &&
@@ -16337,8 +16347,8 @@ private:
     }
 
     // Every type-parameter binding this call site's arguments determine for `fn`: its
-    // ordinary parameters plus each `*args` entry (a `*seq` spread contributes its
-    // sequence's element type), combined across arguments by each occurrence's own variance
+    // ordinary parameters plus each `*args` and `**kwargs` entry (a `*seq` spread contributes its
+    // sequence's element type, a `**d` nothing), combined across arguments by each occurrence's own variance
     // position (audit #4: covariant occurrences join, contravariant ones meet, invariant ones
     // must agree exactly) -- a real conflict is a diagnostic naming the type parameter and both
     // bindings, not a silent first-wins.
@@ -16381,24 +16391,26 @@ private:
             collect_arg_type_param_bindings(declared, as_bound(fn, declared, display_binding_type(given), constructs), bindings,
                                             conflicts);
         }
-        if (cbp.vararg_param_index.has_value()) {
-            const TypeId& declared = fn.params[*cbp.vararg_param_index].variadic_element_type->id;
-            for (size_t k = 0; k < cbp.vararg_args.size(); ++k) {
-                const TypedNode& given = *by_ast.at(cbp.vararg_args[k]);
-                if (!given.type.has_value()) continue;
-                const ResolvedType arg_type = display_binding_type(given);
-                if (cbp.vararg_is_spread[k]) {
-                    for (const ResolvedType& elem : unpack_element_types(arg_type)) {
-                        collect_arg_type_param_bindings(declared, as_bound(fn, declared, elem, constructs), bindings, conflicts);
-                    }
-                    continue;
+        // One argument that `*args` or `**kwargs`, of `declared` items, collects.
+        const auto collect_item = [&](const TypeId& declared, const TypedNode& given, bool spread) {
+            if (!given.type.has_value()) return;
+            const ResolvedType arg_type = display_binding_type(given);
+            if (spread) {
+                for (const ResolvedType& elem : unpack_element_types(arg_type)) {
+                    collect_arg_type_param_bindings(declared, as_bound(fn, declared, elem, constructs), bindings, conflicts);
                 }
-                if (awaits_slot_type(given)) {
-                    awaiting.emplace_back(&declared, &given);
-                    continue;
-                }
+            } else if (awaits_slot_type(given)) {
+                awaiting.emplace_back(&declared, &given);
+            } else {
                 collect_arg_type_param_bindings(declared, as_bound(fn, declared, arg_type, constructs), bindings, conflicts);
             }
+        };
+        for (size_t k = 0; k < cbp.vararg_args.size(); ++k) {
+            collect_item(fn.params[*cbp.vararg_param_index].variadic_element_type->id, *by_ast.at(cbp.vararg_args[k]),
+                         cbp.vararg_is_spread[k]);
+        }
+        for (const auto& [name, arg] : cbp.kwarg_args) {
+            collect_item(fn.params[*cbp.kwarg_param_index].variadic_element_type->id, *by_ast.at(arg), /*spread=*/false);
         }
         // What the other arguments bound is these ones' slot type (retarget_value_to_target builds them as it); what
         // is still open takes their own type, `object` where they have none.
@@ -16985,11 +16997,12 @@ private:
         // receiver's -- which is not spellable at this call site; this is its concrete
         // substitution for codegen. A residual still *in* scope (`set[T].union`'s own
         // body forwarding to another `*args` method) is a valid template parameter
-        // right where it is rendered; one nothing binds (an empty vararg call from
-        // non-generic code) erases to `object`, the collection having no real elements
-        // to observably disagree with.
+        // right where it is rendered; one of a class that the call does not name the
+        // arguments of (reported) erases to `object`.
         auto variadic_concrete_type = [&](const ResolvedType& declared) -> ResolvedType {
-            ResolvedType concrete = param_target(declared);
+            std::map<std::string, TypeId> all = fn_bindings;  // an empty collection is of what the call spells for its `U`
+            for (const ResolvedTypeParam& tp : fn.type_params) all.emplace(tp.name, unsaid_type_argument(tp));
+            ResolvedType concrete = substitute_bound_type_params(declared, fn, all);
             bool residual = concrete.is_type_param || mentions_type_param(concrete.id);
             bool residual_in_scope =
                 residual && (concrete.is_type_param ? resolver_.active_type_params().count(concrete.id.name) != 0
