@@ -4720,6 +4720,18 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return elem_cpp_type + " " + tname_cpp;
     }
 
+    // A loop over the bytes of `source`, a local that holds a `bytes` or a `bytearray`: its first line, and each item in it.
+    // A `bytearray` is read as it is at each step, since the body may resize it.
+    struct PackedLoop {
+        std::string head;
+        std::string item;
+    };
+    static PackedLoop packed_loop(const TypeId& type, const std::string& source) {
+        if (type.name == "bytes") return {"for (const uint8_t __b : " + source + "->natpy_storage()) {\n", "static_cast<int64_t>(__b)"};
+        return {"for (int64_t __li = 0; __li < NatPy::rt::natpy_len(" + source + "); ++__li) {\n",
+                "static_cast<int64_t>(" + source + "->natpy_cdata()[__li])"};
+    }
+
     // `for i in range(...):` (Path B decision -- direct compiler-native
     // counting loop, no Generator<T>/coroutine and no `range` value
     // construction at all): recognized off the same `is_range_ctor_call`
@@ -5703,6 +5715,20 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 }
             }
             if (block) out << ind(indent - 1) << "}\n";
+            return;
+        }
+        if (is_builtin(iter_node.type, {"bytes", "bytearray"})) {
+            const PackedLoop packed = packed_loop(iter_node.type->id, "__bytes");
+            out << ind(indent) << "{\n";
+            out << ind(indent + 1) << loop_source_decl(iter_node, node.ast, "__bytes") << iter_text << ";\n";
+            out << ind(indent + 1) << packed.head;
+            out << ind(indent + 2) << loop_var_binding(tname, tname_cpp, "int64_t") << " = " << packed.item << ";\n";
+            push_scope();
+            if (fresh_target) mark_declared(tname);
+            emit_block_stmts(out, body_block, indent + 2);
+            pop_scope();
+            out << ind(indent + 1) << "}\n";
+            out << ind(indent) << "}\n";
             return;
         }
         if (is_member_iter) {
@@ -13121,6 +13147,19 @@ private:
                 out << ind(indent) << "for (" << (by_ref ? "const " : "") << elem_cpp_type << (by_ref ? "& " : " ")
                     << tname_cpp << " : *" << source << ") {\n";
             }
+            emit_body(out, indent + 1);
+            out << ind(indent) << "}\n";
+            if (held) out << ind(indent - 1) << "}\n";
+            return;
+        }
+        if (is_builtin(iter_typed.type, {"bytes", "bytearray"})) {
+            const std::string source = hold_source(iter_typed, "__bytes");
+            if (reserve_into != nullptr) {
+                out << ind(indent) << "NatPy::rt::natpy_reserve_items(*" << reserve_into << ", 0, NatPy::rt::natpy_len("
+                    << source << "));\n";
+            }
+            const PackedLoop packed = packed_loop(iter_typed.type->id, source);
+            out << ind(indent) << packed.head << ind(indent + 1) << "int64_t " << tname_cpp << " = " << packed.item << ";\n";
             emit_body(out, indent + 1);
             out << ind(indent) << "}\n";
             if (held) out << ind(indent - 1) << "}\n";

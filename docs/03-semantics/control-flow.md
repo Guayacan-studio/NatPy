@@ -80,13 +80,13 @@ The design is two-tiered:
   place that still raises `StopIteration`, when asked for an element an exhausted iterator does not have: see
   dunder-methods.md §8.)
   `str`/`bytes`/`bytearray` (alongside `list[T]`'s own fast path above) are
-  a third, direct fast-path case: each is a real stdlib class (module
-  `builtins`) whose class-body `__emit_cpp__` block declares its own
-  internal member `begin()`/`end()` pair — `str`'s `CharIterator` yields
-  `Ref<builtins::str>` per codepoint; `bytes`/`bytearray` iterate their
-  `std::vector<uint8_t>` field, yielding `uint8_t` — so codegen dereferences
-  the `Ref` and range-fors over those members, with no `.__iter__()` call
-  and no hand-written RT type in sight. `dict`/`set`/`frozenset` are not in
+  a third, direct fast-path case, with no `.__iter__()` call: each is a real
+  stdlib class (module `builtins`) that codegen reads by itself. `str` has its
+  own internal member `begin()`/`end()` pair, whose `CharIterator` yields
+  `Ref<builtins::str>` per codepoint. A `bytes` never changes, so the loop
+  range-fors over its `std::vector<uint8_t>` field (`natpy_storage()`); a
+  `bytearray`, which the body may resize, is read by index, its length again
+  before each byte, as a `list` is (`packed_loop`, in comprehensions too). `dict`/`set`/`frozenset` are not in
   this category: they are real stdlib classes with genuine `__iter__`
   methods and route through the general/abstract protocol case above.
   An *ordinary* generator call (§3's coroutine lowering) is a fourth,

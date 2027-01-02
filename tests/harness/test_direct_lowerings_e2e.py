@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Codegen-property test of expressions lowered without the object or the call their plain reading needs.
+
+Emits C++ (`-c`) for fixtures that the harness also runs against CPython on both backends, and asserts:
+
+  - `for b in data` over a `bytes` or a `bytearray` runs over its storage, with no iterator (control-flow.md §1).
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from bundle_e2e_common import reset_workdir
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+CASES = REPO_ROOT / "tests" / "cases"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--cxx", help="C++ Compiler")
+    ap.add_argument("--ar", help="Archiver (e.g. llvm-ar)")
+    ap.add_argument("--natpy", required=True)
+    ap.add_argument("--workdir", required=True)
+    ap.add_argument("--windows-toolchain", default=None)
+    args = ap.parse_args()
+
+    work = reset_workdir(Path(args.workdir))
+    src = work / "src"
+    src.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(CASES / "test_registry.py", src / "test_registry.py")
+    failures: list[str] = []
+
+    def emit(module: str) -> str:
+        shutil.copyfile(CASES / f"{module}.py", src / f"{module}.py")
+        odir = work / "out" / module
+        cmd = [args.natpy, str(src), "--main", module, "-c", "--out-dir", str(odir), "--cache-dir", str(work / f"cache-{module}")]
+        for flag, value in (("--windows-toolchain", args.windows_toolchain), ("--cxx", args.cxx), ("--ar", args.ar)):
+            if value:
+                cmd += [flag, value]
+        print("[direct_lowerings] running:", " ".join(cmd))
+        p = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if p.returncode != 0:
+            print(f"FAIL: natpy could not emit {module}")
+            print(p.stderr[-4000:])
+            sys.exit(1)
+        return re.sub(r"^#line [^\n]*\n", "", (odir / module / "__init__.cpp").read_text(encoding="utf-8"), flags=re.M)
+
+    def fn(cpp: str, name: str) -> str:
+        m = re.search(r"^[^\n(]*\b" + name + r"\([^\n]*\)(?: noexcept)? \{\n(.*?)^\}", cpp, re.S | re.M)
+        return m.group(0) if m else ""
+
+    def want(cond: bool, msg: str, body: str) -> None:
+        if not cond:
+            failures.append(f"{msg}; got:\n{body}")
+
+    cpp = emit("loops_over_bytes")
+    want("for (const uint8_t __b : " in fn(cpp, "checksum"), "checksum: `bytes` read in place", fn(cpp, "checksum"))
+    body = fn(cpp, "test_bytearray_changed_by_the_body")
+    want("->natpy_cdata()[__li]" in body and "__it->" not in body, "a bytearray is read live, by index", body)
+    want("__it->" not in fn(cpp, "test_comprehensions"), "comprehensions over bytes", fn(cpp, "test_comprehensions"))
+
+    for f in failures:
+        print("FAIL:", f)
+    if not failures:
+        print("PASS: direct lowerings")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

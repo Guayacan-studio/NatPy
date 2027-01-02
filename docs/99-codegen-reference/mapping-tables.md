@@ -192,6 +192,7 @@ See: [operators-dunders.md §5](../03-semantics/operators-dunders.md), [§5a](..
 | `list[T][a:b] = other` | `setitem(Slice{...}, other)` (erase+insert for step 1; scatter for step≠1) | collections.md §4 |
 | `list[T][::-1]` | `getitem(Slice{nullopt, nullopt, -1})` | collections.md §4 |
 | `for x in list` | range-based `for (T x : list)` via global `begin/end` | control-flow.md §1 |
+| `for b in data` (`bytes` / `bytearray`) | `for (const uint8_t __b : data->natpy_storage())` / an index loop over `natpy_cdata()` and the live length | control-flow.md §1 |
 | `for k, (a, *b) in xs` | §1's own iteration path, per-item var renamed `__item<N>`, unpacked into the (nested/starred) target at the top of the body like `target = __item<N>`: `std::get<i>` for a fixed tuple, runtime-length-checked `getitem` for a sequence, a fresh list for a star | control-flow.md §1b, tuple.md §4a |
 | `for i in range(a, b, k)`, `k` a non-zero integer literal (or omitted) | `for (int64_t i = a, __rstop = b; i < __rstop; i += k)` (`>` when `k < 0`; a literal `b` stays in place); any other step keeps `step > 0 ? i < b : i > b` | control-flow.md §1 |
 | `for x in some_tuple` | `for (T x : natpy_tuple_items<T>(t))`, `T` the slots' join | tuple.md §4 |
