@@ -200,7 +200,11 @@ def __main__() -> int:
     assert len(host.due) == 2
     host.run(0.0)
     assert log[-1] == "from a thread"
-    assert not timer.done()
+    assert len(host.due) == 2  # the host still holds the call asked for before the thread's
+    _, outdated = host.due.pop(0)
+    asked = host.asked
+    outdated()
+    assert host.asked == asked and not timer.done()  # a later one took its place: it does nothing
     timer.cancel()
     timer = loop.create_task(asyncio.sleep(0.02, 5))
     loop.call_soon_threadsafe(lambda: None)
