@@ -1486,8 +1486,6 @@ def main() -> None:
             ("natpy_ref_list_storage_test", repo_root / "tests" / "unit" / "ref_list_storage_test.cpp"),
             # The no-GC small-block allocator (runtime/include/natpy_rt/detail/small_alloc.h).
             ("natpy_small_alloc_test", repo_root / "tests" / "unit" / "small_alloc_test.cpp"),
-            # The no-GC bounded release (runtime/include/natpy_rt/detail/release.h).
-            ("natpy_release_test", repo_root / "tests" / "unit" / "release_test.cpp"),
         ):
             obj = backend_env.Object(
                 target=str(unit_test_obj_dir / (f"{exe_name}_{backend}" + backend_env["OBJSUFFIX"])),

@@ -992,10 +992,6 @@ public:
             for (const std::string& mod : import_modules) {
                 out << "    " << module_namespace(mod) << "::__natpy_init_module__();\n";
             }
-            const bool value_finalizer = std::ranges::any_of(own_.classes, [](const auto& entry) {
-                return entry.second.is_value_type && has_own_method(entry.second, "__del__");
-            });
-            if (value_finalizer) out << "    NatPy::rt::natpy_declares_value_finalizer();\n";
             out << module_var_init_stmts.str();
             out << "}\n";
         }

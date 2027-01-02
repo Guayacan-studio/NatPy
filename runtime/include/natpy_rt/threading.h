@@ -148,20 +148,6 @@ inline bool natpy_rt_rlock_locked(NatpyRLock& L) {
     return L.owner.load(std::memory_order_acquire) != 0;
 }
 
-// Spends a wait on what the thread's releases left over, until `ready()`: an idle thread holds no memory that nothing
-// uses. `timeout`, if any, loses the time this takes.
-template <typename Ready>
-void natpy_rt_release_while_waiting(std::unique_lock<std::mutex>& g, Ready ready, double* timeout = nullptr) {
-    const auto start = std::chrono::steady_clock::now();
-    const auto spent = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
-    for (bool more = true; more && !ready() && (timeout == nullptr || spent() < *timeout);) {
-        g.unlock();
-        more = natpy_rt_release_some();
-        g.lock();
-    }
-    if (timeout != nullptr) *timeout -= spent();
-}
-
 // --- Event -----------------------------------------------------------
 
 struct NatpyEvent {
@@ -189,13 +175,12 @@ inline bool natpy_rt_event_is_set(NatpyEvent& E) {
 // elapsed first), matching CPython's `Event.wait`.
 inline bool natpy_rt_event_wait(NatpyEvent& E, bool has_timeout, double timeout) {
     std::unique_lock<std::mutex> g(E.m);
-    const auto ready = [&] { return E.flag; };
-    natpy_rt_release_while_waiting(g, ready, has_timeout ? &timeout : nullptr);
+    if (E.flag) return true;
     if (!has_timeout) {
-        E.cv.wait(g, ready);
+        E.cv.wait(g, [&] { return E.flag; });
         return true;
     }
-    return E.cv.wait_for(g, natpy_rt_seconds(timeout), ready);
+    return E.cv.wait_for(g, natpy_rt_seconds(timeout), [&] { return E.flag; });
 }
 
 // Seconds on the monotonic clock, for deadlines computed in Python (`Condition.wait_for`).
@@ -250,7 +235,6 @@ inline uint64_t natpy_rt_cond_enqueue(NatpyCondition& C) {
 inline bool natpy_rt_cond_wait(NatpyCondition& C, uint64_t ticket, bool has_timeout, double timeout) {
     std::unique_lock<std::mutex> g(C.m);
     auto notified = [&] { return C.woken.count(ticket) != 0; };
-    natpy_rt_release_while_waiting(g, notified, has_timeout ? &timeout : nullptr);
     if (!has_timeout) {
         C.cv.wait(g, notified);
     } else {
@@ -291,7 +275,6 @@ inline bool natpy_rt_sem_acquire(NatpySemaphore& S, bool blocking, bool has_time
     if (!blocking) {
         if (!available()) return false;
     } else if (!has_timeout) {
-        natpy_rt_release_while_waiting(g, available);
         S.cv.wait(g, available);
     } else if (!S.cv.wait_for(g, natpy_rt_seconds(timeout), available)) {
         return false;
@@ -459,7 +442,6 @@ void natpy_rt_future_run(NatpyFutureState& F, Body&& body) {
 inline bool natpy_rt_future_wait(NatpyFutureState& F, bool has_timeout, double timeout) {
     std::unique_lock<std::mutex> g(F.m);
     if (!has_timeout) {
-        natpy_rt_release_while_waiting(g, [&] { return F.done; });
         F.cv.wait(g, [&] { return F.done; });
         return true;
     }
@@ -579,14 +561,9 @@ inline void pool_worker(std::shared_ptr<NatpyWorkPoolCore> core) {
         {
             std::unique_lock<std::mutex> g(core->m);
             ++core->idle;
-            const auto wanted = [&] { return core->stopping || !core->tasks.empty(); };
-            natpy_rt_release_while_waiting(g, wanted);
-            core->cv.wait(g, wanted);
+            core->cv.wait(g, [&] { return core->stopping || !core->tasks.empty(); });
             --core->idle;
             if (core->tasks.empty()) {
-                g.unlock();
-                natpy_rt_release_rest();
-                g.lock();
                 --core->workers;
                 core->drained.notify_all();
                 return;
@@ -650,7 +627,6 @@ struct NatpyThreadExit {
 
     void wait() {
         std::unique_lock<std::mutex> g(m);
-        natpy_rt_release_while_waiting(g, [&] { return finished; });
         cv.wait(g, [&] { return finished; });
     }
 
@@ -689,18 +665,12 @@ struct NatpyThread {
     NatpyThread& operator=(const NatpyThread&) = delete;
 
     ~NatpyThread() {
-#if defined(NATPY_RT_NO_GC)
-        // Among what an earlier release left, maybe inside an allocation: no place to wait in.
-        const bool may_wait = !release::of_earlier();
-#else
-        constexpr bool may_wait = true;
-#endif
         // Never let std::thread's destructor std::terminate on a still-joinable handle: a non-daemon thread is
         // waited for, a daemon one is cut loose. A thread that released the last reference to its own `Thread`
         // runs this destructor itself and cannot join itself; it detaches, and shutdown still waits for it
         // through `exit` until natpy_rt_thread_finish.
         if (th.joinable()) {
-            if (!may_wait || daemon.load(std::memory_order_acquire) || th.get_id() == std::this_thread::get_id()) {
+            if (daemon.load(std::memory_order_acquire) || th.get_id() == std::this_thread::get_id()) {
                 th.detach();
             } else {
                 th.join();
@@ -734,7 +704,6 @@ inline void natpy_rt_thread_register_nondaemon(NatpyThread* t) noexcept {
 // Called by a thread as the last thing it does with NatPy: it never touches a NatPy object again, so nothing
 // needs to wait for it any more.
 inline void natpy_rt_thread_finish(const std::shared_ptr<NatpyThreadExit>& exit) {
-    natpy_rt_release_rest();
     exit->finish();
     std::lock_guard<std::mutex> g(detail_threading::registry_mutex());
     auto& v = detail_threading::registry();

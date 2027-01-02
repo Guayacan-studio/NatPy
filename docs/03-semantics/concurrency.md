@@ -38,8 +38,7 @@ that allocates and mutates NatPy objects needs no extra machinery:
 - **`--no-gc` (atomic refcounting).** `object`'s reference count is a
   `std::atomic<uint32_t>` updated with `memory_order_acq_rel` on release —
   chosen precisely for cross-core visibility. Copying a `Ref<T>` across
-  threads is already safe. Threads allocate and free without waiting for each other, and what is left of a large
-  structure that one drops may be destroyed by another ([memory-model.md §4a, §4b](../01-type-system/memory-model.md)).
+  threads is already safe.
 
 A spawned thread's closure holds a `Ref<Thread>` to its own thread object
 (via `natpy_self_ref`), so the object outlives the thread on both
@@ -106,10 +105,7 @@ Consequences:
   and detaches a daemon one, so a `Thread` object collected before its
   thread finishes never triggers `std::terminate`. When the thread itself
   drops the last reference to its `Thread`, the destructor runs on that
-  thread and detaches instead of joining itself. It detaches too where waiting
-  could come at any allocation, among what an earlier release left on `--no-gc`
-  (memory-model.md §4b): a thread whose handle dies has returned from `run()`,
-  and process exit still waits for its end.
+  thread and detaches instead of joining itself.
 
 ## 5. Intentionally excluded
 

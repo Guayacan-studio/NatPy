@@ -116,21 +116,12 @@ public:
         // in a protected region (ProtectedYield), so closing has observable effects worth resuming for.
         bool closing = false;
         bool close_needed = false;
-#if defined(NATPY_RT_NO_GC)
-        // Counted among what runs Python code when destroyed (detail/release.h), from its first protected `yield`.
-        bool owes_code = false;
-#endif
         // Owns the receiver of a generator *method* for the coroutine frame's whole life: the body
         // only dereferences `this` from its first resume, after the call's full-expression (and any
         // temporary receiver in it) is gone. Type-erased so the promise stays independent of the class.
         std::shared_ptr<void> receiver_keepalive;
 
         promise_type() = default;
-#if defined(NATPY_RT_NO_GC)
-        ~promise_type() {
-            if (owes_code) release::pays_code();
-        }
-#endif
         // The coroutine machinery offers a member coroutine's `*this` (then its parameters) to the
         // promise constructor; only a reference-class receiver (an `object`) is kept alive.
         template <typename Self, typename... Args>
@@ -175,10 +166,6 @@ public:
         YieldAwaiter yield_value(ProtectedYield<U> protected_value) {
             current_value = T(std::move(protected_value.value));
             close_needed = true;
-#if defined(NATPY_RT_NO_GC)
-            if (!owes_code) release::owes_code();
-            owes_code = true;
-#endif
             return {this};
         }
         void return_void() noexcept {}
@@ -307,19 +294,6 @@ private:
         if (!handle_) return;
         promise_type& promise = handle_.promise();
         if (!handle_.done() && promise.close_needed) {
-#if defined(NATPY_RT_NO_GC)
-            if (release::of_earlier()) {  // its `finally` blocks may not run here
-                struct Close : release::Part {
-                    GeneratorImpl generator;
-                    static bool run(release::Part* part, unsigned&) noexcept {
-                        release::free_part(static_cast<Close*>(part));
-                        return true;
-                    }
-                };
-                release::owe(release::make_part<Close>(release::Part{&Close::run}, std::move(*this)));
-                return;
-            }
-#endif
             promise.closing = true;
             handle_.resume();
             if (promise.pending_exception) {

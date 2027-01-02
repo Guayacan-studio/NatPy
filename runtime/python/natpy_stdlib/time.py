@@ -117,18 +117,9 @@ def perf_counter_ns() -> int:
 def sleep(seconds: float) -> None:
     if seconds < 0.0:
         raise ValueError("sleep length must be non-negative")
-    __emit_cpp__("""
-#if defined(NATPY_RT_NO_GC)
-    // The time serves to destroy what this thread's releases left over (memory-model.md, 4b).
-    const auto start = std::chrono::steady_clock::now();
-    const double wanted = seconds;
-    for (bool more = true; more && seconds > 0.0;) {
-        more = NatPy::rt::natpy_rt_release_some();
-        seconds = wanted - std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    }
-#endif
-    std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
-""")
+    __emit_cpp__(
+        "std::this_thread::sleep_for(std::chrono::duration<double>(seconds));"
+    )
 
 
 class _Tm:

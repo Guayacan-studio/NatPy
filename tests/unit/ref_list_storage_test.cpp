@@ -219,6 +219,18 @@ void test_refused_repetition() {
     NATPY_CHECK_EQ(live, 0);
 }
 
+// A release leaves nothing for later, however much only it kept alive.
+void test_nothing_is_freed_later() {
+    Storage s;
+    for (int i = 0; i < 100000; ++i) s.push_back(item(i));
+    Storage shared;
+    shared.push_back(s[7]);
+    s = Storage();
+    NATPY_CHECK_EQ(live, 1);
+    shared.pop_back();
+    NATPY_CHECK_EQ(live, 0);
+}
+
 // An item leaves the list before it is released: what runs then sees the list without it.
 void test_items_leave_before_they_die() {
     Storage s;
@@ -264,7 +276,6 @@ void test_chains_of_owners() {
     for (int i = 0; i < 100; ++i) head = head.operator->()->next;
     NATPY_CHECK_EQ(live, 299900);
     head = nullptr;
-    NatPy::rt::natpy_rt_release_rest();
     NATPY_CHECK_EQ(live, 0);
 }
 
@@ -286,6 +297,7 @@ void test_buffer_address() {
 
 int main() {
     ref_list_storage_test::test_vector_interface();
+    ref_list_storage_test::test_nothing_is_freed_later();
     ref_list_storage_test::test_push_insert_erase();
     ref_list_storage_test::test_self_range_insert_and_copies();
     ref_list_storage_test::test_resize_reserve_and_algorithms();

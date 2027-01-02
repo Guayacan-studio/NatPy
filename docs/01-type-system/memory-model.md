@@ -50,8 +50,8 @@ comparable or lower per-assignment cost. The trade-off, and the reason to
 use `--no-gc`, is **destructor timing**: SGCL's collector runs on a
 background thread and destroys unreachable objects at a non-deterministic
 time, never synchronously with the release of the last reference. `--no-gc` destroys
-an object, on the releasing thread, as soon as its count reaches zero (a large
-structure a part at a time, §4b), at the cost of leaking local cycles again. Neither backend promises *when* that is:
+an object, on the releasing thread, as soon as its count reaches zero, at the
+cost of leaking local cycles again. Neither backend promises *when* that is:
 a resource that must live until, or be released at, a precise point belongs in
 a `with` block (§4, "Object lifetime").
 
@@ -321,9 +321,11 @@ int main() {
 What happens when `main()` returns differs by backend:
 
 - **`--no-gc`:** the allocation is freed synchronously when the last handle to
-  it goes away — no garbage-collection pause, ever; one release destroys at
-  most some hundred objects and leaves the rest for later (§4b). Here that is at the latest
+  it goes away — no garbage-collection pause, ever. Here that is at the latest
   at scope exit; the compiler may move or drop a handle earlier (below).
+  Nothing is put off: when the release returns, all that only it kept alive has been destroyed and its memory can be used
+  again, however large the structure. Dropping a million objects thus takes the time of freeing a million; a program for
+  which that is too long keeps a pool of its own objects.
 - **Default (SGCL):** the `Dog` becomes unreachable once both `Ref` handles
   go out of scope, but its destructor runs on SGCL's background collector
   thread at a non-deterministic later time, not synchronously at the closing
@@ -431,53 +433,8 @@ thread that lost a race reads a node, which is never freed, not memory the progr
 
 SGCL allocates its managed objects itself, from pages with per-thread pools.
 
-## 4b. Bounded release on `--no-gc`
-
-Dropping the last reference to a tree or a list of a million objects would hold the thread for 15 to 25 ms, and freeing a
-long chain by recursion would overflow its stack. On `--no-gc` (`natpy_rt/detail/release.h`) one release therefore destroys at
-most 512 objects, some 10 µs of work; what is left waits, and **the thread that dropped it** destroys it bit by bit:
-
-- each later release destroys up to 64 waiting objects besides its own;
-- each refill of a thread's list of free blocks destroys up to 512 before it asks the pool for memory, and each larger
-  allocation one and one more for every 256 bytes;
-- a wait serves for it: `time.sleep`, `Event.wait`, `Condition.wait`, acquiring a `Semaphore`, waiting for a `Future` or
-  joining a thread goes on destroying until what it waits for happens. An executor's worker does so between tasks;
-- the end of a thread, `gc.collect()` and the end of the process destroy all of it.
-
-Destructors nest at most 64 deep; an object found dead deeper than that waits for them to return. A container of more
-items than the release may still destroy (`list`, `tuple[T, ...]`, `dict`, `set`) is taken apart the same way, its items
-released in parts.
-
-**Memory stays bounded.** An allocation destroys at least as much as it can hold: one object for each block it brings,
-and a large list's items (32 handles that stay alive count as one object) in proportion to its size. So while anything
-waits it shrinks at least as fast as new objects appear, and what waits never exceeds what the program once had alive:
-a program that builds and drops over and over peaks at most at twice the memory. One that
-rebuilds what it has just dropped can run a few percent slower. A thread that only drops what others
-build never allocates; when it leaves something while the rest of an earlier structure still waits, it gives that earlier
-rest to the process, and the next thread that allocates takes it on.
-
-**An idle thread** that neither allocates, releases nor waits through the runtime (one inside a C++ event loop) keeps what
-is left of the last large structure it dropped, and no more. Call `gc.collect()` before such a wait if that is much.
-
-**Python code is never put off.** The analyses that let the compiler borrow a field or keep a list's storage
-([store-effects.md §2](../04-compiler-internals/store-effects.md)) know what a release may run from the type it releases.
-A `__del__` left over from another structure would run where they ruled it out, even inside an allocation, in the middle of
-a container's own work. So nothing is put off while the process holds anything whose destruction runs Python code. A
-release then destroys everything at once, however long it takes, and `__del__` runs where the last reference is dropped, on
-that thread, as it would without this section. The runtime counts such things: objects with a `__del__` that has not run,
-and generators suspended inside a `try` whose `finally` a close must run. A module that declares a `@value_type` with a
-`__del__`, whose instances cannot be counted, ends the putting off for the whole process.
-
-One case is left. The rest of a structure may hold an object the program still uses; the program then stores something
-with a `__del__` into that object and drops it. The rest's reference was the last one, so the `__del__` turns up while the
-rest is being destroyed. It does not run there: the object is kept whole until `gc.collect()` or the end of the process,
-which run it on their own thread, once. After 64 such finds the process puts nothing off any more, so they cannot pile up.
-
-What a `with` holds is released by its `__exit__`, as ever: this section only concerns memory. A native resource that hand-written C++ frees
-in a destructor may be freed later, inside an allocation, and for a thread that only drops, by another thread; such a
-destructor must not call back into compiled Python.
-
-What a `__del__` itself
+An object found dead while 64 others are being destroyed, each inside the one before, waits in a list of its thread until
+they are done (`object::natpy_die`): releasing a linked list of any length takes a bounded stack. What a `__del__` itself
 drops is destroyed at once, up to 16 such calls inside each other. An assignment, a
 `clear()` or a deletion releases the old value last, once the variable or the container no longer shows it, so a
 `__del__` that reads them sees the new state, as in CPython.

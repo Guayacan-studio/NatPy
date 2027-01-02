@@ -1856,22 +1856,19 @@ inline constexpr bool natpy_is_ref_handle_v<NullableRef<X>> = true;
 
 // `std::vector<bool>` packs bits whatever its allocator, and only the standard one's reference type is known elsewhere.
 template <typename T>
-using ValueListStorage = std::conditional_t<
-    std::is_same_v<T, bool>, std::vector<T>,
-    std::conditional_t<std::is_trivially_destructible_v<T>, std::vector<T, small_alloc::Allocator<T>>,
-                       release::Container<std::vector<T, small_alloc::Allocator<T>>>>>;
+using ValueListStorage =
+    std::conditional_t<std::is_same_v<T, bool>, std::vector<T>, std::vector<T, small_alloc::Allocator<T>>>;
 
 // A list of handles shares one untyped vector implementation (detail/ref_list_storage.h).
 template <typename T>
 using ListStorage = std::conditional_t<natpy_is_ref_handle_v<T>, RefListStorage<T>, ValueListStorage<T>>;
 
 template <typename K, typename V>
-using MapStorage = release::Container<
-    std::unordered_map<K, V, PythonHasher, PythonEquator, small_alloc::Allocator<std::pair<const K, V>>>>;
+using MapStorage =
+    std::unordered_map<K, V, PythonHasher, PythonEquator, small_alloc::Allocator<std::pair<const K, V>>>;
 
 template <typename T>
-using SetStorage =
-    release::Container<std::unordered_set<T, PythonHasher, PythonEquator, small_alloc::Allocator<T>>>;
+using SetStorage = std::unordered_set<T, PythonHasher, PythonEquator, small_alloc::Allocator<T>>;
 
 #else
 
