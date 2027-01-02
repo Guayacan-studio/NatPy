@@ -194,6 +194,9 @@ Ref<T> natpy_make_init(Args&&... args) {
     return r;
 }
 
+// Called by a module with a `@value_type` that has a `__del__`; only --no-gc (detail/object_refcount.h) has a use for it.
+inline void natpy_declares_value_finalizer() noexcept {}
+
 // The --no-gc companion counts handles (detail/object_refcount.h); a traced heap cannot tell, so contents are copied.
 template <typename T>
 bool natpy_sole_handle(const Ref<T>&) noexcept {

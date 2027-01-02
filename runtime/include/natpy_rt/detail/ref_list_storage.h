@@ -22,7 +22,8 @@ namespace NatPy::rt::ref_list_detail {
 // Pointer-sized handle slots, relocated bytewise: a handle is one pointer and nothing points at a handle in a list.
 class RefSlotVector {
 public:
-    using Destroy = void (*)(void* first, size_t n) noexcept;
+    // Releases handles from the end of `n` until `most` updates of a count are made; returns how many handles are left.
+    using Destroy = size_t (*)(void* first, size_t n, size_t most) noexcept;
 
     explicit RefSlotVector(Destroy destroy) noexcept : destroy_(destroy) {}
     RefSlotVector(const RefSlotVector&) = delete;
@@ -62,9 +63,9 @@ template <typename R>
 class RefListStorage {
     static_assert(sizeof(R) == sizeof(void*) && std::is_standard_layout_v<R>, "a handle is one pointer");
 
-    static void destroy_slots(void* first, size_t n) noexcept {
+    static size_t destroy_slots(void* first, size_t n, size_t most) noexcept {
         R* const r = static_cast<R*>(first);
-        while (n != 0) {  // from the end, as CPython does
+        for (; n != 0 && most != 0; --most) {  // from the end, as CPython does
             // A run of one object (`[x] * n`) gives up its references in one update, all but the last.
             size_t run = 1;
             while (run < n && r[n - run - 1].operator->() == r[n - 1].operator->()) ++run;
@@ -72,6 +73,7 @@ class RefListStorage {
             std::destroy_at(r + n - 1);
             n -= run;
         }
+        return n;
     }
 
     R* at_slot(size_t i) const noexcept { return reinterpret_cast<R*>(v_.slots() + i); }

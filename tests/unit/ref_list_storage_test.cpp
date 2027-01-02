@@ -264,6 +264,7 @@ void test_chains_of_owners() {
     for (int i = 0; i < 100; ++i) head = head.operator->()->next;
     NATPY_CHECK_EQ(live, 299900);
     head = nullptr;
+    NatPy::rt::natpy_rt_release_rest();
     NATPY_CHECK_EQ(live, 0);
 }
 

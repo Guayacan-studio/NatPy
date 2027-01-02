@@ -91,6 +91,7 @@ NATPY_SOURCES = [
     "src/analysis/noexcept_inference.cpp",
     "src/analysis/refcount_elision.cpp",
     "src/analysis/store_effects.cpp",
+    "src/analysis/class_cycles.cpp",
     "src/analysis/operand_use.cpp",
     "src/analysis/local_ints.cpp",
     "src/analysis/ownership_verify.cpp",
@@ -1423,6 +1424,10 @@ def main() -> None:
         "shape_verify_test",
         [_src("analysis", "shape_verify.cpp"), _src("ir", "conversion.cpp"), _src("sema", "types.cpp")],
     )
+    class_cycles_test = _compile_and_link_cpp_test(
+        "class_cycles_test",
+        [_src("analysis", "class_cycles.cpp"), _src("ir", "conversion.cpp"), _src("sema", "types.cpp")],
+    )
     cpp_text_test = _compile_and_link_cpp_test("cpp_text_test", [_src("codegen", "cpp_text.cpp")])
     invariants_test = _compile_and_link_cpp_test("invariants_test", [])
 
@@ -1481,6 +1486,8 @@ def main() -> None:
             ("natpy_ref_list_storage_test", repo_root / "tests" / "unit" / "ref_list_storage_test.cpp"),
             # The no-GC small-block allocator (runtime/include/natpy_rt/detail/small_alloc.h).
             ("natpy_small_alloc_test", repo_root / "tests" / "unit" / "small_alloc_test.cpp"),
+            # The no-GC bounded release (runtime/include/natpy_rt/detail/release.h).
+            ("natpy_release_test", repo_root / "tests" / "unit" / "release_test.cpp"),
         ):
             obj = backend_env.Object(
                 target=str(unit_test_obj_dir / (f"{exe_name}_{backend}" + backend_env["OBJSUFFIX"])),
@@ -1526,6 +1533,7 @@ def main() -> None:
         ("natpy_operator_rules_test", operator_rules_test),
         ("natpy_ownership_verify_test", ownership_verify_test),
         ("natpy_shape_verify_test", shape_verify_test),
+        ("natpy_class_cycles_test", class_cycles_test),
         ("natpy_terminal_test", terminal_test),
         ("natpy_lock_check_test", lock_check_test),
         *sorted(runtime_test_exes.items()),

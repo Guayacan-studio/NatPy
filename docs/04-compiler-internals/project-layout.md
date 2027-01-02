@@ -201,6 +201,7 @@ NatPy/
 │   │   └── variance.{h,cpp}     #   the variance lattice, type walker and conversion planner
 │   │                            #   (generic-variance.md)
 │   ├── analysis/                # S5 flow analyses over the typed IR
+│   │   ├── class_cycles.{h,cpp} # which classes can form reference cycles (class-cycles.md)
 │   │   ├── shape_verify.{h,cpp} #   every typed node has the children its kind promises (pipeline.md S5.4)
 │   │   ├── definite_assign / definite_init.{h,cpp} # definite assignment of locals (control-flow.md §5)
 │   │   │                        #   and of fields in `__init__` (classes-inheritance.md §4a)
@@ -257,6 +258,9 @@ NatPy/
 │   │   │   ├── ref_list_storage.h # --no-gc storage of a list of handles: one untyped
 │   │   │   │                     #   vector (collections.md)
 │   │   │   ├── small_alloc.h    # --no-gc allocator of small blocks (memory-model.md §4a)
+│   │   │   ├── block_pool.h     # its lock-free shared pools, for state_impl.h alone
+│   │   │   ├── release.h        # --no-gc bounded release (memory-model.md §4b);
+│   │   │   │                     #   release_impl.h, for state_impl.h alone
 │   │   │   ├── state_impl.h     # the runtime's process-wide state, defined by `builtins`
 │   │   │   │                     #   (shared-libraries.md §3)
 │   │   │   └── gc_set_adapter.h # sgcl::unordered_map-based set/frozenset adapter

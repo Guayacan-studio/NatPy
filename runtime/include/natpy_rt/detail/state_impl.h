@@ -38,6 +38,8 @@
 
 #if !defined(NATPY_RT_NO_GC)
 #include "sgcl/state_impl.h"
+#else
+#include "block_pool.h"
 #endif
 
 namespace NatPy {
@@ -282,58 +284,33 @@ std::atomic<uint64_t>& natpy_refcount_stats_releases() {
 // --- small blocks (detail/small_alloc.h) ---
 
 #if defined(NATPY_RT_NO_GC)
+namespace release {
+namespace {
+// What one refill of a thread's list, which brings up to 512 blocks, destroys of what waits; and the memory above
+// which a larger allocation destroys one more. An object costs one unit and is a block, and a list's items cost one for
+// every 32 pointers, so a program that allocates destroys what waits at least as fast as it can build something new.
+constexpr unsigned kHelp = 512;
+constexpr size_t kBytesPerUnit = 256;
+void help(size_t units) noexcept;
+}  // namespace
+}  // namespace release
+
 namespace small_alloc {
 namespace {
-// A chain of free blocks of one class, linked by `next`; the pool's chains by `next_chain` of their first blocks.
-struct Chain {
-    Block* next;
-    Chain* next_chain;
-};
-static_assert(sizeof(Chain) <= kGranule);
+// What the threads share. Immortal and never locked.
+constinit block_pool::Stacks stacks;
+constinit block_pool::Stacks::Head free_chains[kClasses]{};
+constinit block_pool::Fresh fresh;
 
-struct Pool {
-    std::mutex mutex;
-    Chain* chains[kClasses] = {};
-    char* fresh = nullptr;  // the part of the current chunk nothing has used yet
-    size_t fresh_bytes = 0;
-};
-
-Pool& pool() noexcept {
-    static auto* const p = new Pool();
-    return *p;
-}
-
-void give(size_t c, Block* first) noexcept {
-    Chain* const chain = reinterpret_cast<Chain*>(first);
-    Pool& p = pool();
-    std::lock_guard<std::mutex> g(p.mutex);
-    chain->next_chain = p.chains[c];
-    p.chains[c] = chain;
-}
+void give(size_t c, Block* first) noexcept { stacks.push(free_chains[c], first); }
 
 // Returns a chain of class `c`: one some thread gave back, or blocks never used before.
 Block* take(size_t c) {
-    constexpr size_t kChunk = 256 * 1024;
-    constexpr size_t kBatch = 4096;
+    if (void* const chain = stacks.pop(free_chains[c])) return static_cast<Block*>(chain);
     const size_t size = (c + 1) * kGranule;
-    Pool& p = pool();
-    char* at;
-    {
-        std::lock_guard<std::mutex> g(p.mutex);
-        if (Chain* const chain = p.chains[c]) {
-            p.chains[c] = chain->next_chain;
-            return reinterpret_cast<Block*>(chain);
-        }
-        if (p.fresh_bytes < kBatch) {
-            p.fresh = static_cast<char*>(::operator new(kChunk, std::align_val_t(kGranule)));
-            p.fresh_bytes = kChunk;
-        }
-        at = p.fresh;
-        p.fresh += kBatch;
-        p.fresh_bytes -= kBatch;
-    }
+    char* const at = fresh.take();
     Block* next = nullptr;
-    for (size_t i = kBatch / size; i-- > 0;) next = ::new (at + i * size) Block{next};
+    for (size_t i = fresh.kBatch / size; i-- > 0;) next = ::new (at + i * size) Block{next};
     return next;
 }
 
@@ -342,7 +319,9 @@ Block* take(size_t c) {
 constinit thread_local bool thread_ended = false;
 struct ThreadEnd {
     ThreadLists* first = nullptr;
+    bool used = false;
     ~ThreadEnd() {
+        natpy_rt_release_rest();
         thread_ended = true;
         for (ThreadLists* lists = first; lists != nullptr; lists = lists->next) {
             for (size_t c = 0; c < kClasses; ++c) {
@@ -354,6 +333,13 @@ struct ThreadEnd {
     }
 };
 thread_local ThreadEnd thread_end;
+
+// Whether the thread is past its end; if not, its end will destroy what it left.
+bool ends_here() noexcept {
+    if (thread_ended) return true;
+    thread_end.used = true;
+    return false;
+}
 
 // Whether this thread may keep free blocks in `lists`, registering them at the first call.
 bool caches(ThreadLists& lists) noexcept {
@@ -368,6 +354,12 @@ bool caches(ThreadLists& lists) noexcept {
 }  // namespace
 
 void* refill(ThreadLists& lists, size_t c) {
+    release::help(release::kHelp);  // first: what it destroys is the nearest memory there is
+    if (Block* const freed = lists.classes[c].first) {
+        lists.classes[c].first = freed->next;
+        ++lists.classes[c].room;
+        return freed;
+    }
     Block* const got = take(c);
     if (got->next == nullptr) return got;
     if (!caches(lists)) {
@@ -397,7 +389,14 @@ void overflow(ThreadLists& lists, size_t c, Block* block) noexcept {
     list.first = block;
     --list.room;
 }
+
+void* allocate_from_system(size_t n) {
+    release::help(n / release::kBytesPerUnit + 1);
+    return ::operator new(n);
+}
 }  // namespace small_alloc
+
+#include "release_impl.h"
 #endif
 
 // --- process lifecycle (I6) ---
@@ -429,6 +428,21 @@ void untag_heap() {
 }
 #endif
 }  // namespace
+
+bool natpy_rt_release_some() noexcept {
+#if defined(NATPY_RT_NO_GC)
+    return release::some();
+#else
+    return false;
+#endif
+}
+
+void natpy_rt_release_rest() noexcept {
+#if defined(NATPY_RT_NO_GC)
+    while (release::some_of_rest()) {
+    }
+#endif
+}
 
 bool natpy_rt_process_executors_closed() noexcept {
     return executors_closed.load(std::memory_order_acquire);
@@ -473,6 +487,8 @@ void natpy_rt_process_shutdown() {
     finalizing.store(true, std::memory_order_release);
 #if !defined(NATPY_RT_NO_GC)
     sgcl::collector::terminate();
+#else
+    release::everything();
 #endif
 }
 
@@ -574,6 +590,43 @@ void* RefSlotVector::open_gap(size_t pos, size_t n) {
     return slots_ + pos;
 }
 
+namespace {
+struct SlotPart : release::Part {
+    void** slots;
+    size_t size;
+    size_t capacity;
+    RefSlotVector::Destroy destroy;
+
+    static bool release_some(Part* self, unsigned& budget) noexcept {
+        auto* const p = static_cast<SlotPart*>(self);
+        while (p->size != 0) {
+            if (budget == 0) return false;
+            --budget;
+            p->size = p->destroy(p->slots, p->size, release::kItemsPerUnit);
+        }
+        free_slots(p->slots, p->capacity);
+        release::free_part(p);
+        return true;
+    }
+};
+
+// Releases `n` handles that left their list; false if they went, with their buffer of `capacity`, into a Part.
+bool release_slots(void** slots, size_t n, size_t capacity, RefSlotVector::Destroy destroy) noexcept {
+    if (n == 1) {
+        destroy(slots, 1, 1);
+        return true;
+    }
+    if (release::fits(n, n / release::kItemsPerUnit)) {
+        release::Scope scope;
+        destroy(slots, n, n);
+        return true;
+    }
+    release::release_part(
+        release::make_part<SlotPart>(release::Part{&SlotPart::release_some}, slots, n, capacity, destroy));
+    return false;
+}
+}  // namespace
+
 // The handles leave the list before they are released: a `__del__` may read the list, or change it.
 void RefSlotVector::close_gap(size_t pos, size_t n) noexcept {
     if (n == 0) return;
@@ -581,7 +634,7 @@ void RefSlotVector::close_gap(size_t pos, size_t n) noexcept {
         void** const removed = std::exchange(slots_, nullptr);
         const size_t capacity = std::exchange(capacity_, 0);
         size_ = 0;
-        destroy_(removed, n);
+        if (!release_slots(removed, n, capacity, destroy_)) return;
         if (slots_ == nullptr) {
             slots_ = removed;
             capacity_ = capacity;
@@ -595,8 +648,14 @@ void RefSlotVector::close_gap(size_t pos, size_t n) noexcept {
     std::memcpy(removed, slots_ + pos, n * sizeof(void*));
     std::memmove(slots_ + pos, slots_ + pos + n, (size_ - pos - n) * sizeof(void*));
     size_ -= n;
-    destroy_(removed, n);
-    if (removed != few) free_slots(removed, n);
+    if (n == 1) {
+        destroy_(few, 1, 1);
+    } else if (removed == few) {
+        release::Scope scope;
+        destroy_(few, n, n);
+    } else if (release_slots(removed, n, n, destroy_)) {
+        free_slots(removed, n);
+    }
 }
 
 void RefSlotVector::reserve(size_t n) {

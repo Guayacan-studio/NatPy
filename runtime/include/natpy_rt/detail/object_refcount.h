@@ -16,6 +16,7 @@
 
 #include "exception_fwd.h"
 #include "late_init.h"
+#include "release.h"
 #include "small_alloc.h"
 #include "../type_id.h"
 
@@ -429,33 +430,11 @@ struct NatpyItemSink {
 class object {
 private:
     mutable std::atomic<uint32_t> ref_count_{1};
-    bool natpy_finalizable_ = false;
+    mutable bool natpy_finalizable_ = false;  // its `__del__` has not run yet
 
     // Runs the finalizer with the count pinned at 1 so `self` may be retained and released inside `__del__`; returns
     // false when the finalizer resurrected the object (a reference outlived it), leaving it alive.
-    bool natpy_finalize_at_zero() const noexcept {
-        ref_count_.store(1, std::memory_order_relaxed);
-        // What `__del__` itself drops dies there, however deep in a chain its object is: a lock is released when its
-        // holder's call ends.
-        small_alloc::ThreadLists& thread = small_alloc::thread_lists;
-        if (thread.finalizing < small_alloc::kDeepestFinalizer) {
-            const unsigned dying = std::exchange(thread.dying, 0);
-            small_alloc::DeadObject* const dead = std::exchange(thread.dead, nullptr);
-            ++thread.finalizing;
-            const_cast<object*>(this)->natpy_finalize();
-            --thread.finalizing;
-            thread.dying = dying;
-            thread.dead = dead;
-        } else {
-            const_cast<object*>(this)->natpy_finalize();
-        }
-        return ref_count_.fetch_sub(1, std::memory_order_acq_rel) == 1;
-    }
-
-    void natpy_die_now() const noexcept {
-        if (natpy_finalizable_ && !natpy_finalize_at_zero()) return;
-        __natpy_ti__(NATPY_TI_OP_DESTROY);
-    }
+    NATPY_RT_API bool natpy_finalize_at_zero() const noexcept;
 
 public:
     object() = default;
@@ -512,31 +491,20 @@ public:
         if (ref_count_.fetch_sub(1, std::memory_order_acq_rel) == 1) natpy_die();
     }
 
-    // Finalizes and destroys the object. A chain of owners (a long linked list) dies kDeepestDeath objects at a time, so
-    // its length is not limited by the stack.
-    void natpy_die() const noexcept {
-        small_alloc::ThreadLists& thread = small_alloc::thread_lists;
-        if (thread.dying == small_alloc::kDeepestDeath) {
-            thread.dead = ::new (small_alloc::allocate(sizeof(small_alloc::DeadObject)))
-                small_alloc::DeadObject{this, thread.dead};
-            return;
-        }
-        ++thread.dying;
-        natpy_die_now();
-        while (thread.dying == 1 && thread.dead != nullptr) {
-            small_alloc::DeadObject* const next = thread.dead;
-            thread.dead = next->next;
-            const object* const o = static_cast<const object*>(next->object);
-            small_alloc::deallocate(next, sizeof(small_alloc::DeadObject));
-            o->natpy_die_now();
-        }
-        --thread.dying;
+    // The last reference is gone: finalizes and destroys the object, or puts it off while many others are being
+    // destroyed around it (detail/release.h).
+    NATPY_RT_API void natpy_die() const noexcept;
+    // Destroys it here. Called by the runtime owner alone.
+    void natpy_die_now() const noexcept {
+        if (natpy_finalizable_ && !natpy_finalize_at_zero()) return;
+        __natpy_ti__(NATPY_TI_OP_DESTROY);
     }
 
     // The topmost `__del__` class's once-only guard initializer (`bool natpy_del_done_ = this->natpy_arm_finalizer()`):
     // marks the object so `release()` runs `natpy_finalize()` while the object is still fully formed, before any
     // destructor starts (dunder-methods.md §1). Objects without `__del__` pay one always-false byte test at death.
     bool natpy_arm_finalizer() noexcept {
+        if (!natpy_finalizable_) release::owes_code();  // two `__del__` bases have a guard each
         natpy_finalizable_ = true;
         return false;
     }
@@ -598,6 +566,9 @@ inline void obj_release(const object* o) noexcept { o->release(); }
 inline void obj_retain_n(const object* o, uint32_t n) noexcept { o->retain_n(n); }
 inline void obj_release_n(const object* o, uint32_t n) noexcept { o->release_n(n); }
 }  // namespace refcount_detail
+
+// A module declares a `@value_type` with a `__del__`, which is its destructor (dunder-methods.md §1).
+inline void natpy_declares_value_finalizer() noexcept { release::value_finalizers(); }
 
 // Whether `h` is the only handle of its object, whose contents may then be taken instead of copied.
 template <typename T>

@@ -279,6 +279,9 @@ The document map:
 - [`docs/04-compiler-internals/store-effects.md`](docs/04-compiler-internals/store-effects.md) —
   the S5.8 pass: which fields / module variables a call may store, and the field and module-variable
   reads held through an owning copy because their own expression may release them.
+- [`docs/04-compiler-internals/class-cycles.md`](docs/04-compiler-internals/class-cycles.md) —
+  which classes' instances can be part of a reference cycle, from their field types, in a program and in a library whose
+  classes others extend; reported by `--verbose`, used by nothing yet.
 - [`docs/04-compiler-internals/known-gaps.md`](docs/04-compiler-internals/known-gaps.md) —
   living list of what NatPy gets wrong and has no fix yet, each with a failing
   sample and its workaround (not normative).

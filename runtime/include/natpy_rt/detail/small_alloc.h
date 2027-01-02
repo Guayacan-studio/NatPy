@@ -2,8 +2,9 @@
 // lists, so allocating and freeing one costs a few instructions and no lock (docs/01-type-system/memory-model.md §4a).
 //
 // Each image keeps its own lists, but every block has the same origin: chunks the `builtins` owner carves and never
-// returns to the system. A block may therefore be freed by any thread and through any image. Builds under a sanitizer
-// use the system's allocator, which the sanitizer watches.
+// returns to the system. A block may therefore be freed by any thread and through any image. What threads share is
+// lock-free (detail/block_pool.h): none waits for another. Builds under a sanitizer use the system's allocator, which
+// the sanitizer watches.
 #pragma once
 
 #include <cstddef>
@@ -38,27 +39,19 @@ struct FreeList {
     unsigned room;
 };
 
-// An object with no owner left, waiting for the destruction it was found in to unwind (object::natpy_die).
-struct DeadObject {
-    const void* object;
-    DeadObject* next;
-};
-inline constexpr unsigned kDeepestDeath = 64;
-// How many `__del__` calls inside each other destroy at once what they drop.
-inline constexpr unsigned kDeepestFinalizer = 16;
-
 struct ThreadLists {
     FreeList classes[kClasses];
     ThreadLists* next;  // the thread's lists of another image
     bool registered;
-    unsigned dying;  // how many objects are being destroyed, each inside the one before
-    DeadObject* dead;
-    unsigned finalizing;  // how many `__del__` calls are running, each inside the one before
 };
 
 // The slow paths, in the `builtins` owner: a block of class `c` when the thread has none, and a free into a full list.
 NATPY_RT_API void* refill(ThreadLists& lists, size_t c);
 NATPY_RT_API void overflow(ThreadLists& lists, size_t c, Block* block) noexcept;
+
+// An allocation the lists do not serve: it first destroys a part, in proportion to `n`, of what earlier releases left
+// over (detail/release.h).
+NATPY_RT_API void* allocate_from_system(size_t n);
 
 // Trivially constructed and destroyed: usable at any point of a thread's life, with no guard on access.
 // natpy-state: every image's lists hold blocks of the owner's one pool, so a copy per image is harmless.
@@ -77,7 +70,7 @@ inline void* allocate(size_t n) {
         return b;
     }
 #endif
-    return ::operator new(n);
+    return allocate_from_system(n);
 }
 
 inline void deallocate(void* p, size_t n) noexcept {
