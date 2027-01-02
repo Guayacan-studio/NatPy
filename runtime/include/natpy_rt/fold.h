@@ -2,6 +2,8 @@
 // each element here instead of storing it in a list first. And the builtins that fold a `list`, with no iterator.
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <initializer_list>
 #include <optional>
@@ -177,6 +179,26 @@ bool natpy_list_has(P* given) {
         }
     }
     return false;
+}
+
+// The same of the items of a display, in an array that no code of the program's can reach.
+template <typename T, size_t N>
+T natpy_sum_of(const std::array<T, N>& items) {
+    T total{};
+    for (const T& item : items) total = natpy_arith_add(total, item);
+    return total;
+}
+template <bool Most, typename T, size_t N>
+T natpy_best_of(const std::array<T, N>& items) {
+    const T* best = &items[0];
+    for (size_t i = 1; i < N; ++i) {
+        if (natpy_better<Most>(items[i], *best)) best = &items[i];
+    }
+    return *best;
+}
+template <bool Truth, typename T, size_t N>
+bool natpy_one_is(const std::array<T, N>& items) {
+    return std::any_of(items.begin(), items.end(), [](const T& item) { return natpy_truthy(item) == Truth; });
 }
 
 }  // namespace NatPy::rt

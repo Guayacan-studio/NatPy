@@ -3704,7 +3704,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         emit_assign_general(out, node, indent);
     }
 
-    // `a, b = x, y` that declares every name on the left: one declaration each.
+    // `a, b = x, y` (or `= [x, y]`) that declares every name on the left: one declaration each.
     bool emit_parallel_declarations(std::ostream& out, const TypedNode& node, int indent) {
         if (node.children.size() != 2 || node.annotations.deferred_borrow_store ||
             node.annotations.assign_value_first) {
@@ -3712,7 +3712,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         }
         const TypedNode& target = node.children[0];
         const TypedNode& value = node.children[1];
-        if (target.kind != TypedNodeKind::TupleExpr || value.kind != TypedNodeKind::TupleExpr ||
+        if (target.kind != TypedNodeKind::TupleExpr ||
+            (value.kind != TypedNodeKind::TupleExpr && value.kind != TypedNodeKind::ListExpr) ||
             display_has_unpack(value) || target.children.size() != value.children.size()) {
             return false;
         }
@@ -5550,7 +5551,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             hoisted_generator_receiver = true;
             for_indent = indent + 1;
         }
-        std::string iter_text = emit_expr(iter_node);
+        // A cursor's shadows are owned again after the loop, from a list that still holds the items.
+        const bool from_array = fits_array(iter_node) && node.annotations.deferred_owned_locals.empty();
+        std::string iter_text = from_array ? display_array(iter_node) : emit_expr(iter_node);
         // Defensive: only the hoisted Call node above should ever set this,
         // and emit_call always consumes it on read -- but if this loop's
         // iter_node wasn't actually the shape that reads it (e.g. a
@@ -5616,17 +5619,25 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // exactly as in any other loop. Must NOT fire for a generator whose *element* type is a
         // tuple (`for x, y in zip(a, b):`): that yields one tuple per iteration rather than
         // being one (ResolvedType::is_generator is the discriminator).
-        if (is_core_type(iter_node.type, "tuple")) {
-            std::string elem_t = storage_of(node.children[1].type);
-            std::string items = "NatPy::rt::natpy_tuple_items<" + elem_t + ">(" + iter_text + ")";
-            if (is_declared(tname)) {
-                out << ind(indent) << "for (const auto& __e : " << items << ") {\n";
-                out << ind(indent + 1) << resolved_name(tname) << " = __e;\n";
+        // So are the items of a list display, which nothing but the loop ever sees. Each item is read where it lies, and
+        // may be taken from there.
+        if (is_core_type(iter_node.type, "tuple") || from_array) {
+            const std::string elem_t = from_array ? display_slot_types(iter_node).at(0) : storage_of(node.children[1].type);
+            const std::string items =
+                from_array ? iter_text : "NatPy::rt::natpy_tuple_items<" + elem_t + ">(" + iter_text + ")";
+            const bool cursor = fresh_target && node.children[1].annotations.storage == TypedAnnotations::Storage::Borrow;
+            if (!fresh_target || cursor) {
+                out << ind(indent) << "for (const auto& __e : " << items << ") {\n"
+                    << ind(indent + 1)
+                    << (cursor ? bare_reference_inner_type(required(node.children[1].type, "type of a loop variable"),
+                                                           own_.dotted_name, &ctx_) + "* " + tname_cpp + " = __e.get();\n"
+                               : resolved_name(tname) + " = __e;\n");
             } else {
-                out << ind(indent) << "for (" << elem_t << " " << tname_cpp << " : " << items << ") {\n";
+                out << ind(indent) << "for (" << elem_t << "& " << tname_cpp << " : " << items << ") {\n";
             }
             push_scope();
             if (fresh_target) mark_declared(tname);
+            if (cursor) mark_borrowed(tname);
             emit_for_target_bind(out, indent + 1, node, target_ast, tname);
             emit_block_stmts(out, body_block, indent + 1);
             pop_scope();
@@ -11216,6 +11227,7 @@ private:
             return emit_stdlib_intrinsic_call(node, by_ast);
         }
         if (std::optional<std::string> fused = emit_fused_comprehension(node, by_ast)) return *fused;
+        if (std::optional<std::string> folded = emit_folded_display(node, by_ast)) return *folded;
 
         bool has_receiver = node.annotations.call_binding.has_value() && node.annotations.call_binding->has_receiver;
         std::string receiver_text;
@@ -11751,6 +11763,7 @@ private:
                 // not in the ref_map rename table, so spelled literally)
                 // `__len__()` exists on its vtable.
                 bool arg_has_raw_len = is_builtin(arg_type, {"list", "dict", "set", "frozenset", "str"});
+                if (fits_array(node.children[0])) return "static_cast<int64_t>(" + display_array(node.children[0]) + ".size())";
                 if (!arg_has_raw_len) return "static_cast<int64_t>(" + emit_member_prefix(node.children[0]) + "__len__())";
                 const std::string arg = emit_expr(node.children[0]);
                 return "NatPy::rt::natpy_len(" + object_of(node.children[0], arg) + ")";
@@ -12805,6 +12818,44 @@ private:
                 out << sink << "(" << item << ");\n";
             }
         });
+    }
+
+    // Whether `node` is a list display whose items, where one expression or loop is all that reads them, go in an array
+    // instead of a list. An array of more would take a large part of a stack frame, and an `await` among them may need a
+    // coroutine of its own, whose result is the list.
+    static bool fits_array(const TypedNode& node) {
+        return node.kind == TypedNodeKind::ListExpr && !node.children.empty() && node.children.size() <= 64 &&
+               !display_has_unpack(node) && !contains_await(node);
+    }
+
+    // Its items, evaluated in order.
+    std::string display_array(const TypedNode& node) {
+        return with_prelude(node, [&] {
+            const std::string elem = display_slot_types(node).at(0);
+            std::vector<std::string> items;
+            for (const TypedNode& c : node.children) items.push_back(emit_literal_element(c, elem));
+            return "std::array<" + elem + ", " + std::to_string(items.size()) + ">{" + comma_list(items) + "}";
+        });
+    }
+
+    // `sum`, `min`, `max`, `any` or `all` of a list display alone: a fold of an array (control-flow.md §4a).
+    std::optional<std::string> emit_folded_display(const TypedNode& node,
+                                                   const std::map<const AstNode*, const TypedNode*>& by_ast) {
+        static const std::map<std::string, std::string> kFolds = {{"builtins::sum", "sum_of("},
+                                                                  {"builtins::min", "best_of<false>("},
+                                                                  {"builtins::max", "best_of<true>("},
+                                                                  {"builtins::any", "one_is<true>("},
+                                                                  {"builtins::all", "one_is<false>("}};
+        if (!node.annotations.callee.has_value() || !node.annotations.call_binding.has_value()) return std::nullopt;
+        const auto fold = kFolds.find(node.annotations.callee->key);
+        if (fold == kFolds.end()) return std::nullopt;
+        const std::vector<const AstNode*>& args = node.annotations.call_binding->args_in_param_order;
+        const TypedNode& display = typed_argument(by_ast, args.at(0));
+        if (!fits_array(display) || std::any_of(args.begin() + 1, args.end(), [](const AstNode* a) { return a != nullptr; })) {
+            return std::nullopt;
+        }
+        return (fold->first == "builtins::all" ? "!NatPy::rt::natpy_" : "NatPy::rt::natpy_") + fold->second +
+               display_array(display) + ")";
     }
 
     // With `repeat`, the non-empty literal `node` times that count (repeats_list_literal).

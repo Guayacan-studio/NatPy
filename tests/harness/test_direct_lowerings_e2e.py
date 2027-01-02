@@ -3,7 +3,8 @@
 
 Emits C++ (`-c`) for fixtures that the harness also runs against CPython on both backends, and asserts:
 
-  - `for b in data` over a `bytes` or a `bytearray` runs over its storage, with no iterator (control-flow.md §1).
+  - `for b in data` over a `bytes` or a `bytearray` runs over its storage, with no iterator (control-flow.md §1);
+  - a list display that a loop, an unpacking or a fold uses up is an array, and none of them makes a list (§4a).
 """
 from __future__ import annotations
 
@@ -63,6 +64,15 @@ def main() -> int:
     body = fn(cpp, "test_bytearray_changed_by_the_body")
     want("->natpy_cdata()[__li]" in body and "__it->" not in body, "a bytearray is read live, by index", body)
     want("__it->" not in fn(cpp, "test_comprehensions"), "comprehensions over bytes", fn(cpp, "test_comprehensions"))
+
+    cpp = emit("displays_used_once")
+    for name in ("each_once", "test_loops", "test_folds"):
+        body = fn(cpp, name)
+        want("std::array<int64_t, 3>{" in body, f"{name}: the items of a display in an array", body)
+    body = fn(cpp, "test_loops_over_objects")
+    want("& pet : std::array<" in body or "__e : std::array<" in body, "objects are read where they lie", body)
+    body = fn(cpp, "test_folds")
+    want("natpy_sum_of(" in body and "natpy_best_of<true>(" in body and "natpy_one_is<" in body, "folds of arrays", body)
 
     for f in failures:
         print("FAIL:", f)
