@@ -12877,9 +12877,32 @@ private:
                    comma_list(items) + "}, static_cast<int64_t>(" + emit_expr(*repeat) + ")}.make()";
         }
         if (display_has_unpack(node)) return emit_unpacking_display(node, list_t, "append", elem);
+        if (literal_column(node, 0, node.children.size(), elem)) {
+            return "NatPy::rt::natpy_make_ref<" + list_t + ">(" + literal_table(node, 0, node.children.size()) + ")";
+        }
         std::vector<std::string> items;
         for (const TypedNode& c : node.children) items.push_back(emit_literal_element(c, elem));
         return "NatPy::rt::natpy_display<" + list_t + ">({" + comma_list(items) + "})";
+    }
+
+    // Whether `n` children of a display from `first` on, stored in slots of C++ type `slot`, are `str` literals, and so many
+    // that they are written as one table: `"..."_s` is an instantiation of its own for each (strings.md §2).
+    bool literal_column(const TypedNode& display, size_t first, size_t n, const std::string& slot) {
+        const auto at = display.children.begin() + static_cast<std::ptrdiff_t>(first);
+        return n >= 16 && slot == "NatPy::rt::Ref<" + render_imported_name("builtins", "str") + ">" &&
+               std::all_of(at, at + static_cast<std::ptrdiff_t>(n),
+                           [](const TypedNode& c) { return c.kind == TypedNodeKind::Constant; });
+    }
+
+    // That table, as the array of the `str` objects they denote.
+    std::string literal_table(const TypedNode& display, size_t first, size_t n) {
+        std::string texts;
+        for (size_t i = first; i < first + n; ++i) {
+            texts += (i == first ? "" : ",\n" + ind(1)) + render_static_str_literal(display.children[i].ast->get("value")->as_string());
+        }
+        return "NatPy::rt::natpy_literals<" + render_imported_name("builtins", "str") +
+               ">([] {\n" + ind(1) + "static constexpr NatPy::rt::StaticStr __texts[] = {\n" + ind(1) + texts + "};\n" + ind(1) +
+               "return std::span(__texts);\n})";
     }
 
     std::string emit_dict_literal(const TypedNode& node) {
@@ -12896,6 +12919,24 @@ private:
         std::string dict_t = qualified_generic_class_name("dict", ctx_) + "<" + key_t + ", " + val_t + ">";
         if (n == 0) return "NatPy::rt::natpy_make_init<" + dict_t + ">()";
         if (display_has_unpack(node)) return emit_unpacking_dict_display(node, dict_t, key_t, val_t);
+        if (literal_column(node, 0, n, key_t) || literal_column(node, n, n, val_t)) {
+            return filled(node, dict_t, [&](std::ostream& out, const std::string& result) {
+                // The literals of one column have no effects, so the other may be evaluated by itself.
+                auto column = [&](const char* name, size_t first, const std::string& slot) {
+                    if (literal_column(node, first, n, slot)) {
+                        out << "const auto& " << name << " = " << literal_table(node, first, n) << ";\n";
+                        return;
+                    }
+                    std::vector<std::string> items;
+                    for (size_t i = first; i < first + n; ++i) items.push_back(emit_literal_element(node.children[i], slot));
+                    out << "const " << slot << " " << name << "[] = {" << comma_list(items) << "};\n";
+                };
+                out << "{\n" << result << "->natpy_reserve(" << n << ");\n";
+                column("__keys", 0, key_t);
+                column("__values", n, val_t);
+                out << "for (size_t __i = 0; __i < " << n << "; ++__i) " << result << "->setitem(__keys[__i], __values[__i]);\n}\n";
+            });
+        }
         std::vector<std::string> entries;
         for (size_t i = 0; i < n; ++i) {
             entries.push_back("{" + emit_literal_element(node.children[i], key_t) + ", " +
@@ -12969,6 +13010,12 @@ private:
         // `SetCollection<T>` RT storage type.
         std::string set_t = qualified_generic_class_name("set", ctx_) + "<" + elem + ">";
         if (display_has_unpack(node)) return emit_unpacking_display(node, set_t, "add", elem);
+        if (literal_column(node, 0, node.children.size(), elem)) {
+            return filled(node, set_t, [&](std::ostream& out, const std::string& result) {
+                out << "for (const auto& __text : " << literal_table(node, 0, node.children.size()) << ") " << result
+                    << "->add(__text);\n";
+            });
+        }
         std::vector<std::string> items;
         for (const TypedNode& c : node.children) items.push_back(emit_literal_element(c, elem));
         return "NatPy::rt::natpy_display<" + set_t + ">({" + comma_list(items) + "})";

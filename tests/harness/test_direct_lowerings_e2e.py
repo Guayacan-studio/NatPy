@@ -5,7 +5,8 @@ Emits C++ (`-c`) for fixtures that the harness also runs against CPython on both
 
   - `for b in data` over a `bytes` or a `bytearray` runs over its storage, with no iterator (control-flow.md §1);
   - a list display that a loop, an unpacking or a fold uses up is an array, and none of them makes a list (§4a);
-  - `x ** 2` and `x ** 3` are multiplications (operators-dunders.md §5a).
+  - `x ** 2` and `x ** 3` are multiplications (operators-dunders.md §5a);
+  - a display of many string literals is one table, a short one the literals themselves (strings.md §2).
 """
 from __future__ import annotations
 
@@ -78,6 +79,13 @@ def main() -> int:
     cpp = emit("int_powers")
     want("natpy_int_power<2>(" in fn(cpp, "square") and "natpy_int_power<3>(" in fn(cpp, "cube") and
          "natpy_int_pow(" in fn(cpp, "power"), "only a literal 2 or 3 is unrolled", fn(cpp, "square"))
+
+    cpp = emit("string_literal_tables")
+    for name in ("words", "unique", "counted", "names", "pairs"):
+        body = fn(cpp, name)
+        want("natpy_literals<" in body and '"_s' not in body, f"{name}: the literals as one table", body)
+    want("natpy_literals<" not in fn(cpp, "maybe") and '"m0"_s' in fn(cpp, "maybe"), "a `str | None` slot keeps its literals",
+         fn(cpp, "maybe"))
 
     for f in failures:
         print("FAIL:", f)

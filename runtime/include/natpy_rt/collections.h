@@ -14,6 +14,7 @@
 #include <list>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
@@ -2111,6 +2112,21 @@ void natpy_hashed_reserve(Storage& storage, size_t n) {
 template <typename C>
 Ref<C> natpy_display(std::initializer_list<typename C::natpy_item> items) {
     return natpy_make_ref<C>(items);
+}
+
+// The `str` literals of one display, which `texts()` gives, as objects of the class `S`: one instantiation for all of
+// them. Each is made once, as a literal written by itself is (string.h). A `ListStorage` of them would bring the code that
+// grows one into every object file that has such a display.
+template <typename S, typename Texts>
+const std::vector<Ref<S>>& natpy_literals(Texts texts) {
+    // natpy-state: immutable objects; CPython promises nothing about a literal's identity
+    static const auto* const values = [&] {
+        auto* made = new std::vector<Ref<S>>();
+        made->reserve(texts().size());
+        for (const auto& text : texts()) made->push_back(natpy_make_ref<S>(text));
+        return made;
+    }();
+    return *values;
 }
 
 // Room in a list for the items a comprehension will append, one for each of `[start, stop)`. Only a hint: the loop may

@@ -402,7 +402,11 @@ NatPy::rt::StaticStr{"caf\303\251", 5, 4}
   in CPython: a literal is written `"paid"_s`, whose operator (`natpy_rt/string.h`)
   returns it from a function-local static that nothing destroys (equal literals of
   an image share it). A literal longer than 48 bytes has a static of its own at the
-  place it is written (`natpy_long_literal`).
+  place it is written (`natpy_long_literal`). A list or set display of 16 or more
+  literals, and a dict display of as many literal keys or values, writes them as one
+  constant table (`natpy_literals`), from which the container is filled: each
+  `"..."_s` is a template instantiation, about 2.5 ms of compile time and
+  2 KB of object code at `-O3`. The objects are made once all the same.
   `bytes` literals are shared the same way.
 
 **Escaping rule**, normative: every byte `< 0x20`, `0x7f`, or `>= 0x80` (when

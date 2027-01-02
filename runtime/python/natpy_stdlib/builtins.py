@@ -1984,6 +1984,10 @@ class list[T](_MutableSequence[T]):
 
     public: using natpy_item = T;
     public: explicit list(std::initializer_list<T> init) : _storage(init) {}
+    public: explicit list(const std::vector<T>& items) {
+        _storage.reserve(items.size());
+        for (const T& item : items) _storage.push_back(item);
+    }
 
     // `[item, ...] * count`, whose operands codegen writes in evaluation order (emit_list_literal).
     public: template <size_t K> struct Repeated {
