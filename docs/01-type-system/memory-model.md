@@ -403,13 +403,28 @@ allocator takes a lock or a lookup for each, which used to be most of such a pro
 
 - Sizes are rounded up to 16-byte classes. Each thread keeps a free list per class, so an allocation or a free is a
   few instructions with no atomic operation.
-- A thread's list holds at most 512 blocks; past that, half go back to a pool shared under a mutex, where a thread with
-  an empty list finds them. A thread that ends returns all it holds. A block may be freed by any thread.
+- A thread's list holds at most 512 blocks; past that, half go back to a shared pool, where a thread with an empty list
+  finds them. A thread that ends returns all it holds. A block may be freed by any thread.
+- The pool is lock-free (`detail/block_pool.h`): no thread waits for another to allocate or to free, one that is
+  suspended halfway included. Only the system's own allocator, asked for a chunk or a larger block, may make one wait.
 - The pool carves its blocks out of 256 KiB chunks it never returns to the system: a program's small blocks cost its
   peak, not its current use. Larger blocks go to the system's allocator.
 - The pool belongs to the `builtins` owner, so a block may cross images
   ([shared-libraries.md §3](../04-compiler-internals/shared-libraries.md)); the per-thread lists exist once per image.
 - Under AddressSanitizer, ThreadSanitizer or MemorySanitizer everything goes to the system's allocator, which they watch.
+
+**The pool's stacks.** Each size class is a stack of chains of blocks. Its head is one 64-bit word: a 32-bit index into a
+table of nodes, and a 32-bit tag. A node holds its chain as an ordinary pointer. So the scheme needs no spare address
+bits, which arm64's tagged pointers, a 57-bit address space or a 32-bit one would each leave a different number of, and a
+thread that lost a race reads a node, which is never freed, not memory the program may be writing to.
+- *ABA.* Every push adds one to the tag and a pop keeps it, so a pop is fooled only if it is suspended between its load
+  and its compare-and-swap for a multiple of 2^32 pushes onto the same stack, exactly. A push hands over a thread's
+  surplus, some 256 blocks freed one by one: that many take over 10^12 frees. A 20-bit tag, which is what fits beside a
+  48-bit address, would allow it after some 10^8 frees, about a second of a busy program.
+- *Memory order.* A push publishes with a release and a pop acquires; every change of a head is a read-modify-write, so
+  the order carries over a chain of them, on arm64 and wasm as on x86-64.
+- *Platforms.* It needs a lock-free 64-bit compare-and-swap, which every target has (wasm with threads included; without
+  them the operations are plain ones). Shared libraries reach the one pool through the owner's functions.
 
 SGCL allocates its managed objects itself, from pages with per-thread pools.
 

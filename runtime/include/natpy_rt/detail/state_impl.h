@@ -38,6 +38,8 @@
 
 #if !defined(NATPY_RT_NO_GC)
 #include "sgcl/state_impl.h"
+#else
+#include "block_pool.h"
 #endif
 
 namespace NatPy {
@@ -284,56 +286,20 @@ std::atomic<uint64_t>& natpy_refcount_stats_releases() {
 #if defined(NATPY_RT_NO_GC)
 namespace small_alloc {
 namespace {
-// A chain of free blocks of one class, linked by `next`; the pool's chains by `next_chain` of their first blocks.
-struct Chain {
-    Block* next;
-    Chain* next_chain;
-};
-static_assert(sizeof(Chain) <= kGranule);
+// What the threads share. Immortal and never locked.
+constinit block_pool::Stacks stacks;
+constinit block_pool::Stacks::Head free_chains[kClasses]{};
+constinit block_pool::Fresh fresh;
 
-struct Pool {
-    std::mutex mutex;
-    Chain* chains[kClasses] = {};
-    char* fresh = nullptr;  // the part of the current chunk nothing has used yet
-    size_t fresh_bytes = 0;
-};
-
-Pool& pool() noexcept {
-    static auto* const p = new Pool();
-    return *p;
-}
-
-void give(size_t c, Block* first) noexcept {
-    Chain* const chain = reinterpret_cast<Chain*>(first);
-    Pool& p = pool();
-    std::lock_guard<std::mutex> g(p.mutex);
-    chain->next_chain = p.chains[c];
-    p.chains[c] = chain;
-}
+void give(size_t c, Block* first) noexcept { stacks.push(free_chains[c], first); }
 
 // Returns a chain of class `c`: one some thread gave back, or blocks never used before.
 Block* take(size_t c) {
-    constexpr size_t kChunk = 256 * 1024;
-    constexpr size_t kBatch = 4096;
+    if (void* const chain = stacks.pop(free_chains[c])) return static_cast<Block*>(chain);
     const size_t size = (c + 1) * kGranule;
-    Pool& p = pool();
-    char* at;
-    {
-        std::lock_guard<std::mutex> g(p.mutex);
-        if (Chain* const chain = p.chains[c]) {
-            p.chains[c] = chain->next_chain;
-            return reinterpret_cast<Block*>(chain);
-        }
-        if (p.fresh_bytes < kBatch) {
-            p.fresh = static_cast<char*>(::operator new(kChunk, std::align_val_t(kGranule)));
-            p.fresh_bytes = kChunk;
-        }
-        at = p.fresh;
-        p.fresh += kBatch;
-        p.fresh_bytes -= kBatch;
-    }
+    char* const at = fresh.take();
     Block* next = nullptr;
-    for (size_t i = kBatch / size; i-- > 0;) next = ::new (at + i * size) Block{next};
+    for (size_t i = fresh.kBatch / size; i-- > 0;) next = ::new (at + i * size) Block{next};
     return next;
 }
 
