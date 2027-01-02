@@ -4,6 +4,7 @@
 // tests/unit/rt_state_tu.cpp as the state's owner.
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -743,6 +744,25 @@ void test_threads_and_futures() {
     barrier.count = 0;
     rt::natpy_rt_barrier_reset(barrier);
     NATPY_CHECK_EQ(int(barrier.state), 0);
+
+    // An arrival during the action waits for the next generation. Nothing shows from outside that it waits already, so
+    // it is given some time, more than once.
+    for (int round = 0; round < 5; ++round) {
+        rt::NatpyBarrier acting;
+        acting.state = 2;
+        acting.count = 1;
+        std::atomic<bool> arriving{false};
+        std::thread action([&] {
+            while (!arriving) std::this_thread::yield();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            rt::natpy_rt_barrier_finish(acting, true);
+        });
+        arriving = true;
+        NATPY_CHECK_EQ(rt::natpy_rt_barrier_arrive(acting, false, 0.0), int64_t{0});
+        action.join();
+        rt::natpy_rt_barrier_finish(acting, true);
+        NATPY_CHECK(acting.state == 0 && acting.count == 0);
+    }
 
     rt::NatpyFutureState pending;
     NATPY_CHECK(!rt::natpy_rt_future_failed(pending));
