@@ -344,7 +344,9 @@ What happens when `main()` returns differs by backend:
   `try`/`finally` with an explicit `close()` serves as well: the `finally` is a use.
 
 A `__del__` is thus a last-resort cleanup, as Python's own language reference has it, which does not say when, or
-whether, it runs. A program must not use one to mark a point in its execution.
+whether, it runs. A program must not use one to mark a point in its execution. By default it runs on the collector's
+thread while the program runs, so what it shares with the program needs a lock ([dunder-methods.md
+§1](../03-semantics/dunder-methods.md), "Which thread runs it").
 
 `__del__` is an ordinary virtual method; the topmost class of a `__del__`
 hierarchy adds a once-only `natpy_finalize()` that runs the most-derived

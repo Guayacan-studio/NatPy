@@ -97,6 +97,30 @@ file handle, releasing a lock) uses `with`, on a class with `__enter__` and `__e
 objects are not finalized when the process exits (in either backend), unlike
 CPython's interpreter shutdown.
 
+**Which thread runs it.** Under `--no-gc`, `__del__` runs on the thread that drops the last reference. Under the default
+SGCL backend it runs on the collector's thread, *while the program runs*, even in a program that starts no thread. What a
+`__del__` shares with the program is then state shared between two threads, and the rule of
+[concurrency.md §3](concurrency.md) holds: both sides guard it with a lock. Without one it is a data race, and as in any
+other the program may read a wrong value or memory already freed: the compiler borrows `holder.part` without counting a
+reference where no statement it sees stores `part`. A destructor of a `@value_type` held by an object is no different.
+
+```python
+class Watcher:
+    def __del__(self) -> None:
+        with holder.lock:              # an RLock
+            holder.part = Part(0)
+
+def use() -> int:
+    with holder.lock:
+        part = holder.part             # owned: no borrow of a field outlasts a lock
+    return part.check()
+```
+
+- The lock is an `RLock`: under `--no-gc` the `__del__` may run on a thread that holds it already, where a `Lock` would
+  wait for itself.
+- A thread that holds the lock must not call `gc.collect()`, which waits for the `__del__` that waits for the lock.
+- A `__del__` that only touches `self`, and objects nothing else reaches, needs no lock.
+
 ## 2. Representation
 
 `__repr__` / `__str__` are what `object`'s stringification dispatch

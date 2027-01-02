@@ -644,7 +644,8 @@ of plain, non-nullable field reads (`c = a.b.f`; the last field may be `T | None
 no statement of the region can store it, a `__del__` included, since a release that may run one is part of the effect. A
 cursor itself releases nothing, so the module's candidates are all taken to borrow at first and those the effects refute are
 taken away until none is: `left = e.left; return total(left)` borrows although `total` calls itself. A
-store by another thread that is not ordered after the last use is a data race of the program: ordering it takes a lock or
+store by another thread that is not ordered after the last use is a data race of the program, and so is one by a `__del__`
+that the collector runs on its own ([dunder-methods.md §1](../03-semantics/dunder-methods.md)): ordering it takes a lock or
 the like, which the region may not contain. `with self.lock: p = self.part` followed by a use of `p` thus owns `p`.
 Generators are out.
 

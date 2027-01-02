@@ -918,6 +918,8 @@ files; this list exists so agents can spot them quickly:
   handles freely. A resource with a lifetime that matters is held with `with`
   (`__enter__`/`__exit__`), and no test may assert `__del__` timing beyond
   "once, and not before the last use" (memory-model.md §4)
+- **By default `__del__` runs on the collector's thread while the program runs** -- what it shares with the program needs
+  an `RLock`, where CPython runs it between two bytecodes of a program thread (dunder-methods.md §1)
 - **A module-level object's `__del__` does not run at process exit** -- the
   collector's final cycles at shutdown finalize only objects nothing reaches,
   and a module variable is a root (memory-model.md §4)
