@@ -221,6 +221,11 @@ class Tagged[K]:
         return give([2]).__await__()
 
 
+def empties[T, U = str](*more: U) -> list[T]:
+    """Its slot says `T`; nothing says `U` but its default."""
+    return []
+
+
 def open_future[T]() -> asyncio.Future[T]:
     return asyncio.get_running_loop().create_future()
 
@@ -236,6 +241,9 @@ async def slots() -> None:
     o.set_result(4)
     p: asyncio.Future[int] = open_future() if o.done() else open_future()
     p.cancel()
+    e: list[int] = empties()
+    e.append(1)
+    assert e == [1]
     assert a == [1] and b == [1, 2] and c == [1] and d == [2] and await o == 4 and p.cancelled()
 
 
@@ -438,6 +446,38 @@ class Money:
 
         return await later()
 
+    def adds(self, by: int) -> Awaitable[int]:
+        async def later() -> int:
+            await asyncio.sleep(0)
+            return self.amount + by
+
+        return later()
+
+
+class Purse:
+    """Its coroutines outlive the call that makes them, and the last handle on the purse."""
+
+    coins: list[int]
+
+    def __init__(self, *coins: int) -> None:
+        self.coins = [c for c in coins]
+
+    def counts(self, more: list[int]) -> Awaitable[int]:
+        async def later() -> int:
+            await asyncio.sleep(0)
+            return len(self.coins) + len(more)
+
+        return later()
+
+    async def spends(self, n: int) -> int:
+        async def later(by: int) -> int:
+            await asyncio.sleep(0)
+            return self.coins.pop() + by
+
+        first = later(1)
+        task = asyncio.create_task(later(n))
+        return await first * 100 + await task
+
 
 shared: Later | None = None
 counter: Counts = Counts(4)
@@ -473,6 +513,11 @@ class Keeps:
 async def closures() -> None:
     log.clear()
     assert await Money(3).added(4) == 7
+    added = Money(3).adds(5)
+    counted = Purse(1, 2).counts([3])
+    filler = [str(i) for i in range(100)]
+    assert await added == 8 and await counted == 3 and len(filler) == 100
+    assert await Purse(5, 6).spends(10) == 715
     assert await advance_shared() == 8 and await peek_shared() == 7
     assert await make(int, 3) == "int3"
     assert await Keeps().told(True) is None and await Keeps().told(False) == 1 and log == ["2 3"]

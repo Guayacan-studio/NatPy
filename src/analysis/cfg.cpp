@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "../frontend/ast.h"
+#include "../frontend/desugar_async.h"
 #include "../frontend/glue_call.h"
 #include "../ir/typed_ir.h"
 #include "../sema/interface.h"
@@ -76,14 +77,15 @@ bool takes_synchronous_key(const std::string& builtin) {
 // (1) immediately invoked, (2) bound to a local that is only ever called, or
 // (3) the `key=` argument of `sorted`/`min`/`max` or of `list.sort`. Everything
 // else -- returned, stored, passed as any other call argument, captured by
-// another closure -- is assumed to outlive the frame.
+// another closure -- is assumed to outlive the frame. A call of a nested `async def` runs nothing: what it gives holds the
+// closure, so that one stays inside only where every call is awaited on the spot.
 class ClosureEscapeScan {
 public:
     explicit ClosureEscapeScan(const TypedFunctionBody& body) {
         for (const TypedNode& s : body.body.children) {
             collect_key_calls(s);
             collect_shared_names(*s.ast, leaked_);
-            collect_leaked(*s.ast, 0, false);
+            collect_leaked(*s.ast, 0, false, false);
         }
         for (const TypedNode& s : body.body.children) classify(*s.ast, 0);
     }
@@ -98,6 +100,8 @@ private:
     // The names whose value may outlive the frame: read anywhere but as the callee of a call the frame itself
     // makes (returned, passed, stored, captured by a closure), or not the frame's own (`global`).
     std::unordered_set<std::string> leaked_;
+    // The names called where no `await` takes the result.
+    std::unordered_set<std::string> unawaited_;
     // The calls that use their `key=` argument synchronously: one of the builtins, its name not rebound
     // (TypedAnnotations::callee_name_rebound), or `.sort` of a `list`. A user function or method of either name
     // may keep the closure it is handed.
@@ -114,17 +118,19 @@ private:
         for (const TypedNode& c : n.children) collect_key_calls(c);
     }
 
-    void collect_leaked(const AstNode& n, int depth, bool callee) {
+    void collect_leaked(const AstNode& n, int depth, bool callee, bool awaited) {
         const std::string& k = n.kind();
         if (k == "Name") {
             if ((depth != 0 || !callee) && n.node("ctx").kind() == "Load") leaked_.insert(name_read(&n));
+            if (callee && !awaited) unawaited_.insert(name_read(&n));
             return;
         }
         const AstNode* func = k == "Call" ? &n.node("func") : nullptr;
         // Default values evaluate in the enclosing scope.
         const AstNode* args = opens_nested_scope(k) ? &n.node("args") : nullptr;
         for_each_child(n, [&](const AstNode& c) {
-            collect_leaked(c, args != nullptr && &c != args ? depth + 1 : depth, &c == func);
+            collect_leaked(c, args != nullptr && &c != args ? depth + 1 : depth, &c == func,
+                           k == "Await" || (awaited && &c == func));
         });
     }
 
@@ -158,8 +164,10 @@ private:
             if ((k == "Assign" || k == "AnnAssign") && is_kind(n.child("value"), "Lambda")) {
                 const std::string id = sole_name_target(n);
                 if (!id.empty() && leaked_.count(id) == 0) found(n.child("value"));
-            } else if (k == "FunctionDef" && leaked_.count(n.string_field("name").value_or("")) == 0) {
-                found(&n);
+            } else if (k == "FunctionDef") {
+                const std::string name = n.string_field("name").value_or("");
+                const bool keeps = natpy::frontend::is_async_def(n) && unawaited_.count(name) != 0;
+                if (leaked_.count(name) == 0 && !keeps) found(&n);
             }
         }
         const int d = opens_nested_scope(k) ? depth + 1 : depth;

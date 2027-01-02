@@ -131,7 +131,9 @@ invoked (`(lambda: ...)()`, never bound to a name), (2) bound to a local
 whose every other use is the callee position of a `Call` (never returned,
 stored, passed as an argument, or captured by an escaping closure), or (3)
 the `key=` argument of the builtin `sorted` / `min` / `max` or of `sort` on a
-`list` (a user method named `sort` may keep its key). `map` and `filter` are
+`list` (a user method named `sort` may keep its key). A call of a nested
+`async def` gives a coroutine that holds the closure, so (2) needs every such call
+to be awaited on the spot. `map` and `filter` are
 lazy: the iterator they return keeps the callable, so their closures escape. The
 CFG builder then walks the closure's body in the enclosing block instead of
 emitting `ClosureCapture` reads — role-aware for a `Lambda` (so
