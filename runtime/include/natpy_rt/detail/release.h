@@ -74,25 +74,22 @@ void free_part(P* p) noexcept {
     small_alloc::deallocate(p, sizeof(P));
 }
 
+template <typename C>
+concept Hashed = requires { typename C::hasher; };
+
 // Whether `C` can give up one item without running Python code: a hashed container finds the item's bucket, which
 // MSVC's computes from the key again, and libstdc++'s where it takes the hash for cheap.
 template <typename C>
-constexpr bool gives_up_items() {
-    if constexpr (requires { typename C::hasher; }) {
-#if defined(_LIBCPP_VERSION)
-        return true;
-#else
-        using K = typename C::key_type;
-        bool cached = std::is_arithmetic_v<K>;
+inline constexpr bool gives_up_items = true;
 #if defined(__GLIBCXX__)
-        cached = cached || !std::is_nothrow_invocable_v<const typename C::hasher&, const K&>;
+template <Hashed C>
+inline constexpr bool gives_up_items<C> =
+    std::is_arithmetic_v<typename C::key_type> ||
+    !std::is_nothrow_invocable_v<const typename C::hasher&, const typename C::key_type&>;
+#elif !defined(_LIBCPP_VERSION)
+template <Hashed C>
+inline constexpr bool gives_up_items<C> = std::is_arithmetic_v<typename C::key_type>;
 #endif
-        return cached;
-#endif
-    } else {
-        return true;
-    }
-}
 
 template <typename C>
 struct ContainerPart : Part {
@@ -103,7 +100,7 @@ struct ContainerPart : Part {
         while (!p->items.empty()) {
             if (budget == 0) return false;
             --budget;
-            if constexpr (requires { typename C::hasher; }) {
+            if constexpr (Hashed<C>) {
                 p->items.erase(p->items.begin());
             } else {
                 for (size_t i = 0; i < kItemsPerUnit && !p->items.empty(); ++i) p->items.pop_back();
@@ -117,10 +114,9 @@ struct ContainerPart : Part {
 // Releases the items of `c`, which is about to be destroyed or assigned.
 template <typename C>
 void release_items(C& c) noexcept {
-    constexpr bool hashed = requires { typename C::hasher; };
     const size_t n = c.size();
-    if constexpr (gives_up_items<C>()) {
-        if (!fits(n, hashed ? n : n / kItemsPerUnit)) {
+    if constexpr (gives_up_items<C>) {
+        if (!fits(n, Hashed<C> ? n : n / kItemsPerUnit)) {
             auto* const part = make_part<ContainerPart<C>>(Part{&ContainerPart<C>::release_some}, C());
             part->items.swap(c);
             release_part(part);

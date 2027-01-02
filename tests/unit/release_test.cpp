@@ -389,6 +389,101 @@ void test_thread_handles() {
     }
 }
 
+// A container used up by destructors nested as deep as they go waits for them to return.
+class Full : public Node {
+public:
+    NATPY_RT_TYPE_INFO(Full)
+    static constexpr uint64_t natpy_type_id = natpy_type_hash("release_test.Full");
+    static constexpr bool natpy_primary = true;
+    static constexpr const char* natpy_qualname = "Full";
+    ListStorage<Ref<Node>> items;
+};
+Ref<Full> full(int n) {
+    Ref<Full> f = natpy_make_ref<Full>();
+    for (int i = 0; i < n; ++i) f->items.push_back(node());
+    return f;
+}
+
+void test_containers_deep_inside() {
+    for (int above = 50; above < 80; ++above) {
+        { Ref<object> gone = chain(above, full(5000)); }
+        NATPY_CHECK(live > 0);
+        natpy_rt_release_rest();
+        NATPY_CHECK_EQ(live, 0);
+    }
+}
+
+// While something owes Python code a release goes on to the end, wherever its budget runs out: also between two
+// objects that waited for deep destructors to return.
+void test_whole_while_code_is_owed() {
+    Ref<Closing> alive = natpy_make_ref<Closing>();
+    for (int beside = 0; beside < 600; ++beside) {
+        {
+            Ref<Node> root = node();
+            root->left = NullableRef<object>(Ref<object>(full(beside)));
+            root->right = NullableRef<object>(chain(200));
+        }
+        NATPY_CHECK_EQ(live, 1);
+    }
+    alive->natpy_del_done_ = true;
+}
+
+// A destructor may ask for the rest, as the end of a wait does: it is left to the release that runs the destructor.
+class Asking : public Node {
+public:
+    NATPY_RT_TYPE_INFO(Asking)
+    static constexpr uint64_t natpy_type_id = natpy_type_hash("release_test.Asking");
+    static constexpr bool natpy_primary = true;
+    static constexpr const char* natpy_qualname = "Asking";
+    ~Asking() {
+        const int64_t before = live;
+        natpy_rt_release_rest();
+        NATPY_CHECK(!natpy_rt_release_some());
+        release::everything();
+        NATPY_CHECK_EQ(live, before);
+    }
+};
+
+void test_asked_while_releasing() {
+    { Ref<Node> gone = tree(14); }
+    const int64_t waiting = live;
+    NATPY_CHECK(waiting > 0);
+    { Ref<Asking> gone = natpy_make_ref<Asking>(); }
+    NATPY_CHECK(live < waiting);
+    natpy_rt_release_rest();
+    NATPY_CHECK_EQ(live, 0);
+}
+
+// What other threads gave up is not taken on by a thread past its end, which could not finish it later.
+void test_left_over_at_a_threads_end() {
+    struct Late {  // destroyed after the thread's lists
+        bool used = false;
+        ~Late() {
+            if (!used) return;
+            const int64_t before = live;
+            NATPY_CHECK(before > 0);
+            small_alloc::deallocate(small_alloc::allocate(5000), 5000);
+#if defined(_MSC_VER) && !defined(_LIBCPP_VERSION)
+            // Its thread-locals at namespace scope exist from the thread's start, so this one dies before the lists.
+            NATPY_CHECK(live < before);
+#else
+            NATPY_CHECK_EQ(live, before);
+#endif
+        }
+    };
+    std::vector<Ref<Node>> trees;
+    for (int i = 0; i < 4; ++i) trees.push_back(tree(14));
+    // Each drop gives up what the one before it left.
+    for (Ref<Node>& t : trees) { Ref<Node> gone = std::move(t); }
+    std::thread([] {
+        thread_local Late late;
+        late.used = true;
+        small_alloc::deallocate(small_alloc::allocate(48), 48);  // takes on one of them, and ends with it
+    }).join();
+    release::everything();
+    NATPY_CHECK_EQ(live, 0);
+}
+
 // Four threads pass what they build to each other.
 void test_stress() {
     constexpr int kThreads = 4;
@@ -415,20 +510,25 @@ void test_stress() {
     NATPY_CHECK_EQ(live, 0);
 }
 
-// Code owed again and again ends the putting off; so does a value type with a `__del__`. Last: nothing waits any more.
+// Much code found in one rest ends the putting off; so does a value type with a `__del__`. Last: nothing waits any more.
 void test_no_later() {
     finalized = 0;
-    for (int i = 0; i < 70; ++i) {
-        Ref<Node> shared = node();
-        { Ref<object> gone = chain(5000, shared); }
-        shared->left = NullableRef<object>(Ref<object>(natpy_make_ref<Closing>()));
-        { Ref<Node> gone = std::move(shared); }
-        natpy_rt_release_rest();
+    {
+        std::vector<Ref<Node>> shared;
+        Ref<Full> holder = natpy_make_ref<Full>();
+        for (int i = 0; i < 70; ++i) {
+            shared.push_back(node());
+            holder->items.push_back(shared.back());
+        }
+        { Ref<object> gone = chain(5000, std::move(holder)); }
+        for (Ref<Node>& s : shared) s->left = NullableRef<object>(Ref<object>(natpy_make_ref<Closing>()));
     }
-    NATPY_CHECK(finalized > 0);
-    NATPY_CHECK(finalized < 70);
+    natpy_rt_release_rest();
+    NATPY_CHECK_EQ(finalized, 0);
     release::everything();
     NATPY_CHECK_EQ(finalized, 70);
+    { Ref<Node> gone = tree(14); }
+    NATPY_CHECK_EQ(live, 0);
     release::value_finalizers();
     { Ref<Node> gone = tree(14); }
     NATPY_CHECK_EQ(live, 0);
@@ -448,6 +548,10 @@ int main() {
     test_finalizers();
     test_code_found_in_the_rest();
     test_thread_handles();
+    test_containers_deep_inside();
+    test_whole_while_code_is_owed();
+    test_asked_while_releasing();
+    test_left_over_at_a_threads_end();
     test_stress();
     test_no_later();
     return natpy::test::finish("release_test");
