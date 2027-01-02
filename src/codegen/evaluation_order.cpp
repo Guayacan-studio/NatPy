@@ -449,17 +449,8 @@ std::vector<const TypedNode*> EvaluationOrder::slots(const TypedNode& node) cons
         place(func);
     } else if (func->kind() == "Attribute") {
         const AstNode* recv = &func->node("value");
-        if (is_super_zero_arg_call_ast(recv)) {
-            // `super().m(...)` has no receiver value. A walrus among its arguments is evaluated ahead of the
-            // call by that lowering itself (walrus_prebound_names_), which this must not reorder.
-            for (const TypedNode& c : node.children) {
-                std::vector<const TypedNode*> walruses;
-                collect_embedded_named_exprs(c, walruses);
-                if (!walruses.empty()) return {};
-            }
-        } else {
-            place(recv);  // `module.f(...)` / `Class.f(...)` has no receiver child at all
-        }
+        // `super().m(...)`, `module.f(...)` and `Class.f(...)` have no receiver value.
+        if (!is_super_zero_arg_call_ast(recv)) place(recv);
     }
     std::vector<const AstNode*> arguments = positional_args(node);
     for (const AstNode& kv : node.ast->nodes("keywords")) arguments.push_back(&kv.node("value"));

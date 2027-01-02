@@ -1132,10 +1132,6 @@ public:
     // keeps the old value alive until the full-expression ends (control-flow.md §5, "evaluation order"). Filled by
     // hoist_statement_walrus_targets; an ordinary walrus stays the plain `(name = value)`.
     std::set<const TypedNode*> walrus_hold_nodes_;
-    // Walrus targets of a super().__init__() argument, already computed by the delegating constructor
-    // (emit_delegating_walrus_ctor) and declared under their own name -- the one shape emit_named_expr reads back
-    // rather than assigns.
-    std::set<std::string> walrus_prebound_names_;
     // Generator-method-on-a-temporary-receiver lifetime fix (emit_for's
     // `is_generator_iter` branch): a lazy generator's coroutine frame only
     // actually dereferences its captured `this` on its first `.resume()`
@@ -2823,6 +2819,12 @@ public:
         return bare_reference_inner_type(ResolvedType{base}, own_.dotted_name, &ctx_);
     }
 
+    // Whether an operand of `node` is evaluated ahead of it, which takes a statement.
+    bool evaluates_operands_ahead(const TypedNode& node) {
+        const std::vector<Operand> operands = evaluation_order().operands(node, /*awaits_ahead=*/false);
+        return std::any_of(operands.begin(), operands.end(), [](const Operand& o) { return o.hoist(); });
+    }
+
     // `Base(args)` for the `super().__init__(args)` call of a value type. `Base` is a dataclass, whose constructor takes
     // its fields: a value type cannot override an `__init__` its base declares (modules.md §5).
     std::string value_base_construction(const TypeId& base, const TypedNode& call) {
@@ -2901,7 +2903,8 @@ public:
         // that run still maps onto declaration order one-for-one:
         //   - the scan starts at the body's first statement (a docstring is
         //     transparent, and a `super().__init__(...)` ahead of every field is
-        //     the base's own initializer) and stops for good at the first
+        //     the base's own initializer, unless its arguments must be evaluated
+        //     in order, each in a statement) and stops for good at the first
         //     statement that isn't a hoistable `self.f = expr`;
         //   - each hoisted field must be declared *after* the previously
         //     hoisted one, so init-list order (declaration order) and source
@@ -2926,7 +2929,7 @@ public:
             const TypedNode& stmt = stmts[i];
             if (hoisting && !ci.bases.empty() && base_init.empty() && hoisted_fields.empty() &&
                 is_super_init_call_stmt(stmt) &&
-                !ast_contains_walrus(*stmt.ast) && reads_only_hoisted_self_fields(*stmt.ast, body.receiver_name, {})) {
+                !evaluates_operands_ahead(stmt.children[0]) && !ast_contains_walrus(*stmt.ast) && reads_only_hoisted_self_fields(*stmt.ast, body.receiver_name, {})) {
                 base_init = value_base_construction(ci.bases[0].id, stmt.children[0]);
                 continue;
             }
@@ -3476,7 +3479,6 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     void begin_function_body(const TypedNode& body_block) {
         natpy::codegen::plan_local_declarations(body_block, local_decl_plan_);
         walrus_assignment_names_.clear();
-        walrus_prebound_names_.clear();
         walrus_hold_nodes_.clear();
         pattern_storage_.clear();
         note_pattern_storage(body_block);
@@ -7110,26 +7112,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             case TypedNodeKind::Attribute: {
                 std::string text = node.kind == TypedNodeKind::Attribute ? emit_attribute(node)
                                                                         : emit_name(node);
-                // A walrus target prebound via the delegating-constructor tuple mechanism
-                // (walrus_prebound_names_, emit_constructor's own comment on it) already reads
-                // back its fully-computed, already-narrowed value straight out of the shared
-                // tuple slot -- narrowed_from still records the ORIGINAL declared type of the
-                // name it shadows (e.g. a nullable `Color | None` parameter), which no longer
-                // describes what this substituted expression actually holds, so applying
-                // narrowing it here would double-unwrap an already-unwrapped value (e.g.
-                // `std::get<0>(tuple).value()` on a tuple slot that is plain `Color`, not
-                // `std::optional<Color>`) instead of reading it back as-is.
-                bool is_prebound_walrus = node.kind == TypedNodeKind::Name &&
-                    walrus_prebound_names_.count(node.ast->string_field("id").value_or("")) != 0;
                 lent_.erase(&node);
-                if (!is_prebound_walrus) {
-                    const std::string storage = node.kind == TypedNodeKind::Name ? resolved_name(name_of(node)) : text;
-                    if (std::optional<std::string> pointer = lent_pointer(node, storage)) lent_[&node] = *pointer;
-                }
+                const std::string storage = node.kind == TypedNodeKind::Name ? resolved_name(name_of(node)) : text;
+                if (std::optional<std::string> pointer = lent_pointer(node, storage)) lent_[&node] = *pointer;
                 if (is_borrowed_name(node) && !reads_bare_pointer(node)) {
                     return borrowed_as_handle(node);
                 }
-                if (!is_prebound_walrus && node.annotations.narrowed_from.has_value()) {
+                if (node.annotations.narrowed_from.has_value()) {
                     text = apply_steps(node.annotations.narrowing, nullptr, node.annotations.narrowed_from, text, stored_in_place(node));
                 }
                 return text;
@@ -7301,34 +7290,22 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         for (const TypedNode& c : node.children) collect_walrus_holds_scan(c, walruses, reads);
     }
 
-    // `(name := value)`. Two shapes are lowered:
-    //   - an ordinary statement's walrus (flagged by hoist_statement_walrus_targets right before the statement is
-    //     emitted): a genuine C++ assignment expression, `(name = value)` -- unwrapped when `name` is deferred
-    //     storage (Scope::deferred) -- so this node both performs the side effect and evaluates to the assigned
-    //     value at its own textual position, exactly like Python's walrus and composable the same way (inside a
-    //     Compare, a BoolOp operand, a nested NamedExpr's own value, ...).
-    //   - a walrus inside a super().__init__() argument (walrus_prebound_names_): the delegating-constructor
-    //     mechanism already computed its value exactly once and declared it under the target's own name, so this
-    //     just reads it back.
-    //   - Anywhere else (a walrus reachable only through a codegen path that never flags it): fail loudly at
-    //     compile time rather than silently read a stale value.
+    // `(name := value)`: a C++ assignment expression, `(name = value)` -- unwrapped when `name` is deferred storage
+    // (Scope::deferred) -- so it assigns and has the value at its own place in the statement, which
+    // hoist_statement_walrus_targets prepared.
     std::string emit_named_expr(const TypedNode& node) {
         const std::string target = walrus_target(node);
-        if (walrus_assignment_names_.count(target) != 0) {
-            std::string value_text = emit_stored_value_expr(node.children[0]);
-            std::string assigned =
-                walrus_hold_nodes_.count(&node) != 0
-                    ? "NatPy::rt::natpy_walrus_rebind(" + resolved_name(target) + ", " + value_text + ")"
-                    : "(" + resolved_name(target) + " = " + value_text + ")";
-            std::optional<DeferredStorage> storage = deferred_storage(target);
-            if (!storage.has_value()) {
-                // A `T | None` target assigned a plain `T`: the expression has the value's type.
-                return node.annotations.walrus_unwrap ? "NatPy::rt::natpy_unwrap(" + assigned + ")" : assigned;
-            }
-            return assigned + (*storage == DeferredStorage::NullableRef ? ".unwrap()" : ".value()");
+        if (walrus_assignment_names_.count(target) == 0) broken_invariant("place for the walrus target", target);
+        std::string value_text = emit_stored_value_expr(node.children[0]);
+        std::string assigned = walrus_hold_nodes_.count(&node) != 0
+                                   ? "NatPy::rt::natpy_walrus_rebind(" + resolved_name(target) + ", " + value_text + ")"
+                                   : "(" + resolved_name(target) + " = " + value_text + ")";
+        std::optional<DeferredStorage> storage = deferred_storage(target);
+        if (!storage.has_value()) {
+            // A `T | None` target assigned a plain `T`: the expression has the value's type.
+            return node.annotations.walrus_unwrap ? "NatPy::rt::natpy_unwrap(" + assigned + ")" : assigned;
         }
-        if (walrus_prebound_names_.count(target) == 0) broken_invariant("place for the walrus target", target);
-        return local_value_text(target);
+        return assigned + (*storage == DeferredStorage::NullableRef ? ".unwrap()" : ".value()");
     }
 
     std::string emit_constant(const TypedNode& node) {
@@ -12264,53 +12241,14 @@ private:
                     synthesized_init.params = ctor_param_types(*base_ci);
                     base_method = &synthesized_init;
                 }
-                // A walrus (`:=`) embedded in one of this call's own
-                // arguments, whose target another of this same call's
-                // arguments reads back (e.g.
-                // `super().__init__(padding=padding, children=[outline :=
-                // Panel(...)])`, read again by a later positional argument),
-                // is not safe left inline: unlike Python's own left-to-right
-                // argument evaluation, C++ gives no ordering guarantee
-                // between one call's own arguments (only within each one),
-                // so a later argument's read can run before an earlier
-                // argument's embedded assignment does. Hoisted here into its
-                // own preceding statement, ahead of computing the call text
-                // below -- render_bound_args's own emit_expr calls, reaching
-                // the very same NamedExpr node, see walrus_prebound_names_
-                // already covering it and emit a bare read instead of
-                // re-assigning (emit_named_expr's own comment). Skipped
-                // whenever this call embeds no walrus at all, the
-                // overwhelming common case.
-                std::vector<const TypedNode*> embedded_walruses;
-                for (size_t i = 1; i < node.children.size(); ++i) {
-                    collect_embedded_named_exprs(node.children[i], embedded_walruses);
-                }
-                std::string hoist_prefix;
-                std::vector<std::string> hoisted_targets;
-                for (const TypedNode* ne : embedded_walruses) {
-                    const std::string target = walrus_target(*ne);
-                    walrus_assignment_names_.erase(target);
-                    std::string value_text = emit_expr(ne->children[0]);
-                    hoist_prefix += resolved_name(target) + " = " + value_text + "; ";
-                    walrus_prebound_names_.insert(target);
-                    hoisted_targets.push_back(target);
-                }
                 if (unbound_call && is_value_class(base_ci)) base_type_text.clear();
                 const std::string qualifier = receiver_prefix + (base_type_text.empty() ? "" : base_type_text + "::");
-                std::string call_text;
                 if (attr == "__init__" && base_takes_exception_args) {
-                    call_text = qualifier + "__init__(" + exception_args_expr(node.children, 1) + ")";
-                } else {
-                    // A base that inherits only `object`'s `__init__` declares none.
-                    call_text = qualifier + cpp_name + "(" +
-                                (base_method == nullptr ? "" : method_args(node, by_ast, *base_method, *base_ci, super_id)) + ")";
+                    return qualifier + "__init__(" + exception_args_expr(node.children, 1) + ")";
                 }
-                for (const std::string& target : hoisted_targets) {
-                    walrus_prebound_names_.erase(target);
-                    walrus_assignment_names_.insert(target);  // the statement's own (note_walrus_targets)
-                }
-                if (hoist_prefix.empty()) return call_text;
-                return "[&]() { " + hoist_prefix + call_text + "; }()";
+                // A base that inherits only `object`'s `__init__` declares none.
+                return qualifier + cpp_name + "(" +
+                       (base_method == nullptr ? "" : method_args(node, by_ast, *base_method, *base_ci, super_id)) + ")";
             }
 
             // math.trunc(obj)/math.floor(obj)/math.ceil(obj) on a user-
