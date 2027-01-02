@@ -122,6 +122,9 @@ async def through_lowerings(c: bool) -> list[str]:
     out.append(", ".join(await give(["a", "b"])) if c else "-")
     out.append(str(sorted(await give([2, 1]), key=lambda n: -n)) if c else "-")
     out.append("{} {}".format(await give(1), 2) if c else "-")
+    ns = [1, 2]
+    found = c and any(n > 1 for n in ns)
+    out.append(str(found))
     return out
 
 
@@ -174,10 +177,10 @@ def test_binds_on_the_way() -> None:
 def test_through_lowerings() -> None:
     assert asyncio.run(through_lowerings(True)) == [
         "True", "True", "True", "True", "True", "True", "True", "True", "True", "True", "  3", "(3, 1)", "2",
-        "[2, 3]", "True", "[1, 2]", "True", "a, b", "[2, 1]", "1 2"]
+        "[2, 3]", "True", "[1, 2]", "True", "a, b", "[2, 1]", "1 2", "True"]
     assert asyncio.run(through_lowerings(False)) == [
         "False", "False", "False", "False", "False", "False", "False", "False", "False", "False", "-", "-",
-        "-", "-", "-", "-", "-", "-", "-", "-"]
+        "-", "-", "-", "-", "-", "-", "-", "-", "False"]
 
 
 def test_discovery(registry: ITestRegistry) -> None:

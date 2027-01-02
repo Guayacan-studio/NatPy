@@ -6681,7 +6681,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             if (step->to.has_value()) return storage_of(step->to);
             if (step->kind == ConversionKind::Box) {
                 ResolvedType object{TypeId{"", "object", {}}, TypeCategory::Reference, /*nullable=*/false, /*is_none_marker=*/false};
-                object.set_nullable(!node.type.has_value() || node.type->nullable || node.type->is_none_marker);
+                object.set_nullable(node.type->nullable);  // a None is never boxed
                 return storage_of(object);
             }
         }

@@ -326,12 +326,6 @@ void generators() {
     empty = std::move(closed);
 }
 
-void page() {
-    NATPY_CHECK(!kNatpyOnBrowserPage);
-    natpy_call_on_page(0.0, []() { trail("never"); });
-    NATPY_CHECK_EQ(trail.taken(), "");
-}
-
 }  // namespace async_test
 
 int main() {
@@ -342,6 +336,5 @@ int main() {
     async_test::receivers();
     async_test::generators();
     async_test::generators_that_fail();
-    async_test::page();
     return natpy::test::finish("async_test");
 }

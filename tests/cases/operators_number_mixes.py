@@ -140,6 +140,17 @@ def test_int_against_float() -> None:
     assert Step.THREE == 3.0
 
 
+def under(n: int, x: float) -> list[bool]:
+    return [n < 0.5, 0.5 < n, n == 2.0, n < 9007199254740992.0, n < x]
+
+
+def test_int_against_a_literal() -> None:
+    assert under(0, 1.0) == [True, False, False, True, True]
+    assert under(2, 1.0) == [False, True, True, True, False]
+    assert under(2 ** 53 + 1, 2.0 ** 53) == [False, True, False, False, False]
+    assert under(-(2 ** 53) - 1, -(2.0 ** 53)) == [True, False, False, True, True]
+
+
 def test_int_float_in_containers() -> None:
     n = 2 ** 53 + 1
     x = 2.0 ** 53
@@ -177,5 +188,6 @@ def test_discovery(registry: ITestRegistry) -> None:
     registry.add_test_method(test_augmented_targets, test_augmented_targets.__name__)
     registry.add_test_method(test_bool_logic_is_bool, test_bool_logic_is_bool.__name__)
     registry.add_test_method(test_int_against_float, test_int_against_float.__name__)
+    registry.add_test_method(test_int_against_a_literal, test_int_against_a_literal.__name__)
     registry.add_test_method(test_int_float_in_containers, test_int_float_in_containers.__name__)
     registry.add_test_method(test_number_hashes, test_number_hashes.__name__)

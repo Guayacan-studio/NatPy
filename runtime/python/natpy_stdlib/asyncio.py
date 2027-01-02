@@ -284,10 +284,10 @@ class AbstractEventLoop:
             timeout = max(0.0, self._timers[0]._when - self.time())
         if timeout != 0.0:
             __emit_cpp__("""
-            if constexpr (NatPy::rt::kNatpyOnBrowserPage) {
-                NatPy::rt::natpy_raise_new<RuntimeError>(NatPy::rt::natpy_make_ref<NatPy::builtins::str>(
-                    "the only thread of a browser page cannot wait: start the loop with loop.run_hosted()"));
-            }
+#if defined(NATPY_RT_BROWSER_PAGE)
+            NatPy::rt::natpy_raise_new<RuntimeError>(NatPy::rt::natpy_make_ref<NatPy::builtins::str>(
+                "the only thread of a browser page cannot wait: start the loop with loop.run_hosted()"));
+#endif
             """)
             self._take_mail(timeout)
         elif __emit_cpp__[bool]("this->_has_mail.load(std::memory_order_acquire)"):
@@ -346,14 +346,14 @@ class AbstractEventLoop:
             raise RuntimeError("This event loop already runs on a host")
         if schedule is None:
             __emit_cpp__("""
-            if constexpr (NatPy::rt::kNatpyOnBrowserPage) {
-                NatPy::rt::natpy_rt_process_init(0, nullptr);  // the page outlives `__main__`
-                this->_schedule = NatPy::rt::Function<void(double, NatPy::rt::Function<void()>)>(
-                    [](double delay, NatPy::rt::Function<void()> tick) { NatPy::rt::natpy_call_on_page(delay, tick); });
-            } else {
-                NatPy::rt::natpy_raise_new<RuntimeError>(NatPy::rt::natpy_make_ref<NatPy::builtins::str>(
-                    "run_hosted() needs a 'schedule' outside a browser"));
-            }
+#if defined(NATPY_RT_BROWSER_PAGE)
+            NatPy::rt::natpy_rt_process_init(0, nullptr);  // the page outlives `__main__`
+            this->_schedule = NatPy::rt::Function<void(double, NatPy::rt::Function<void()>)>(
+                [](double delay, NatPy::rt::Function<void()> tick) { NatPy::rt::natpy_call_on_page(delay, tick); });
+#else
+            NatPy::rt::natpy_raise_new<RuntimeError>(NatPy::rt::natpy_make_ref<NatPy::builtins::str>(
+                "run_hosted() needs a 'schedule' outside a browser"));
+#endif
             """)
         else:
             self._schedule = schedule

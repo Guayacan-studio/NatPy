@@ -491,7 +491,7 @@ private:
 // ---- a browser page ----
 
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-inline constexpr bool kNatpyOnBrowserPage = true;
+#define NATPY_RT_BROWSER_PAGE 1
 extern "C" void emscripten_async_call(void (*)(void*), void*, int);
 // `call()` from the event loop of the page, in `delay` seconds.
 inline void natpy_call_on_page(double delay, const Function<void()>& call) {
@@ -502,9 +502,6 @@ inline void natpy_call_on_page(double delay, const Function<void()>& call) {
         },
         new Function<void()>(call), static_cast<int>(std::min(std::ceil(delay * 1000.0), 2147483647.0)));
 }
-#else
-inline constexpr bool kNatpyOnBrowserPage = false;
-inline void natpy_call_on_page(double, const Function<void()>&) {}
 #endif
 
 } // namespace rt
