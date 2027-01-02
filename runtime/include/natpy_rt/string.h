@@ -317,15 +317,10 @@ public:
         return off;
     }
 
-    StringStorage getitem_storage(int64_t index) const {
-        size_t n = length();
-        size_t safe_idx = natpy_normalize_and_check_index(index, n, "string index out of range");
-        if (is_ascii()) {
-            return StringStorage(data_.substr(safe_idx, 1), 1);
-        }
-        size_t off = byte_offset(safe_idx);
-        size_t cp_len = utf8_codepoint_length(static_cast<unsigned char>(data_[off]));
-        return StringStorage(data_.substr(off, cp_len), 1);
+    // The bytes of the codepoint at `index`, a view of this string.
+    std::string_view codepoint_at(int64_t index) const {
+        const size_t at = byte_offset(natpy_normalize_and_check_index(index, length(), "string index out of range"));
+        return bytes().substr(at, utf8_codepoint_length(static_cast<unsigned char>(data_[at])));
     }
 
     StringStorage getitem_storage(const Slice& slice) const {

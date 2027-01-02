@@ -839,11 +839,11 @@ void test_utf8_codepoint_helpers() {
         NATPY_CHECK(utf8_codepoint_byte_offset(ascii, i) == i);
     }
 
-    // StringStorage::length()/getitem_storage() route through the same helpers.
+    // StringStorage::length()/codepoint_at() route through the same helpers.
     Ref<StringStorage> cafe_str = natpy_make_ref<StringStorage>(cafe);
     NATPY_CHECK(cafe_str->length() == 4);
-    NATPY_CHECK(cafe_str->getitem_storage(int64_t{3}).view() == "\xC3\xA9"); // "é"
-    NATPY_CHECK(cafe_str->getitem_storage(int64_t{-1}).view() == "\xC3\xA9"); // negative index
+    NATPY_CHECK(cafe_str->codepoint_at(int64_t{3}) == "\xC3\xA9"); // "é"
+    NATPY_CHECK(cafe_str->codepoint_at(int64_t{-1}) == "\xC3\xA9"); // negative index
 
     // getitem_storage(slice): [1:] -> "afé" (3 codepoints, 4 bytes)
     StringStorage tail = cafe_str->getitem_storage(Slice(1, std::nullopt, std::nullopt));
@@ -897,9 +897,9 @@ void test_string_getitem_ascii_fast_path() {
     NATPY_CHECK(ascii_str->length() == ascii.size());
 
     // Positive and negative index, ASCII fast path.
-    NATPY_CHECK(ascii_str->getitem_storage(int64_t{0}).view() == "h");
-    NATPY_CHECK(ascii_str->getitem_storage(int64_t{6}).view() == "w");
-    NATPY_CHECK(ascii_str->getitem_storage(int64_t{-1}).view() == "d");
+    NATPY_CHECK(ascii_str->codepoint_at(int64_t{0}) == "h");
+    NATPY_CHECK(ascii_str->codepoint_at(int64_t{6}) == "w");
+    NATPY_CHECK(ascii_str->codepoint_at(int64_t{-1}) == "d");
 
     // Slice: forward, stepped, and negative-step (reverse), ASCII fast path.
     StringStorage fwd = ascii_str->getitem_storage(Slice(0, 5, std::nullopt));
@@ -914,7 +914,7 @@ void test_string_getitem_ascii_fast_path() {
     // Out-of-range index still raises, same as the general path.
     bool threw = false;
     try {
-        ascii_str->getitem_storage(int64_t{100});
+        ascii_str->codepoint_at(int64_t{100});
     } catch (...) {
         threw = true;
     }
@@ -927,8 +927,8 @@ void test_string_getitem_ascii_fast_path() {
     Ref<StringStorage> mixed_str = natpy_make_ref<StringStorage>(mixed);
     NATPY_CHECK(!mixed_str->is_ascii());
     NATPY_CHECK(mixed_str->length() == 6);
-    NATPY_CHECK(mixed_str->getitem_storage(int64_t{5}).view() == "\xC3\xA9"); // "é"
-    NATPY_CHECK(mixed_str->getitem_storage(int64_t{-1}).view() == "\xC3\xA9");
+    NATPY_CHECK(mixed_str->codepoint_at(int64_t{5}) == "\xC3\xA9"); // "é"
+    NATPY_CHECK(mixed_str->codepoint_at(int64_t{-1}) == "\xC3\xA9");
 
     StringStorage mixed_slice = mixed_str->getitem_storage(Slice(3, std::nullopt, std::nullopt));
     NATPY_CHECK(mixed_slice.length() == 3);

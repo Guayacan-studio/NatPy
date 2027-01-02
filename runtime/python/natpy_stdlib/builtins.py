@@ -560,11 +560,19 @@ class str(_Sequence[str], _PathLike):
     public: size_t len() const noexcept { return _storage.length(); }
 
     public: NatPy::rt::Ref<str> getitem(int64_t index) const {
-        return NatPy::rt::natpy_make_ref<str>(this->_storage.getitem_storage(index));
+        return natpy_character(this->_storage.codepoint_at(index));
     }
 
     public: NatPy::rt::Ref<str> getitem(const NatPy::rt::Slice& slice) const {
-        return NatPy::rt::natpy_make_ref<str>(this->_storage.getitem_storage(slice));
+        NatPy::rt::StringStorage piece = this->_storage.getitem_storage(slice);
+        if (piece.nbytes() == 1) return natpy_character(piece.bytes());
+        return NatPy::rt::natpy_make_ref<str>(std::move(piece));
+    }
+
+    // A string of one character, whose bytes are `bytes`. Those of one byte are shared (strings.md §5).
+    public: static NatPy::rt::Ref<str> natpy_character(std::string_view bytes) {
+        if (bytes.size() == 1) return _natpy_byte(static_cast<unsigned char>(bytes[0]));
+        return NatPy::rt::natpy_make_ref<str>(NatPy::rt::StringStorage(std::string(bytes), 1));
     }
 
     // The cursor is a BYTE offset, not a codepoint index: advancing by the
@@ -580,7 +588,7 @@ class str(_Sequence[str], _PathLike):
         NatPy::rt::Ref<str> operator*() const {
             std::string_view b = source->bytes();
             size_t cp_len = NatPy::rt::utf8_codepoint_length(static_cast<unsigned char>(b[byte_pos]));
-            return NatPy::rt::natpy_make_ref<str>(std::string(b.substr(byte_pos, cp_len)));
+            return natpy_character(b.substr(byte_pos, cp_len));
         }
         CharIterator& operator++() {
             std::string_view b = source->bytes();
@@ -671,6 +679,24 @@ class str(_Sequence[str], _PathLike):
         return NatPy::rt::natpy_make_ref<str>(NatPy::rt::StringStorage(std::move(result), lhs.length() + rhs.length()));
     }
     """)
+
+    # The one string of one byte `value`, made with all the others the first time any is asked for. Defined in this module's
+    # .cpp, so that a process has one table however many images it has; never destroyed, as a literal is not.
+    @staticmethod
+    @__noexcept__
+    def _natpy_byte(value: int) -> str:
+        __emit_cpp__("""
+        static const auto* const table = [] {
+            auto* made = new std::vector<NatPy::rt::Ref<str>>();
+            made->reserve(256);
+            for (int c = 0; c < 256; ++c) {
+                NatPy::rt::StringStorage text(std::string(1, static_cast<char>(c)), 1);
+                made->push_back(NatPy::rt::natpy_make_ref<str>(std::move(text)));
+            }
+            return made;
+        }();
+        return (*table)[static_cast<size_t>(value)];
+        """)
 
     @__noexcept__
     def __len__(self) -> int:
@@ -813,6 +839,7 @@ class str(_Sequence[str], _PathLike):
     // `piece`, a view of this string's bytes, as a string: this one itself when it is all of it, as in CPython.
     public: NatPy::rt::Ref<str> natpy_piece(std::string_view piece) {
         if (piece.size() == this->_storage.nbytes()) return NatPy::rt::natpy_self_ref(this);
+        if (piece.size() == 1) return natpy_character(piece);
         const size_t points = this->_storage.is_ascii() ? piece.size() : NatPy::rt::utf8_codepoint_count(piece);
         return NatPy::rt::natpy_make_ref<str>(NatPy::rt::StringStorage(std::string(piece), points));
     }
@@ -1378,7 +1405,7 @@ class _str_iterator(_Iterator[str]):
         __emit_cpp__("""
         std::string_view bytes = this->_source->bytes();
         size_t cp_len = NatPy::rt::utf8_codepoint_length(static_cast<unsigned char>(bytes[this->_byte_pos]));
-        return NatPy::rt::natpy_make_ref<str>(std::string(bytes.substr(static_cast<size_t>(this->_byte_pos), cp_len)));
+        return str::natpy_character(bytes.substr(static_cast<size_t>(this->_byte_pos), cp_len));
         """)
 
 
@@ -1428,7 +1455,7 @@ class _str_reverse_iterator(_Iterator[str]):
         std::string_view bytes = this->_source->bytes();
         size_t start = static_cast<size_t>(this->_start);
         size_t len = static_cast<size_t>(this->_end - this->_start);
-        return NatPy::rt::natpy_make_ref<str>(std::string(bytes.substr(start, len)));
+        return str::natpy_character(bytes.substr(start, len));
         """)
 
 

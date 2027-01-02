@@ -964,6 +964,10 @@ Ref<NatPy::builtins::str> natpy_repr(const T& v) {
 
 template <typename T>
 Ref<NatPy::builtins::str> natpy_str(const T& v) {
+    if constexpr (std::is_same_v<T, int64_t>) {
+        using S = std::conditional_t<sizeof(T) != 0, NatPy::builtins::str, void>;  // complete where this is instantiated
+        if (v >= 0 && v <= 9) return S::_natpy_byte('0' + v);
+    }
     return natpy_make_ref<NatPy::builtins::str>(natpy_str_utf8(v));
 }
 
@@ -1059,7 +1063,7 @@ int64_t natpy_ord(const T& s) {
 template <typename T = NatPy::builtins::str>
 Ref<NatPy::builtins::str> natpy_chr(int64_t codepoint) {
     if (codepoint < 0 || codepoint > 0x10FFFF) [[unlikely]] natpy_throw_value_error("chr() arg not in range(0x110000)");
-    return natpy_make_ref<NatPy::builtins::str>(utf8_encode_codepoint(static_cast<uint32_t>(codepoint)));
+    return T::natpy_character(utf8_encode_codepoint(static_cast<uint32_t>(codepoint)));
 }
 
 // `Color(v)` with no member of that value.
