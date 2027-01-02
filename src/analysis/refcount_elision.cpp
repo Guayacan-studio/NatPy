@@ -1987,7 +1987,8 @@ struct FrozenRegions {
             std::vector<std::string>& stored = loop(region).node->annotations.region_mutable_lists;
             if (std::find(stored.begin(), stored.end(), key) == stored.end()) stored.push_back(key);
         }
-        if (proven) return;
+        // The test of the region itself reads a position the last iteration left: nothing bounds it.
+        if (proven || region == static_cast<int>(loops.size())) return;
         if (tn.ast->node("value").kind() == "Name") prove_index(tn, key, region);
         if (!tn.annotations.list_index_in_range && !tn.annotations.list_index_guarded) {
             tn.annotations.list_index_guarded = box_guard(tn.ast->node("slice"), key, region);
@@ -1995,15 +1996,16 @@ struct FrozenRegions {
         }
     }
 
-    // Visits a loop; a region has its hoists in force for its body and else clause, not for its iterable or test.
+    // Visits a loop; a region has its hoists in force for its body and the test of a `while`, which runs again for every
+    // iteration; not for the iterable of a `for` nor an `else:` clause, which run once, outside the block that holds them.
     void visit_loop(TypedNode& tn, TypedNode* block, size_t index) {
-        visit(tn.children[0], nullptr, 0);
+        const bool is_for = tn.kind == natpy::ir::TypedNodeKind::For;
+        if (is_for) visit(tn.children[0], nullptr, 0);
         EnclosingLoop lp;
         lp.node = &tn;
         lp.block = block;
         lp.stmt_index = index;
         lp.path_mark = path.size();
-        const bool is_for = tn.kind == natpy::ir::TypedNodeKind::For;
         if (is_for) {
             lp.target = name_read(&tn.ast->node("target"));
             const AstNode& iter = tn.ast->node("iter");
@@ -2021,12 +2023,12 @@ struct FrozenRegions {
             const int region = static_cast<int>(loops.size());
             std::vector<std::string> lists;
             std::vector<natpy::ir::RegionHoist> hoists;
-            for (const char* field : {"body", "orelse"}) {
-                for (const AstNode& v : tn.ast->nodes(field)) {
-                    if (is_for) collect_indexed_lists(v, lists);
-                    collect_region_hoists(v, tn, hoists);
-                }
-            }
+            auto collect = [&](const AstNode& v) {
+                collect_indexed_lists(v, lists);
+                collect_region_hoists(v, tn, hoists);
+            };
+            if (!is_for) collect(tn.ast->node("test"));
+            for (const AstNode& v : tn.ast->nodes("body")) collect(v);
             for (const std::string& l : lists) {
                 if (hoisting_region(active, l) >= 0 || !hoistable_list(l, tn)) continue;
                 active.emplace_back(l, region);
@@ -2039,9 +2041,15 @@ struct FrozenRegions {
                 ++hoisted;
             }
         }
+        if (!is_for) visit(tn.children[0], nullptr, 0);
         loops.push_back(lp);
         for (size_t i = 1; i < tn.children.size(); ++i) {
-            loops.back().in_orelse = is_for && i >= 3;
+            const bool orelse = i >= (is_for ? 3u : 2u);
+            loops.back().in_orelse = orelse;
+            if (orelse) {
+                active.resize(active_before);
+                active_hoists.resize(hoists_before);
+            }
             visit(tn.children[i], nullptr, 0);
         }
         loops.pop_back();

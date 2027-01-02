@@ -12,7 +12,8 @@ functions against CPython on both backends -- with the pass on and with `-fno-re
   - a value type with a `str` field or a user `__init__`, a list of lists, a constructor taking a field default, a
     call that receives the list, an `append` and a rebound list keep `setitem`, with no hoist;
   - `L[k] op= v` and the swap of two elements (`tests/cases/refcount_frozen_updates.py`) read and write the hoisted
-    storage; over a list of `str`, a value type with its own `+` or an assignment with a star they stay calls;
+    storage, and a `while` region hoists the lists its body and its test index; over a list of `str`, a value type
+    with its own `+` or an assignment with a star they stay calls;
   - `-fno-refcount-opt` emits none of it;
   - over `cython.*` numeric scalars (`tests/cases/refcount_frozen_native.py`, `from cython import double as float`)
     the same regions, borrows, frozen loops and plain data stores apply, and `/` stays IEEE division.
@@ -121,6 +122,18 @@ def main() -> int:
         body = fn(upd, name)
         want(f"__lb_{lst}" in body and "->begin();" in body and store in body and "setitem(" not in body and
              "getitem(" not in body, f"{name}: `{lst}` updated through its hoisted storage", body)
+    for name, test in (("insertion_sort", "__lb_xs["), ("find", "__lb_xs["), ("binary_search", ""), ("merge", "")):
+        body = fn(upd, name)
+        want("const auto __lb_" in body and "getitem(" not in body and "setitem(" not in body and
+             any(test in head for head in re.findall(r"while \((.*)\) \{", body)),
+             f"{name}: a `while` reads the storage its region hoisted, in its test too", body)
+    for name, lst in (("sift_down", "heap"), ("while_else", "xs")):
+        body = fn(upd, name)
+        want(f"const auto __lb_{lst} = " in body and body.count("while (") == 1,
+             f"{name}: the region ends with the loop, so the `else:` clause asks for no guard", body)
+    for name in ("growing", "rebound"):
+        body = fn(upd, name)
+        want(body != "" and "__lb_" not in body, f"{name}: no hoist of a list the loop grows or rebinds", body)
     for name in ("texts", "sums", "starred", "spread", "once"):
         body = fn(upd, name)
         want(body != "" and "->begin()" not in body and "setitem(" in body, f"{name}: must keep setitem", body)

@@ -527,6 +527,10 @@ a number; the storage keeps its size); reads and stores through a `cython.pointe
 `@value_type` (primitives.md §2.4); and calls of loop-safe functions (Phase 3g). It records every attribute name the
 region stores (`LoopBodyScan::stored_attrs`).
 
+**Its lists.** A `while` region hoists its bare-name lists as a `for` does, those its test indexes included: the test
+runs for every iteration, over the same storage. What bounds an index in the body says nothing of one in the test, so
+the latter stays checked against the hoisted length. `NATPY_REFCOUNT_OPT_VER` is 9.
+
 **More hoists.** Besides its bare-name lists, a region hoists (`TypedAnnotations::region_hoists`, a `RegionHoist`
 each) every sequence it indexes with an `int` that is
 
@@ -730,8 +734,10 @@ temporary array per row that a buffer kept between frames would replace.
   value evaluated before the index, an aliased list, and the negative shapes (a `str` field, a user `__init__`, a
   list of lists, a constructor taking a field default, a call that receives the list, an `append`, a rebound list).
   `tests/cases/refcount_frozen_updates.py`: every `op=`, swaps, the errors each half raises and what they leave stored,
-  and the shapes left alone (a list of `str`, a value type with its own `+`, an assignment with a star). `tests/cases/refcount_frozen_native.py` (native-only) runs the same lowerings with `from cython
-  import double as float`. `test_frozen_plain_store_e2e.py` asserts the mutable hoist and the direct stores,
+  lists read by a `while` and by its test (an insertion sort, a sift down a heap, a merge, a binary search), and the
+  shapes left alone (a list of `str`, a value type with its own `+`, an assignment with a star).
+  `tests/cases/refcount_frozen_native.py` (native-only) runs the same lowerings with `from cython import double as
+  float`. `test_frozen_plain_store_e2e.py` asserts the mutable hoist and the direct stores,
   `setitem` in every negative shape, and the native module's borrows, frozen loop, stores and IEEE `/`.
 - `tests/cases/refcount_frozen_guarded.py` (Phase 3d): an n-body pair step over `range(N)` / `range(i + 1, N)`
   with `N: Final`, reads over a literal and a `Final` bound, stores over a literal bound, a list longer than the
