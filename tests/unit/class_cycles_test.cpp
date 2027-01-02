@@ -95,6 +95,9 @@ void test_what_holds_anything() {
     s.add("Deep", {{"xs", type("list", {own("Any")})}});
     NATPY_CHECK_EQ(s.why(own("Any")), std::string("x: object"));
     NATPY_CHECK_EQ(s.why(own("Calls")), std::string("f: Callable"));
+    s.interfaces["collections.abc"].classes["Callable"] = s.interfaces["m"].classes["Plain"];
+    s.add("Abstract", {{"f", TypeId{"collections.abc", "Callable", {}}}});
+    NATPY_CHECK_EQ(s.why(own("Abstract")), std::string("f: Callable"));
     NATPY_CHECK_EQ(s.why(own("Unknown")), std::string("f: Thing"));
     NATPY_CHECK_EQ(s.why(own("Failure")), std::string("base Exception"));
     NATPY_CHECK(s.kind(own("Plain")) == Kind::Acyclic);
@@ -196,6 +199,33 @@ void test_generics() {
     NATPY_CHECK(o.kind(own("Any", {param("T")})) == Kind::ByArguments);
     NATPY_CHECK(o.kind(own("Any", {type("str")})) == Kind::Cyclic);
     NATPY_CHECK(o.kind(own("Any", {type("int")})) == Kind::Acyclic);
+
+    // A class of another module that shares the name is another class.
+    ClassInterface namesake = s.interfaces["m"].classes["Leaf"];
+    namesake.name = "Holder";
+    namesake.id = TypeId{"other", "Holder", {}};
+    s.interfaces["other"].classes["Holder"] = namesake;
+    s.add("Holder", {{"h", namesake.id}}, {}, {"T"});
+    NATPY_CHECK(s.kind(own("Holder", {param("T")})) == Kind::Acyclic);
+
+    // A base that names its parameter twice is a slot's class where both arguments are, or may be, one type.
+    Scene t;
+    t.add("Pair", {}, {}, {"A", "B"});
+    t.add("Twice", {{"u", param("U")}}, {own("Pair", {param("U"), param("U")})}, {"U"});
+    t.add("Ints", {{"pair", own("Pair", {type("int"), type("int")})}});
+    t.add("Selves", {{"pair", own("Pair", {own("Selves"), own("Selves")})}});
+    t.add("Late", {{"pair", own("Pair", {own("Late", {param("T")}), param("T")})}}, {}, {"T"});
+    NATPY_CHECK(t.kind(own("Ints")) == Kind::Acyclic);
+    NATPY_CHECK_EQ(t.why(own("Selves")), std::string("pair: Pair (Twice) / u: Selves"));
+    NATPY_CHECK_EQ(t.why(own("Late", {param("T")})), std::string("pair: Pair (Twice) / u: Late"));
+
+    // Tuples of different lengths are different types.
+    Scene u;
+    u.add("Slot", {}, {}, {"T"});
+    u.add("Short", {{"user", own("User")}}, {own("Slot", {type("tuple", {type("int")})})});
+    u.add("User", {{"slot", own("Slot", {type("tuple", {type("int"), type("int")})})}});
+    NATPY_CHECK(u.kind(own("User")) == Kind::Acyclic);
+
     s.add("More", {{"extra", param("V")}}, {own("Slot", {param("U")})}, {"U", "V"});
     NATPY_CHECK_EQ(s.why(own("Other")), std::string("slot: Slot (More of any type)"));
 

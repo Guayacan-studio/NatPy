@@ -125,7 +125,8 @@ private:
             return;
         }
         const ClassInterface* const ci = find_class(interfaces_, id);
-        if (ci == nullptr || id.name == "Callable" || is_builtin_named(id, "object")) {
+        // `object` and `Callable[...]` have no interface either; the `Callable` of collections.abc does.
+        if (ci == nullptr || id.name == "Callable") {
             out.push_back({label, std::nullopt});
             return;
         }
