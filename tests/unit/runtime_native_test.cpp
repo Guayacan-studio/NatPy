@@ -19,10 +19,12 @@
 #include "natpy_rt/json_native.h"
 #include "natpy_rt/locale_native.h"
 #include "natpy_rt/natpy.h"
-#include "natpy_rt/os_native.h"
 #include "natpy_rt/text_scan.h"
 #include "natpy_rt/time_native.h"
 #include "test_check.h"
+
+// Last: it brings in <windows.h>, whose macros (`min`, `small`) the headers above must not see.
+#include "natpy_rt/os_native.h"
 
 #if !defined(_WIN32)
 #include <sys/resource.h>
@@ -90,8 +92,8 @@ void test_files(const fs::path& root) {
     os::split_secs_ns_(1.25, &seconds, &nanoseconds);
     NATPY_CHECK(seconds == 1 && nanoseconds == 250000000);
 
-    char small[1];
-    NATPY_CHECK_EQ(os::getcwd_(small, sizeof(small)), -1);
+    char short_buffer[1];
+    NATPY_CHECK_EQ(os::getcwd_(short_buffer, sizeof(short_buffer)), -1);
     NATPY_CHECK_EQ(errno, ERANGE);
     NATPY_CHECK_EQ(os::sync_(), 0);
 }

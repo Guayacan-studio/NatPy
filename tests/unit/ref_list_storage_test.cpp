@@ -196,13 +196,13 @@ void test_resize_reserve_and_algorithms() {
 // A repetition the system refuses counts no reference: the list and its objects are as before.
 void test_refused_repetition() {
     {
-        const size_t too_many = (size_t{1} << 45) - 1;
         Storage pair;
         pair.push_back(item(1));
         pair.push_back(item(2));
         Storage one;
         one.push_back(item(3));
         for (Storage* source : {&pair, &one}) {
+            const size_t too_many = PTRDIFF_MAX / sizeof(void*) / source->size() - 2;
             bool refused = false;
             try {
                 NatPy::rt::natpy_append_repeated(*source, *source, too_many);
