@@ -29,6 +29,7 @@
 #endif
 
 #include "../natpy.h"
+#include "../async.h"
 #include "../atexit_native.h"
 #include "../process.h"
 #include "../random.h"
@@ -125,6 +126,16 @@ const void* natpy_none_identity() noexcept {
 }
 
 // --- the handled exception (exceptions.md §2) ---
+
+AsyncStep*& natpy_async_step() noexcept {
+    thread_local AsyncStep* step = nullptr;
+    return step;
+}
+
+void*& natpy_async_loop() noexcept {
+    thread_local void* loop = nullptr;
+    return loop;
+}
 
 NatpyHandling*& natpy_handling_top() noexcept {
     static thread_local NatpyHandling* top = nullptr;

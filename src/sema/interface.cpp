@@ -7,6 +7,7 @@
 #include <set>
 #include <sstream>
 
+#include "../frontend/desugar_async.h"
 #include "checker.h"
 #include "validate.h"
 #include "generic_dispatch.h"
@@ -26,6 +27,7 @@ using natpy::frontend::AstValue;
 using natpy::frontend::ClassDecl;
 using natpy::frontend::Field;
 using natpy::frontend::FunctionSig;
+using natpy::frontend::kAsyncModule;
 using natpy::frontend::ModuleOutline;
 using natpy::frontend::PropertyKind;
 using natpy::frontend::ModuleVar;
@@ -291,7 +293,9 @@ void infer_module_type_param_variance(const std::string& module_dotted_name,
             // in *either* direction, which a stored Covariant (this design's
             // own predecessor) got wrong whenever the phantom was reached
             // contravariantly through some other class's own base clause.
-            ci.type_params[i].variance = w[i];
+            // An `await` or `async for` of these two takes the coroutine out of the object: a view has none.
+            const bool held = module_dotted_name == kAsyncModule && (name == "_Coroutine" || name == "_AsyncGenerator");
+            ci.type_params[i].variance = held ? Variance::Invariant : w[i];
         }
     }
 }
@@ -527,7 +531,7 @@ bool fills_protocol_slot(const ResolvedFunction& m, const ResolvedFunction& slot
                    return p.has_default || p.kind != natpy::frontend::ParamKind::PositionalOrKeyword;
                });
     };
-    if (!plain(m) || !plain(slot) || (slot.is_generator && !m.is_generator) ||
+    if (!plain(m) || !plain(slot) || (slot.is_generator && !m.is_generator) || slot.is_async != m.is_async ||
         m.params.size() != slot.params.size() || m.returns_none != slot.returns_none ||
         !(m.return_type.id == slot.return_type.id)) {
         return false;
@@ -706,6 +710,14 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
                                          m.span);
                 continue;
             }
+            // `await base.m()` runs the body of `m`, which only another `async def` has.
+            if (base_m->is_async && !m.is_async) {
+                diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                         "'" + ci.name + "." + m.name +
+                                             "' overrides an async method and must be an 'async def' too (async.md §3)",
+                                         m.span);
+                continue;
+            }
             // A call through the base's `-> NoReturn` is taken never to complete (definite assignment): an override
             // must keep that promise -- NoReturn is the bottom type, so nothing else is a subtype of it.
             if (base_m->is_noreturn && !m.is_noreturn) {
@@ -718,6 +730,22 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
             if (base_m->returns_none || m.returns_none) continue;  // nothing to vary / a real mismatch elsewhere
             ResolvedType base_return = substitute_type_params(base_m->return_type, subst, classified_by(lookup));
             if (base_return.id == m.return_type.id) continue;  // already identical -- nothing to do
+            if (base_m->is_async && !base_m->is_async_generator && !m.is_async_generator) {
+                // What an `await` of each gives is compared, and a narrower one has a slot of its own.
+                const TypeId& have = m.return_type.id.args[0];
+                const TypeId& want = base_return.id.args[0];
+                const bool none_differs = have.name == "_NoneType" || want.name == "_NoneType";
+                if (none_differs || !ci.type_params.empty() || !returns_as(have, want, ci, lookup)) {
+                    diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                             "'" + ci.name + "." + m.name + "' overrides an async method that returns '" +
+                                                 type_id_display(want, true) + "' and cannot return '" + type_id_display(have, true) +
+                                                 "'" + (ci.type_params.empty() ? invariance_hint(have, want, lookup)
+                                                                               : " in a generic class; declare the base's type") +
+                                                 " (async.md §3)",
+                                             m.span);
+                }
+                continue;
+            }
             const TypeId& have = m.return_type.id;
             const TypeId& want = base_return.id;
             const ClassInterface* returned = lookup(have);
@@ -735,7 +763,7 @@ void resolve_override_covariant_returns(const std::string& module_dotted_name,
             // cannot give it a narrower one (classes-inheritance.md §5c).
             auto return_as_base = [&] {
                 m.return_type = base_return;
-                if (!m.is_generator || base_return.id.args.size() != 1) return;
+                if (!m.suspends() || base_return.id.args.size() != 1) return;
                 ResolvedType item{TypeId{"", "T", {}, /*is_type_param=*/true}, TypeCategory::Reference};
                 item.is_type_param = true;
                 m.element_type = substitute_type_params(item, {{"T", base_return.id.args[0]}}, classified_by(lookup));
@@ -898,6 +926,8 @@ void check_methods_of_two_bases(const std::string& module_dotted_name, std::map<
                     why = "a call through '" + other->name + "' could not reach the first, since one is generic or overloaded";
                 } else if (first.is_generator != second.is_generator) {
                     why = "only one of them is a generator";
+                } else if (first.is_async != second.is_async) {
+                    why = "only one of them is an 'async def'";
                 } else if (same_params(first, second) &&
                            (first.returns_none != second.returns_none ||
                             (!first.returns_none && first.return_type.id != second.return_type.id))) {
@@ -1009,6 +1039,11 @@ std::vector<ResolvedTypeParam> resolve_type_params(const std::vector<natpy::fron
         }
         if (tp.default_value != nullptr) {
             rtp.default_value = resolver.resolve(tp.default_value, diagnostics);
+            if (rtp.default_value.has_value() && rtp.default_value->is_none_marker) {  // as `Future[None]` has it
+                rtp.default_value = ResolvedType{};
+                rtp.default_value->id = TypeId{"builtins", "_NoneType", {}};
+                rtp.default_value->category = TypeCategory::Value;
+            }
         }
         out.push_back(std::move(rtp));
     }
@@ -1198,6 +1233,7 @@ void validate_lru_cached_function(const FunctionSig& fn, const ResolvedFunction&
         reject("maxsize must be an int literal >= 0 or None, and `typed` may only be False");
     }
     if (fn.is_generator) reject("a generator cannot be cached");
+    if (fn.is_async) reject("a coroutine can be awaited once, so it cannot be cached");
     if (!fn.type_params.empty()) reject("a generic function cannot be cached");
     if (rf.returns_none) reject("a function returning None has nothing to cache");
     if (fn.is_static || fn.is_classmethod || fn.property_kind != natpy::frontend::PropertyKind::None ||
@@ -1226,7 +1262,7 @@ bool can_return_generator(const TypeId& id) {
 
 // The type a generator's `yield` takes, once every class it may name has its category.
 void set_element_type(ResolvedFunction& fn, const ClassLookup& lookup) {
-    if (!fn.is_generator) return;
+    if (!fn.suspends()) return;
     const std::vector<TypeId>& args = fn.return_type.id.args;
     fn.element_type = classified_by(lookup)(args.empty() ? TypeId{"", "object", {}} : args[0]);
     for (ResolvedFunction& overload : fn.overloads) set_element_type(overload, lookup);
@@ -1316,7 +1352,7 @@ ResolvedFunction resolve_function(const FunctionSig& fn, bool is_method, TypeRes
             resolved->set_nullable(nullable);
         }
         // `with` gives `__exit__` three Nones when nothing was raised, which `tb: object` takes in Python.
-        if (fn.name == "__exit__" && resolved.has_value() && resolved->id.module.empty() && resolved->id.name == "object") {
+        if ((fn.name == "__exit__" || fn.name == "__aexit__") && resolved.has_value() && resolved->id.module.empty() && resolved->id.name == "object") {
             resolved->set_nullable(true);
         }
         if (p.kind == natpy::frontend::ParamKind::VarArg) {
@@ -1467,6 +1503,19 @@ ResolvedFunction resolve_function(const FunctionSig& fn, bool is_method, TypeRes
         diagnostics.emplace_back(Severity::Error, Stage::Resolve,
                                  "'" + python_method_name(fn.name) + "' is a generator: declare what it returns as "
                                      "'Iterator[T]', T being the type of the values it yields (control-flow.md §3)",
+                                 fn.span);
+    }
+
+    rf.is_async = fn.is_async;
+    rf.is_async_generator = fn.is_async_generator;
+    if (fn.is_async_generator && !(rf.return_type.id.module == kAsyncModule && rf.return_type.id.name == "_AsyncGenerator")) {
+        diagnostics.emplace_back(Severity::Error, Stage::Resolve,
+                                 "'" + python_method_name(fn.name) + "' is an async generator: declare what it returns as "
+                                     "'AsyncIterator[T]', T being the type of the values it yields (async.md §7)",
+                                 fn.span);
+    }
+    if (fn.is_async && (fn.name == "__init__" || fn.name == "__post_init__" || fn.name == "__del__")) {
+        diagnostics.emplace_back(Severity::Error, Stage::Resolve, "'" + fn.name + "' cannot be an 'async def': nothing awaits it",
                                  fn.span);
     }
 
@@ -3041,7 +3090,7 @@ void assign_aggregate_param_passing(ResolvedInterface& result,
     std::function<void(ResolvedFunction&)> apply = [&](ResolvedFunction& rf) {
         for (ResolvedParam& p : rf.params) {
             if (p.variadic_element_type.has_value() || p.should_hoist_default) continue;
-            if (std::optional<ParamPassing> pass = aggregate_param_passing(p.type, rf.is_generator, lookup)) {
+            if (std::optional<ParamPassing> pass = aggregate_param_passing(p.type, rf.suspends(), lookup)) {
                 p.passing = *pass;
             }
         }
@@ -3434,6 +3483,10 @@ ResolvedInterface resolve_interface(const ModuleOutline& outline,
                 ResolvedFunction impl = result.functions.at(fn.name);
                 impl.name = fn.name + "__natpy_impl_0";
                 result.functions.emplace(impl.name, std::move(impl));
+                // What the wrapper returns is the coroutine: the public function is an ordinary one that gives it.
+                ResolvedFunction& decorated = result.functions.at(fn.name);
+                decorated.is_async = false;
+                decorated.is_async_generator = false;
             }
         }
     }
@@ -3639,6 +3692,12 @@ std::string overload_body_key(const std::string& qname, size_t index) {
 }
 
 bool is_private_method(const ResolvedFunction& m) {
+    if (m.is_coroutine_body) {  // as private as the function it is the body of
+        ResolvedFunction declared;
+        declared.name = m.name.substr(std::string("__natpy_coro_").size());
+        declared.is_abstract = m.is_abstract;
+        return is_private_method(declared);
+    }
     return m.name.rfind("__", 0) == 0 && m.name.rfind("__natpy_", 0) != 0 && !m.name.ends_with("__") && !m.is_abstract;
 }
 

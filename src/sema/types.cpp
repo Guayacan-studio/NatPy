@@ -1,5 +1,7 @@
 #include "types.h"
 
+#include "../frontend/desugar_async.h"
+
 #include <algorithm>
 #include <functional>
 #include <map>
@@ -321,8 +323,10 @@ bool is_native_cpp_module(const std::string& module) {
 }
 
 std::string type_id_display(const TypeId& id, bool with_nullable) {
+    if (id.module == "builtins" && id.name == "_NoneType") return "None";
     // `cython.float` and Python `float` share a bare name.
     std::string out = is_native_cpp_module(id.module) ? id.module + "." + id.name : id.name;
+    if (id.module == natpy::frontend::kAsyncModule && out[0] == '_') out.erase(0, 1);  // as written: `Coroutine[int]`
     if (id.module.empty() && id.name == "Callable") {
         // Spelled as written: `Callable[[A, B], R]`.
         out += "[[";
@@ -1101,7 +1105,14 @@ std::optional<ResolvedType> TypeResolver::resolve_subscript(const AstNode& node,
         }
         args.push_back(r->is_none_marker && form != "Callable" ? TypeId{"builtins", "_NoneType", {}} : r->id);
     };
-    if (slice.kind() == "Tuple") {
+    // `Coroutine[Any, Any, T]` and `AsyncGenerator[T, None]`, CPython's spellings: nothing is sent into one here, so the
+    // class has one argument (async.md §3).
+    const bool is_async = origin.first == natpy::frontend::kAsyncModule;
+    if (is_async && origin.second == "Coroutine" && elts.size() == 3) {
+        push_arg(elts[2].as_node());
+    } else if (is_async && origin.second == "AsyncGenerator" && elts.size() == 2) {
+        push_arg(elts[0].as_node());
+    } else if (slice.kind() == "Tuple") {
         for (const AstNode& elt : slice.nodes("elts")) push_arg(elt);
     } else {
         push_arg(slice);

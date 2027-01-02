@@ -179,7 +179,7 @@ class Src[T](Iterable[T]):
         self.v: list[T] = v  # ERR 'Src[T]' declares no field 'v' -- declare 'v: T' in the class body (classes-inheritance.md §4b)
 
     def __iter__(self) -> Iterator[T]:
-        return iter(self.v)  # ERR cannot convert '_Iterator[T]' to '_Iterator[T]': type parameter 'T' of '_Iterator': 'T' does not convert to 'T'  # ERR 'Src[T]' object has no attribute 'v'
+        return iter(self.v)  # ERR 'Src[T]' object has no attribute 'v'
 
 
 class Gen2(Box[int]):

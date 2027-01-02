@@ -4,6 +4,8 @@
 #include <set>
 #include <utility>
 
+#include "../frontend/desugar_async.h"
+
 namespace natpy::sema {
 
 bool is_virtual_for_variance(const ResolvedFunction& m) { return !m.is_final && m.type_params.empty(); }
@@ -41,7 +43,9 @@ void walk_type_id(const TypeId& id, const std::string& param_name, Variance pos,
     const std::vector<Variance>* working_slots = working_lookup ? working_lookup(id) : nullptr;
     for (size_t i = 0; i < id.args.size(); ++i) {
         Variance slot = Variance::Invariant;  // an opaque class's: the safe one
-        if (native_shape) {
+        if (id.module == natpy::frontend::kAsyncModule && id.name == "_Coroutine") {
+            slot = Variance::Covariant;  // an `await` of the method that returns it gives a `T`
+        } else if (native_shape) {
             slot = is_contravariant_slot(id, i) ? Variance::Contravariant : Variance::Covariant;
         } else if (working_slots != nullptr) {
             slot = (*working_slots)[i];

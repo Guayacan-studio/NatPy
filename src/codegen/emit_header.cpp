@@ -8,6 +8,7 @@
 #include <sstream>
 #include <tuple>
 
+#include "coroutine_bodies.h"
 #include "emit_source.h"
 #include "type_mapping.h"
 #include "../analysis/interface_lookup.h"
@@ -324,6 +325,10 @@ std::string render_return_type(const ResolvedFunction& fn, const std::string& cu
         ResolvedType elem = fn.element_type.value_or(ResolvedType{TypeId{"", "object", {}}, TypeCategory::Reference});
         return "NatPy::rt::GeneratorImpl<" + cpp_storage_type(elem, current_module, ctx) + ">";
     }
+    if (fn.is_coroutine_body) {
+        return std::string(fn.is_async_generator ? "NatPy::rt::AsyncGeneratorImpl<" : "NatPy::rt::CoroutineImpl<") +
+               cpp_storage_type(*fn.element_type, current_module, ctx) + ">";
+    }
     if (fn.returns_none) return "void";
     return cpp_storage_type(fn.return_type, current_module, ctx);
 }
@@ -482,8 +487,11 @@ bool has_single_slot(const ClassInterface& owner, const ResolvedFunction& m) {
            !m.is_overload && m.name != "__init__" && m.name != "__post_init__" && m.name != "__del__";
 }
 
-// A dunder keeps its C++ name, by which the runtime and the operators call it.
+// A dunder keeps its C++ name, by which the runtime and the operators call it. Nothing but a call of the method reaches
+// those of `with`, `async with` and `async for`.
 bool keeps_cpp_name(const ResolvedFunction& m) {
+    static const std::set<std::string> kCalledAsMethods = {"__enter__", "__aenter__", "__aexit__", "__aiter__", "__anext__"};
+    if (kCalledAsMethods.count(m.name) != 0) return false;
     return m.name.rfind("__", 0) == 0 && m.name.rfind("__natpy_", 0) != 0;
 }
 
@@ -949,6 +957,7 @@ std::string render_kwonly_struct_decl(const std::vector<ResolvedParam>& params, 
                                       const AnnotationContext* ctx,
                                       const std::vector<natpy::sema::ResolvedTypeParam>& owner_type_params,
                                       bool nested_in_generic_class) {
+    if (is_coroutine_body_name(owner_name)) return "";  // it takes the one of its function
     // No bundle at all when disqualified (type_mapping.h's kwonly_struct_
     // bundle_disqualified doc comment: an OPTIONAL keyword-only parameter's
     // type mentions one of this owner's own type parameters, or the struct
@@ -1250,7 +1259,7 @@ std::string inherited_kwonly_struct_alias(const ClassInterface& ci, const Resolv
                                           const std::string& current_module, const AnnotationContext& ctx) {
     const ClassInterface* owner = nullptr;
     std::vector<TypeId> args;
-    if (kwonly_struct_source(ci, m, current_module, ctx, owner, args) == nullptr) return "";
+    if (m.is_coroutine_body || kwonly_struct_source(ci, m, current_module, ctx, owner, args) == nullptr) return "";
     TypeId owner_id{owner->id.module, owner->id.name, args};
     std::string qualifier = bare_reference_inner_type(ResolvedType{owner_id}, current_module, &ctx);
     if (natpy::sema::mentions_type_param(owner_id)) qualifier = "typename " + qualifier;
@@ -1360,6 +1369,7 @@ void emit_slot_forwarder(std::ostream& out, const ClassInterface& ci, const Reso
     auto convert = [](const std::string& value, const std::string& from, const std::string& to) {
         return from == to ? value : "NatPy::rt::natpy_variance_convert<" + to + ">(" + value + ")";
     };
+    auto storage_of_element = [&](const ResolvedFunction& f) { return cpp_storage_type(*f.element_type, current_module, &ctx); };
     // Named like the override's own parameters, whose defaults a dunder's forwarder repeats.
     std::vector<std::string> names(base.size());
     std::vector<const ResolvedParam*> bound(base.size(), nullptr);
@@ -1465,13 +1475,30 @@ void emit_slot_forwarder(std::ostream& out, const ClassInterface& ci, const Reso
         if (is_borrowed_param(m.params[j])) args[k] += ".get()";
         ++k;
     }
+    // An `async def` that gives another type than the one it overrides (async.md §3): a coroutine that awaits its own.
+    const bool gives_another = m.is_async && !m.is_async_generator && own_return != slot.return_type;
+    if (gives_another && m.is_coroutine_body) args[0] = "NatPy::rt::CoroStart::NowBorrowed";
     std::string call = own_name + "(";
     for (size_t i = 0; i < args.size(); ++i) call += (i != 0 ? ", " : "") + args[i];
     call += ")";
 
     static const std::string kNullableRef = "NatPy::rt::NullableRef<";
     std::string body;
-    if (own_return == slot.return_type) {
+    if (gives_another) {
+        if (m.is_coroutine_body) {
+            body = "co_return " + convert("co_await " + call, storage_of_element(m), storage_of_element(slot.method)) + ";";
+        } else {
+            const std::string coroutine = covariant_cpp_name(cpp_method_name(kCoroPrefix + m.name, /*is_value_type=*/false), slot.depth);
+            body = "return " + slot.return_type.substr(0, slot.return_type.find("Ref<")) + "natpy_make_ref<" +
+                   bare_reference_inner_type(slot.method.return_type, current_module, &ctx) + ">(" +
+                   bare_reference_inner_type(ResolvedType{ci.id}, current_module, &ctx) + "::" + coroutine +
+                   "(NatPy::rt::CoroStart::Later";
+            for (size_t i = 0; i < base.size(); ++i) {
+                if (base[i].kind != ParamKind::KeywordOnly) body += ", std::move(" + names[i] + ")";
+            }
+            body += (slot.bundle.empty() ? "" : ", std::move(" + kwonly_arg_name() + ")") + std::string("));");
+        }
+    } else if (own_return == slot.return_type) {
         body = m.returns_none ? call + ";" : "return " + call + ";";
     } else if (m.returns_none) {
         body = call + "; return " + slot.return_type + "();";  // a `-> None` override returns None through the base's slot
@@ -1576,7 +1603,7 @@ void emit_inherited_choices(std::ostream& out, const ClassInterface& ci, const s
             continue;
         }
         const std::string own_slot = covariant_cpp_name(cpp_name, covariant_slot(*choice.owner, *m, ctx, current_module).depth);
-        if (has_keyword_only_params(m->params)) {
+        if (has_keyword_only_params(m->params) && !m->is_coroutine_body) {
             out << "    using " << kwonly_struct_name(m->name) << " = " << own.bundle << ";\n";
         }
         std::vector<InheritedSlot> slots;
@@ -4187,6 +4214,10 @@ void emit_variance_view(std::ostringstream& out, const ClassInterface& ci, const
                 call_arg_pieces.push_back(t_param_name);
                 continue;
             }
+            if (m.is_coroutine_body && !m.is_async_generator && i == 0) {
+                call_arg_pieces.push_back("NatPy::rt::CoroStart::NowBorrowed");  // the view awaits it, and holds its object
+                continue;
+            }
             std::string f_param_type = cpp_storage_type(fp.type, current_module, &ctx);
             call_arg_pieces.push_back("NatPy::rt::natpy_variance_convert<" + f_param_type + ">(" + t_param_name + ")");
         }
@@ -4199,7 +4230,20 @@ void emit_variance_view(std::ostringstream& out, const ClassInterface& ci, const
         for (size_t i = 0; i < call_arg_pieces.size(); ++i) call_args += (i == 0 ? "" : ", ") + call_arg_pieces[i];
 
         std::string inner_call = "__inner->" + cpp_name + "(" + call_args + ")";
-        if (m.is_generator || !t_sig.returns_none) {
+        if (m.is_coroutine_body && m.is_async_generator) {
+            out << "        return " << inner_call << ";\n";
+        } else if (m.is_coroutine_body) {
+            const std::string element = cpp_storage_type(*t_sig.element_type, current_module, &ctx);
+            out << "        co_return NatPy::rt::natpy_variance_convert<" << element << ">(co_await " << inner_call << ");\n";
+        } else if (m.is_async && !m.is_async_generator) {
+            out << "        return NatPy::rt::natpy_make_ref<" << bare_reference_inner_type(t_sig.return_type, current_module, &ctx) << ">("
+                << covariant_call_name(ci, kCoroPrefix + m.name, cpp_method_name(kCoroPrefix + m.name, /*is_value_type=*/false), ctx, current_module)
+                << "(NatPy::rt::CoroStart::Later";
+            for (const ResolvedParam& p : t_sig.params) {
+                if (p.kind != natpy::frontend::ParamKind::KeywordOnly) out << ", std::move(" << cpp_safe_identifier(p.name) << ")";
+            }
+            out << (t_kw_struct.empty() ? "" : ", std::move(" + kwonly_arg_name() + ")") << "));\n";
+        } else if (m.is_generator || !t_sig.returns_none) {
             out << "        return NatPy::rt::natpy_variance_convert<" << t_ret_type << ">(" << inner_call << ");\n";
         } else {
             out << "        " << inner_call << ";\n";

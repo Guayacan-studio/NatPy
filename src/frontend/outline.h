@@ -203,6 +203,10 @@ struct FunctionSig {
     // (interface.cpp's resolve_function) and S6's `co_yield`/`co_return`
     // statement lowering (emit_source.cpp).
     bool is_generator = false;
+    // An `async def` (desugar_async.h): `return_type` is what a call gives, `Coroutine[T]` or `AsyncGenerator[T]`.
+    // One that yields is an `is_async_generator`, never an `is_generator`.
+    bool is_async = false;
+    bool is_async_generator = false;
     // PEP 695 bracketed type parameters (`def first[T](...)`), each carrying
     // its own optional bound/default (generics.md's "Resolved" section).
     // Empty for an ordinary (non-generic) function. A *method* may also carry

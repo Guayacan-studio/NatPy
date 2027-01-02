@@ -17,6 +17,8 @@
 
 #include "../codegen/cpp_text.h"
 #include "../codegen/type_mapping.h"
+#include "../frontend/ast_build.h"
+#include "../frontend/desugar_async.h"
 #include "../frontend/glue_call.h"
 #include "binding.h"
 #include "instantiation_growth.h"
@@ -38,6 +40,7 @@ using natpy::frontend::AstNode;
 using natpy::frontend::AstValue;
 using natpy::frontend::NameBinding;
 using natpy::frontend::is_none_literal;
+using natpy::frontend::kAsyncModule;
 using natpy::frontend::ModuleOutline;
 using namespace natpy::ir;
 using ComparePair = TypedAnnotations::ComparePair;
@@ -3374,9 +3377,60 @@ private:
         return !base.has_value() || base->args == slot.id.args;
     }
 
+    // `f: Future[int] = loop.create_future()`: where no argument says a type argument, the slot does.
+    void instantiate_open_call_as(TypedNode& node, const ResolvedType& want) {
+        const auto call = node.kind == TypedNodeKind::Call ? open_calls_.find(node.ast) : open_calls_.end();
+        // A call is open only with the return type of its function, which is no generator (type_of_bound_call).
+        if (call == open_calls_.end() || !contains_out_of_scope_type_param(node.type->id) || want.id.args.empty() ||
+            contains_out_of_scope_type_param(want.id)) {
+            return;
+        }
+        const ResolvedFunction& fn = call->second;
+        const std::optional<TypeId> result = find_base_instantiation(fn.return_type.id, want.id.module, want.id.name);
+        std::map<std::string, TypeId> bindings;
+        if (!result.has_value() || !bind_type_params_to(*result, want.id, bindings)) return;
+        std::vector<TypeId> args;
+        for (const ResolvedTypeParam& tp : fn.type_params) {
+            const auto bound = bindings.find(tp.name);
+            args.push_back(bound != bindings.end() ? bound->second : unsaid_type_argument(tp));
+            if (bound_violation(fn.name, tp, args.back(), /*of_function=*/true).has_value()) return;
+        }
+        std::vector<ResolvedType> spelled;
+        for (const TypeId& a : args) spelled.push_back(type_from_id(a));
+        node.type = substitute_resolved_type_with_params(fn.return_type, fn.type_params, args);
+        node.annotations.conversions.erase(ConversionKind::Variance);  // of the type it had
+        node.annotations.explicit_call_type_args = std::move(spelled);
+        open_types_.erase(node.ast);
+        // Its `*args` and `**kwargs` are empty: an argument there would have said a type argument.
+        if (!node.annotations.call_binding.has_value()) return;  // its arguments were refused
+        CallBindingPlan& plan = *node.annotations.call_binding;
+        const auto item_of = [&](size_t param) {
+            return substitute_resolved_type_with_params(*fn.params[param].variadic_element_type, fn.type_params, args);
+        };
+        if (plan.vararg_param_index.has_value()) plan.vararg_concrete_element_type = item_of(*plan.vararg_param_index);
+        if (plan.kwarg_param_index.has_value()) plan.kwarg_concrete_value_type = item_of(*plan.kwarg_param_index);
+    }
+
+    // `x: list[int | None] = await f([1])`: the slot of an `await` is the one of what its coroutine gives.
+    void retarget_awaited_call(TypedNode& node, const ResolvedType& want) {
+        if (node.kind != TypedNodeKind::Await || want.is_type_param || want.id.args.empty() || !node.type.has_value()) return;
+        TypedNode& call = node.children[0];
+        if (call.kind != TypedNodeKind::Call || call.type->id.args.empty() ||
+            call.type->id.args.back() != node.type->id) {
+            return;
+        }
+        ResolvedType coroutine = *call.type;
+        const bool nullable = coroutine.id.args.back().nullable;
+        coroutine.id.args.back() = want.id;
+        coroutine.id.args.back().nullable = nullable;
+        retarget_inferred_call(call, coroutine);
+        node.type->id = call.type->id.args.back();
+    }
+
     // `x: Box[Animal] = Box(cat)`, `x: list[int] = sorted([])`: a call whose type arguments were inferred is
     // instantiated as its slot asks when its arguments fit that instantiation's parameters.
     void retarget_inferred_call(TypedNode& node, const ResolvedType& want) {
+        instantiate_open_call_as(node, want);
         // A result a variance conversion already views at the slot's type stays as its arguments gave it.
         if (node.kind != TypedNodeKind::Call || node.annotations.inferred_signature == nullptr ||
             node.annotations.conversions.has(ConversionKind::Variance) || !node.type.has_value() ||
@@ -3506,11 +3560,13 @@ private:
             TypedNode& display = node.children[i];
             const TypedNode& count = node.children[1 - i];
             const std::optional<ResolvedType> number = count.type.has_value() ? enum_implicit_primitive(*count.type).value_or(*count.type) : count.type;
-            if (display.kind != TypedNodeKind::ListExpr || !number.has_value() || number->id.name != "int" ||
+            const bool repeated = display.kind == TypedNodeKind::BinOp && natpy::analysis::is_class(display.type, "builtins", "list");  // `[0] * 2 * 3`
+            if ((display.kind != TypedNodeKind::ListExpr && !repeated) || !number.has_value() || number->id.name != "int" ||
                 !number->id.module.empty() || number->nullable) {
                 continue;
             }
-            retarget_container_literal(display, want);
+            if (repeated) retarget_repeated_display(display, want);
+            else retarget_container_literal(display, want);
             node.type->id = display.type->id;  // also where `want` is an interface, which says the items only
         }
     }
@@ -3550,6 +3606,7 @@ private:
         retarget_bare_constructor_call(node, want);
         retarget_iterable_constructor_call(node, want);
         retarget_inferred_call(node, want);
+        retarget_awaited_call(node, want);
         retarget_comprehension(node, want);
         retarget_conditional_branches(node, want);
         if (node.kind == TypedNodeKind::TupleExpr && !want.is_type_param &&
@@ -6701,7 +6758,8 @@ private:
             overload_param_types_ = outer;
             return;
         }
-        walk_free_function_body(func_def, rf, name, mod);
+        const auto impl = own_.functions.find(name + "__natpy_impl_0");  // of a decorated function: what it is itself
+        walk_free_function_body(func_def, impl != own_.functions.end() ? impl->second : rf, name, mod);
     }
 
     // `def f(p: str | Path): if isinstance(p, str): p = Path(p) ...` in the copy for one member: the test is decided, so
@@ -6841,6 +6899,12 @@ private:
         }
     }
 
+    // What the `return` statements of `rf` give: for an `async def`, the result of the coroutine.
+    static ResolvedType body_return_type(const ResolvedFunction& rf) {
+        if (!rf.is_async || rf.is_async_generator) return rf.return_type;
+        return rf.body_returns_none() ? make_none_marker() : *rf.element_type;
+    }
+
     void walk_free_function_body(const AstNode& func_def, const ResolvedFunction& rf, const std::string& name,
                                  TypedModule& mod) {
         method_class_ = nullptr;
@@ -6884,11 +6948,11 @@ private:
         self_type_stack_.emplace_back(std::nullopt);
         receiver_name_stack_.emplace_back();
         receiver_is_classmethod_stack_.push_back(false);
-        return_type_stack_.emplace_back(rf.return_type);
+        return_type_stack_.emplace_back(body_return_type(rf));
         function_stack_.push_back(&rf);
         native_mutable_params_stack_.emplace_back();
         FunctionJumpScope jump_scope(loop_depth_, finally_loop_base_, yield_forbidden_depth_);
-        yield_type_stack_.emplace_back(rf.is_generator ? rf.element_type : std::nullopt);
+        yield_type_stack_.emplace_back(rf.yield_type());
         bind_resolved_params(func_def, &rf);
         if (has_opaque_body_decorator(func_def)) ++opaque_body_depth_;
         check_signature_bounds(rf, func_def.span());
@@ -7293,11 +7357,11 @@ private:
         receiver_name_stack_.push_back(receiver_name);
         receiver_is_classmethod_stack_.push_back(rf.is_classmethod);
         bind_resolved_params(func_def, &rf);
-        return_type_stack_.emplace_back(rf.return_type);
+        return_type_stack_.emplace_back(body_return_type(rf));
         function_stack_.push_back(&rf);
         native_mutable_params_stack_.emplace_back();
         FunctionJumpScope jump_scope(loop_depth_, finally_loop_base_, yield_forbidden_depth_);
-        yield_type_stack_.emplace_back(rf.is_generator ? rf.element_type : std::nullopt);
+        yield_type_stack_.emplace_back(rf.yield_type());
         {
             std::set<std::string> globals;
             collect_declared_names(func_def.list("body"), NameBinding::Global, globals);
@@ -7538,20 +7602,26 @@ private:
             if (const std::optional<bool> is_with = stmt.bool_field("__natpy_with_marker"); is_with.value_or(false)) {
                 std::string cm_name = stmt.string_field("__natpy_with_cm_name").value_or("");
                 std::optional<ResolvedType> cm_type = lookup_local(cm_name);
+                const bool async = stmt.int_field(natpy::frontend::kIsAsyncField).value_or(0) != 0;
                 bool declares_both = false;
                 if (cm_type.has_value()) {
                     if (const ClassInterface* ci = find_class_interface(cm_type->id)) {
-                        const ResolvedFunction* exit_fn = find_method_in_class_or_bases(*ci, "__exit__");
-                        declares_both = find_method_in_class_or_bases(*ci, "__enter__") != nullptr && exit_fn != nullptr;
-                        if (exit_fn != nullptr) node.annotations.with_exit_returns_none = exit_fn->returns_none;
+                        const ResolvedFunction* exit_fn = find_method_in_class_or_bases(*ci, async ? "__aexit__" : "__exit__");
+                        declares_both =
+                            find_method_in_class_or_bases(*ci, async ? "__aenter__" : "__enter__") != nullptr && exit_fn != nullptr;
+                        if (exit_fn != nullptr) {
+                            node.annotations.with_exit_returns_none =
+                                exit_fn->is_async ? exit_fn->body_returns_none() : exit_fn->returns_none;
+                        }
                     }
                 }
                 if (!declares_both) {
                     diagnostics_.emplace_back(
                         Severity::Error, Stage::Check,
-                        "'with' statement target" +
+                        std::string(async ? "'async with'" : "'with'") + " statement target" +
                             (cm_type.has_value() ? " of type '" + cm_type->id.name + "'" : "") +
-                            " must declare both '__enter__' and '__exit__' (dunder-methods.md §9)",
+                            (async ? " must declare both '__aenter__' and '__aexit__' (async.md §6)"
+                                   : " must declare both '__enter__' and '__exit__' (dunder-methods.md §9)"),
                         stmt.span());
                 }
             }
@@ -7706,6 +7776,12 @@ private:
             } else {
                 node.kind = TypedNodeKind::ExprStmt;
                 node.children.push_back(type_expr(v));
+                if (node.children[0].kind == TypedNodeKind::Call && is_coroutine(node.children[0].type)) {
+                    diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                              "this coroutine is never awaited, so nothing of it runs: write 'await' before the "
+                                              "call (async.md §3)",
+                                              v.span());
+                }
             }
         } else if (k == "Pass") {
             node.kind = TypedNodeKind::Pass;
@@ -9056,7 +9132,7 @@ private:
         if (!plan.has_value()) {
             // A container constructor call (`list(src)`, `set((1, "a"))`) still has its provisional element type
             // here: every caller retargets it to the slot right after this check, so it is judged as retargeted.
-            if (value_node.kind == TypedNodeKind::Call && retargets_to(value_node, target_type)) return;
+            if ((value_node.kind == TypedNodeKind::Call || value_node.kind == TypedNodeKind::Await) && retargets_to(value_node, target_type)) return;
             diagnostics_.emplace_back(
                 Severity::Error, Stage::Check,
                 "cannot convert '" + shown_type(*value_node.type) + "' to '" +
@@ -10369,8 +10445,17 @@ private:
     // clause) and returns it with what it proves. Walrus targets inside it are rebound in
     // `narrow_env_` by the typing itself (type_expr's NamedExpr case), so the caller's facts
     // snapshot must be taken after this returns.
+    static bool is_coroutine(const std::optional<ResolvedType>& type) {
+        return type.has_value() && !type->nullable && type->id.module == natpy::frontend::kAsyncModule &&
+               type->id.name == "_Coroutine";
+    }
+
     TypedNode type_condition(const AstNode& test, CondFacts& facts) {
         TypedNode typed = type_truth_test(test);
+        if (is_coroutine(typed.type)) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "a coroutine is always true: write 'await' to test its result (async.md §3)", typed.span);
+        }
         facts = condition_facts(typed);
         return typed;
     }
@@ -11803,20 +11888,32 @@ private:
             std::optional<ResolvedType> elem_type;
             std::optional<ResolvedType> iter_type;
             enum_class_positions_.insert(&iter);
-            TypedNode iter_node = type_expr(iter);
-            settle_iterated(iter_node, target);
-            elem_type = element_type_of_iterable(iter_node.type);
-            check_iterable_source(iter_node, elem_type);
-            annotate_dunder_iteration(iter_node);
-            if (std::optional<ResolvedType> display_elem = tuple_display_element_type(iter_node)) {
-                settle_iterated_items(iter_node, *display_elem);
-                elem_type = display_elem;
+            const bool is_async = gen.int_field("is_async").value_or(0) != 0;
+            TypedNode iter_node = type_expr(is_async ? iter.node("value") : iter);
+            if (is_async) {
+                TypedNode awaited;
+                awaited.kind = TypedNodeKind::Await;
+                awaited.ast = &iter;
+                awaited.span = iter.span();
+                awaited.type = iter_node.type;
+                if (iter_node.type.has_value()) elem_type = type_from_id(iter_node.type->id.args[0]);
+                awaited.children.push_back(std::move(iter_node));
+                iter_node = std::move(awaited);
+            } else {
+                settle_iterated(iter_node, target);
+                elem_type = element_type_of_iterable(iter_node.type);
+                check_iterable_source(iter_node, elem_type);
+                annotate_dunder_iteration(iter_node);
+                if (std::optional<ResolvedType> display_elem = tuple_display_element_type(iter_node)) {
+                    settle_iterated_items(iter_node, *display_elem);
+                    elem_type = display_elem;
+                }
+                route_range_iteration_through_view(iter_node);
             }
-            route_range_iteration_through_view(iter_node);
             iter_type = iter_node.type;
             node.children.push_back(std::move(iter_node));
             std::optional<ResolvedType> item_type =
-                target.kind() == "Name" ? elem_type : iteration_item_type(iter_type, elem_type);
+                target.kind() == "Name" || is_async ? elem_type : iteration_item_type(iter_type, elem_type);
             TypedNode target_node = type_expr(target, /*is_store=*/true);
             bind_target(target, target_node, item_type, nullptr, TargetKind::Comprehension, false);
             bind_narrow_target(target, std::nullopt, std::nullopt, false);
@@ -12227,6 +12324,10 @@ private:
         // an `-> object` signature (plan-properties.md Phase C).
         std::optional<ResolvedType> nested_return;
         if (const AstNode* returns = stmt.child("returns")) nested_return = resolver_.resolve(returns, diagnostics_);
+        if (stmt.has(natpy::frontend::kIsAsyncField)) {  // a `_Coroutine[T]`: the body returns what an `await` gives
+            const TypeId result = nested_return->id.args[0];
+            nested_return = result == none_value_type_id() ? make_none_marker() : type_from_id(result);
+        }
         return_type_stack_.emplace_back(nested_return);
         yield_type_stack_.emplace_back(std::nullopt);
         FunctionJumpScope jump_scope(loop_depth_, finally_loop_base_, yield_forbidden_depth_);
@@ -12274,6 +12375,7 @@ private:
                 if (adapter.has_value()) return std::move(*adapter);
             }
         }
+        open_calls_.erase(&expr);  // what an earlier typing of a lambda's body said
         TypedNode node = type_expr_impl(expr, is_store);
         // `[] + []`, `[] * n`: each side is built as a list of objects when no slot says more, and so is the result.
         if (node.kind == TypedNodeKind::BinOp && node.type.has_value() && contains_out_of_scope_type_param(node.type->id) &&
@@ -12339,6 +12441,12 @@ private:
         node.ast = &expr;
         node.span = expr.span();
         const std::string& k = expr.kind();
+        if (expr.has(natpy::frontend::kAsyncItemsField)) {
+            const AsyncItems items = settle_async_items(expr);
+            if (items == AsyncItems::Generator) return type_expr(expr);
+            if (items == AsyncItems::Reported) return node;
+        }
+        if (expr.has(natpy::frontend::kGatherField) && !settle_gather(expr)) return node;
         if (may_run_user_code(expr, is_store)) ++narrow_effects_;
 
         if (k == "Constant") {
@@ -12708,6 +12816,16 @@ private:
                       "yield y') is not supported, NatPy generators do not implement .send()",
                 expr.span());
             node.kind = TypedNodeKind::Other;
+        } else if (k == "Await") {
+            node.kind = TypedNodeKind::Await;
+            TypedNode awaited = type_expr(expr.node("value"));
+            if (!awaited.type.has_value() && awaited.kind == TypedNodeKind::Name && referenced_function(awaited.ast) != nullptr) {
+                diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                          "a function is not awaitable: call it and await what it gives (async.md §4)", expr.span());
+            }
+            node.type = awaited_type(awaited, expr.span());
+            node.children.push_back(std::move(awaited));
+            ++narrow_effects_;
         } else if (k == "NamedExpr") {
             // `(name := value)` -- Python's grammar only ever allows a bare
             // Name as the walrus target, so `target` below is always a Name
@@ -12976,8 +13094,6 @@ private:
             {"globals", "there are no runtime namespaces to reflect over"},
             {"locals", "there are no runtime namespaces to reflect over"},
             {"__import__", "imports are resolved at compile time"},
-            {"aiter", "async iteration is not implemented"},
-            {"anext", "async iteration is not implemented"},
             {"breakpoint", "there is no interactive debugger hook"},
             {"help", "there is no interactive help system"},
             {"input", "interactive input is not implemented"},
@@ -12988,10 +13104,7 @@ private:
              "NotImplemented -- return the result (False from '__eq__' for an unrelated type) or raise TypeError"},
             {"exit", "use sys.exit or return from __main__"},
             {"quit", "use sys.exit or return from __main__"},
-            {"ExceptionGroup", "exception groups (and `except*`) are not supported"},
-            {"BaseExceptionGroup", "exception groups (and `except*`) are not supported"},
             {"KeyboardInterrupt", "there is no BaseException hierarchy; no signal is delivered as an exception"},
-            {"StopAsyncIteration", "async iteration is not implemented"},
             {"EnvironmentError", "it is an alias of OSError: use OSError"},
             {"IOError", "it is an alias of OSError: use OSError"},
             {"BlockingIOError", "this OSError subclass is not provided: catch OSError"},
@@ -16234,8 +16347,8 @@ private:
     }
 
     // Every type-parameter binding this call site's arguments determine for `fn`: its
-    // ordinary parameters plus each `*args` entry (a `*seq` spread contributes its
-    // sequence's element type), combined across arguments by each occurrence's own variance
+    // ordinary parameters plus each `*args` and `**kwargs` entry (a `*seq` spread contributes its
+    // sequence's element type, a `**d` nothing), combined across arguments by each occurrence's own variance
     // position (audit #4: covariant occurrences join, contravariant ones meet, invariant ones
     // must agree exactly) -- a real conflict is a diagnostic naming the type parameter and both
     // bindings, not a silent first-wins.
@@ -16278,24 +16391,26 @@ private:
             collect_arg_type_param_bindings(declared, as_bound(fn, declared, display_binding_type(given), constructs), bindings,
                                             conflicts);
         }
-        if (cbp.vararg_param_index.has_value()) {
-            const TypeId& declared = fn.params[*cbp.vararg_param_index].variadic_element_type->id;
-            for (size_t k = 0; k < cbp.vararg_args.size(); ++k) {
-                const TypedNode& given = *by_ast.at(cbp.vararg_args[k]);
-                if (!given.type.has_value()) continue;
-                const ResolvedType arg_type = display_binding_type(given);
-                if (cbp.vararg_is_spread[k]) {
-                    for (const ResolvedType& elem : unpack_element_types(arg_type)) {
-                        collect_arg_type_param_bindings(declared, as_bound(fn, declared, elem, constructs), bindings, conflicts);
-                    }
-                    continue;
+        // One argument that `*args` or `**kwargs`, of `declared` items, collects.
+        const auto collect_item = [&](const TypeId& declared, const TypedNode& given, bool spread) {
+            if (!given.type.has_value()) return;
+            const ResolvedType arg_type = display_binding_type(given);
+            if (spread) {
+                for (const ResolvedType& elem : unpack_element_types(arg_type)) {
+                    collect_arg_type_param_bindings(declared, as_bound(fn, declared, elem, constructs), bindings, conflicts);
                 }
-                if (awaits_slot_type(given)) {
-                    awaiting.emplace_back(&declared, &given);
-                    continue;
-                }
+            } else if (awaits_slot_type(given)) {
+                awaiting.emplace_back(&declared, &given);
+            } else {
                 collect_arg_type_param_bindings(declared, as_bound(fn, declared, arg_type, constructs), bindings, conflicts);
             }
+        };
+        for (size_t k = 0; k < cbp.vararg_args.size(); ++k) {
+            collect_item(fn.params[*cbp.vararg_param_index].variadic_element_type->id, *by_ast.at(cbp.vararg_args[k]),
+                         cbp.vararg_is_spread[k]);
+        }
+        for (const auto& [name, arg] : cbp.kwarg_args) {
+            collect_item(fn.params[*cbp.kwarg_param_index].variadic_element_type->id, *by_ast.at(arg), /*spread=*/false);
         }
         // What the other arguments bound is these ones' slot type (retarget_value_to_target builds them as it); what
         // is still open takes their own type, `object` where they have none.
@@ -16436,7 +16551,8 @@ private:
             infer_call_type_param_bindings(fn, node, *node.annotations.call_binding);
         const bool defaulted = std::all_of(fn.type_params.begin(), fn.type_params.end(),
                                            [](const ResolvedTypeParam& tp) { return tp.default_value.has_value(); });
-        if (bindings.empty() && (fn.is_generator || defaulted || mentions_type_param(fn.return_type.id))) return std::nullopt;
+        // An `async def` is its own: what no argument says does not come from where the result of an `await` goes.
+        if (bindings.empty() && !fn.is_async && (fn.is_generator || defaulted || mentions_type_param(fn.return_type.id))) return std::nullopt;
         std::vector<TypeId> concrete_args;
         concrete_args.reserve(fn.type_params.size());
         // Every parameter bound from an argument (or carrying a declared
@@ -16881,11 +16997,12 @@ private:
         // receiver's -- which is not spellable at this call site; this is its concrete
         // substitution for codegen. A residual still *in* scope (`set[T].union`'s own
         // body forwarding to another `*args` method) is a valid template parameter
-        // right where it is rendered; one nothing binds (an empty vararg call from
-        // non-generic code) erases to `object`, the collection having no real elements
-        // to observably disagree with.
+        // right where it is rendered; one of a class that the call does not name the
+        // arguments of (reported) erases to `object`.
         auto variadic_concrete_type = [&](const ResolvedType& declared) -> ResolvedType {
-            ResolvedType concrete = param_target(declared);
+            std::map<std::string, TypeId> all = fn_bindings;  // an empty collection is of what the call spells for its `U`
+            for (const ResolvedTypeParam& tp : fn.type_params) all.emplace(tp.name, unsaid_type_argument(tp));
+            ResolvedType concrete = substitute_bound_type_params(declared, fn, all);
             bool residual = concrete.is_type_param || mentions_type_param(concrete.id);
             bool residual_in_scope =
                 residual && (concrete.is_type_param ? resolver_.active_type_params().count(concrete.id.name) != 0
@@ -16910,7 +17027,8 @@ private:
             const ResolvedType& have = *value.type;
             diagnostics_.emplace_back(
                 Severity::Error, Stage::Check,
-                "argument may be None: '" + type_identity_display(have) + " | None' passed to non-nullable parameter '" +
+                "argument may be None: '" + type_identity_display(have) + (type_identity_display(have) == "None" ? "" : " | None") +
+                    "' passed to non-nullable parameter '" +
                     param_name + "' of type '" + type_identity_display(param) +
                     "' (narrow it with 'is not None' first, or declare the parameter nullable)",
                 arg->span());
@@ -17532,6 +17650,8 @@ private:
                                       receiver_id);
         }
         node.annotations.never_returns = fn.is_noreturn;
+        node.annotations.calls_async_generator = fn.is_async_generator;
+        node.annotations.calls_async = fn.is_async && !fn.is_async_generator && !fn.has_static_slot;
         if (!fn.overloads.empty()) {
             std::optional<size_t> chosen = select_overload(fn, expr, pos_ast, kw_args);
             if (!chosen.has_value()) return std::nullopt;
@@ -17593,6 +17713,125 @@ private:
             open_calls_.insert_or_assign(&expr, fn);
         }
         return fn.return_type;
+    }
+
+    // Whether `call` is one of an async generator function, and so makes the generator.
+    bool calls_async_generator(const AstNode& call) {
+        const size_t reported = diagnostics_.size();
+        const bool makes = type_expr(call).annotations.calls_async_generator;
+        diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(reported), diagnostics_.end());
+        return makes;
+    }
+
+    // `_Pulled(ITER.__aiter__())`: an async generator gives its items itself, so the whole becomes ITER (async.md §7). `call`
+    // is then ITER.
+    enum class AsyncItems { Pulled, Generator, Reported };
+    AsyncItems settle_async_items(const AstNode& call) {
+        const AstNode& source = call.list("args")[0].as_node().node("func").node("value");
+        const std::optional<ResolvedType> type = type_ahead(source);
+        if (!type.has_value()) {
+            const size_t reported = diagnostics_.size();
+            type_expr(source);
+            if (diagnostics_.size() != reported) return AsyncItems::Reported;
+            diagnostics_.emplace_back(Severity::Error, Stage::Check, "'async for' needs an object with an '__aiter__' (async.md §7)",
+                                      source.span());
+            return AsyncItems::Reported;
+        }
+        if (type->nullable || type->is_generator || type->is_none_marker ||
+            !find_base_instantiation(type->id, kAsyncModule, "AsyncIterable").has_value()) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "'async for' needs an object with an '__aiter__', and '" + shown_type(*type) +
+                                          "' has none (async.md §7)",
+                                      source.span());
+            return AsyncItems::Reported;
+        }
+        // Each overload of a function types this one tree, and ITER may be another type in the next.
+        if (type->id.name != "_AsyncGenerator" || function_stack_.back()->is_overload) return AsyncItems::Pulled;
+        AstNode& whole = const_cast<AstNode&>(call);
+        const bool sole = call.has(natpy::frontend::kSoleUserField) && calls_async_generator(source);
+        const SourceSpan span = source.span();
+        AstNode inner = std::move(const_cast<AstNode&>(source));
+        if (sole) {
+            using namespace natpy::frontend::ast_build;
+            inner = make_call(node_val(make_attribute(node_val(std::move(inner)), "_for_loop", "Load", span)), {}, span);
+        }
+        whole = std::move(inner);
+        return AsyncItems::Generator;
+    }
+
+    // The type of `expr`, which is typed again where it belongs: nothing is reported.
+    std::optional<ResolvedType> type_ahead(const AstNode& expr) {
+        const size_t reported = diagnostics_.size();
+        std::optional<ResolvedType> type = type_expr(expr).type;
+        const bool failed = diagnostics_.size() != reported;
+        diagnostics_.erase(diagnostics_.begin() + static_cast<std::ptrdiff_t>(reported), diagnostics_.end());
+        return failed ? std::nullopt : type;
+    }
+
+    // `asyncio.gather(a, b)`: a `list[T]` where every awaitable gives a `T`, and otherwise a tuple, by the function of
+    // asyncio.py for so many (async.md §10). False once the call is reported.
+    bool settle_gather(const AstNode& call) {
+        constexpr size_t kMost = 8;
+        for (const AstNode& k : call.nodes("keywords")) {
+            if (k.string_field("arg") != "return_exceptions") continue;
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "'return_exceptions' decides the type of the result: write True or False here (async.md §10)",
+                                      k.node("value").span());
+            return false;
+        }
+        const natpy::frontend::NodeRange args = call.nodes("args");
+        std::vector<TypeId> results;
+        for (const AstNode& arg : args) {
+            if (arg.kind() == "Starred") return true;
+            const std::optional<ResolvedType> type = type_ahead(arg);
+            const std::optional<TypeId> base = type.has_value() && !type->nullable && !type->is_generator
+                                                   ? find_base_instantiation(type->id, kAsyncModule, "Awaitable")
+                                                   : std::nullopt;
+            if (!base.has_value()) return true;  // the call itself reports it
+            results.push_back(base->args[0]);
+        }
+        const bool same = std::all_of(results.begin(), results.end(), [&](const TypeId& r) {
+            return r.nullable == results[0].nullable && same_slots(r, results[0]);
+        });
+        if (!same && results.size() > kMost) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "'gather' takes at most " + std::to_string(kMost) +
+                                          " awaitables whose results have different types; gather them in groups (async.md §10)",
+                                      call.span());
+            return false;
+        }
+        AstNode& func = const_cast<AstNode&>(call).field("func").as_node_mutable();
+        const std::string name = same ? "gather" : "_gather" + std::to_string(results.size());
+        if (gathers_.emplace(&call, name).first->second != name) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check,
+                                      "this 'gather' gives a list in one overload of the function and a tuple in another: gather in a "
+                                      "function of each overload (async.md §10)",
+                                      call.span());
+        }
+        func.field("attr") = AstValue(name);
+        return true;
+    }
+    std::map<const AstNode*, std::string> gathers_;
+
+    // The result of `await operand` (async.md §4): the `T` of its `Awaitable[T]`. nullopt once reported.
+    std::optional<ResolvedType> awaited_type(TypedNode& operand, const SourceSpan& span) {
+        if (!operand.type.has_value()) return std::nullopt;
+        const ResolvedType& t = *operand.type;
+        const auto refuse = [&](const std::string& why) {
+            diagnostics_.emplace_back(Severity::Error, Stage::Check, why, span);
+            return std::nullopt;
+        };
+        if (t.is_none_marker) return refuse("None cannot be awaited: what is called here is no 'async def'");
+        if (t.nullable) {
+            return refuse("'" + shown_type(t) + "' may be None here: compare it with None before 'await' (nullability.md §4)");
+        }
+        const std::optional<TypeId> base =
+            t.is_generator || t.is_native_cpp ? std::nullopt
+                                              : find_base_instantiation(t.id, kAsyncModule, "Awaitable");
+        if (!base.has_value()) return refuse("'" + shown_type(t) + "' is not awaitable: it has no '__await__' (async.md §4)");
+        operand.annotations.awaited_directly = operand.annotations.calls_async;
+        if (base->args[0].module == "builtins" && base->args[0].name == "_NoneType") return make_none_marker();
+        return type_from_id(base->args[0]);
     }
 
     // A call on a `Callable[[Args...], R]`-typed *field* (not a method) --

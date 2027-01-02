@@ -311,7 +311,7 @@ def fn_at_0_1_set_at_1() -> None:
 
 
 def at_none_mul_2_add_at_lambda() -> None:
-    y = [None] * 2 + [(lambda a: a)]  # ERR incompatible type: a function is not assignable to '_NoneType'
+    y = [None] * 2 + [(lambda a: a)]  # ERR incompatible type: a function is not assignable to 'None'
 
 
 def list_1() -> None:

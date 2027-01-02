@@ -204,9 +204,15 @@ struct ResolvedFunction {
     // annotation resolved to, for anything that wants the "as annotated"
     // shape) and `co_yield`/`co_return` statement lowering.
     bool is_generator = false;
-    // Only meaningful when is_generator: the type T of what it yields, for `Generator<T>` (control-flow.md §3), with the
-    // category a TypeId argument of the return type lacks. `object` where the declared return names none
-    // (interface.cpp's set_element_type).
+    // An `async def` (async.md §3). A call of it is an ordinary one that gives the `Coroutine[T]` or `AsyncGenerator[T]`
+    // of `return_type`; its body is a second C++ function of the same name, with a CoroStart before its parameters.
+    bool is_async = false;
+    bool is_async_generator = false;
+    // S6 only: the second of those C++ functions (codegen/coroutine_bodies.h).
+    bool is_coroutine_body = false;
+    // For a generator, the type T of what it yields, for `Generator<T>` (control-flow.md §3), with the category a TypeId
+    // argument of the return type lacks; `object` where the declared return names none. For an `async def`, what its body
+    // returns (`_NoneType` for None) or, in an async generator, yields (interface.cpp's set_element_type).
     std::optional<ResolvedType> element_type;
     // PEP 695 bracketed type parameters, resolved from
     // frontend::FunctionSig::type_params (see interface.cpp's
@@ -257,6 +263,18 @@ struct ResolvedFunction {
     // of it as leaving the block, and the body itself may neither `return` nor reach its end (control-flow.md §5).
     bool is_noreturn = false;
     natpy::diagnostics::SourceSpan span;
+
+    // The body runs in a coroutine frame, which outlives the call.
+    bool suspends() const { return is_generator || is_async; }
+    // Nothing its `return` statements give is wanted.
+    bool body_returns_none() const {
+        if (!is_async) return returns_none || is_generator;
+        return is_async_generator || (element_type->id.module == "builtins" && element_type->id.name == "_NoneType");
+    }
+    // What it yields, when it does.
+    std::optional<ResolvedType> yield_type() const {
+        return is_generator || is_async_generator ? element_type : std::nullopt;
+    }
 };
 
 // Whether this function's C++ declaration and definition carry `noexcept` (noexcept-inference.md).
@@ -528,6 +546,9 @@ struct ResolvedInterface {
     // constant's real value cross-module, the same way emit_header.cpp
     // already renders it for this module's own declaration.
     std::map<std::string, std::string> constexpr_final_var_text;
+    // The value of each of those that is an `int` or a `bool`, which bounds the arithmetic of whoever reads it
+    // (analysis/local_ints.h).
+    std::map<std::string, int64_t> final_ints;
     // Found by S5 and set by the driver, for check_protocol_tests: a class of any module may be what a test misses.
     std::vector<ProtocolTest> protocol_tests;
     // Module vars whose ModuleVar::literal_final_value is set, by name: what a library-bundle

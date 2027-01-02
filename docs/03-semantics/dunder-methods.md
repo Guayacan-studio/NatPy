@@ -8,9 +8,8 @@
 > numeric-conversion family) and an index into the canonical section for
 > dunders already specified elsewhere. A final section lists the dunders
 > **excluded from the language** — each with the specific design conflict
-> that rules it out, not merely "not built yet" — and a second lists the
-> dunders **deferred behind a prerequisite feature** (async/await, pattern
-> matching) that doesn't exist yet.
+> that rules it out, not merely "not built yet" — and a second points to those of
+> async and pattern matching.
 
 Two rules cut across nearly every category below:
 
@@ -507,23 +506,10 @@ of that (for `get_origin`/`get_args`) — NatPy erases generic parameters to
 concrete C++ types at compile time, so there is no runtime object left for
 either to describe. Not planned.
 
-## 14. Deferred: prerequisite language features not yet implemented
+## 14. Async and pattern matching
 
-Each item below is withheld only because a prerequisite feature isn't
-implemented — not excluded on design grounds. Each becomes a live design
-question once its prerequisite lands.
-
-**Async/await.** NatPy has no `async`/`await` support at all today: `async def`,
-`await`, `async for`, `async with` and async comprehensions are compile errors
-(`src/frontend/unsupported_syntax.cpp`). The full
-async dunder family — `__await__` (`await obj`), `__aenter__`/`__aexit__`
-(`async with`), `__aiter__`/`__anext__` (`async for`) — is deferred as a
-block until an async design exists. The likely anchor point, if/when it
-does, is the C++20 coroutine machinery generators already use
-(`GeneratorImpl<T>`, [control-flow.md §3](control-flow.md)): an async
-function built on `co_await` would plausibly reuse that promise-type
-infrastructure rather than a wholly separate mechanism, but this is not a
-commitment.
+**Async/await.** `__await__`, `__aenter__`/`__aexit__`, `__aiter__`/`__anext__` are supported, as `await`, `async with` and
+`async for` use them ([async.md](async.md) §4, §6, §7).
 
 **Pattern matching.** `__match_args__` is supported: a tuple of attribute names written in the class body, or derived by
 `@dataclass`, that the compiler reads when a class pattern has positions

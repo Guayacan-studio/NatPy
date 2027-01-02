@@ -350,8 +350,11 @@ Termine un `match` que deba cubrir todos los valores con `case _: assert_never(x
 compila mientras quede alguno. Un patrón de `list` o de `dict` necesita un sujeto con ese tipo, así que compruebe antes un
 `object` con `isinstance(x, list[int])`.
 
+`async` / `await` funcionan como en Python, con las tareas, grupos, tiempos límite, colas y cerrojos de `asyncio`
+([async.md](03-semantics/async.md)). Un `gather` con resultados de tipos distintos da una tupla.
+
 Hay disponible un subconjunto de la biblioteca estándar: `abc`, `argparse`,
-`array`, `atexit`, `collections`, `copy`, `csv`, `dataclasses`, `datetime`,
+`array`, `asyncio`, `atexit`, `collections`, `copy`, `csv`, `dataclasses`, `datetime`,
 `enum`, `functools`, `gc`, `html`, `io`, `itertools`, `json`, `logging`, `math`,
 `os`, `pathlib`, `pickle`, `platform`, `random`, `re`, `signal`, `stat`,
 `string`, `struct`, `sys`, `threading`, `time`, `types`, `typing`, `unittest`,
@@ -363,7 +366,8 @@ sí se pueden importar bibliotecas de NatPy ya compiladas (§4).
 - `input()` y el `open()` incorporado son errores de compilación: escriba `from io import open` para
   archivos de texto (el habitual `open(ruta, "r", encoding=...)`, usable en un `with`),
   `io.open_binary(ruta, "rb")` para los binarios, o `pathlib.Path.open()`.
-- `async` / `await` son errores de compilación.
+- `asyncio` no tiene sockets, flujos, subprocesos ni señales, y no hay `except*` ni expresiones generadoras asíncronas
+  ([async.md](03-semantics/async.md)).
 - `typing.NamedTuple`, `typing.TypedDict` y `collections.namedtuple` (use un
   `@dataclass` congelado o una `tuple[...]` simple).
 - `enum.Flag` / `enum.IntFlag`, y miembros de enumeración que guarden objetos o

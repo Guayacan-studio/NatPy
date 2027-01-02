@@ -228,8 +228,9 @@ would `std::terminate`. A `try` statement is skipped whole because whether its
 handlers run depends on what its block throws, which this pass already judged:
 its `except` dispatch re-raising what a handler captured from the block
 (`natpy_reraise`, exceptions.md §2) is not a violation;
-a lambda body is judged where the closure is called. Generators are exempt:
-their body raises into the coroutine promise, not out of the creating call.
+a lambda body is judged where the closure is called. Generators and the bodies of `async def`s are exempt:
+their body raises into the coroutine promise, not out of the creating call. An `await` may always raise
+([async.md §15](../03-semantics/async.md)).
 
 ## Open design questions
 

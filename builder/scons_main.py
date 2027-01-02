@@ -51,6 +51,7 @@ NATPY_SOURCES = [
     "src/frontend/canonical_markers.cpp",
     "src/frontend/outline.cpp",
     "src/frontend/glue_call.cpp",
+    "src/frontend/desugar_async.cpp",
     "src/frontend/desugar_enum_cls.cpp",
     "src/frontend/desugar_literal.cpp",
     "src/frontend/desugar_with.cpp",
@@ -91,9 +92,11 @@ NATPY_SOURCES = [
     "src/analysis/refcount_elision.cpp",
     "src/analysis/store_effects.cpp",
     "src/analysis/operand_use.cpp",
+    "src/analysis/local_ints.cpp",
     "src/analysis/ownership_verify.cpp",
     "src/diagnostics/render.cpp",
     "src/codegen/type_mapping.cpp",
+    "src/codegen/coroutine_bodies.cpp",
     "src/codegen/emit_header.cpp",
     "src/codegen/header_deps.cpp",
     "src/codegen/local_decl_plan.cpp",
@@ -773,7 +776,7 @@ def main() -> None:
         # default -- no exception-unwind model (/EHsc) or RTTI (/GR) the way
         # this codebase (and ordinary cl.exe usage) assumes, so both are
         # added explicitly here.
-        env.Append(CXXFLAGS=["/std:c++20", "/EHsc", "/GR"])
+        env.Append(CXXFLAGS=["/std:c++20", "/EHsc", "/GR", "/bigobj"])
         if request.mode == BuildMode.LOCAL_DEBUG:
             # /MDd (debug CRT) + /Z7 (debug info embedded in each object, never
             # a shared vcNNN.pdb that parallel cl.exe processes would contend
@@ -1394,6 +1397,7 @@ def main() -> None:
     driver_layout_test = _link_against_natpy("driver_layout_test")
     driver_requests_test = _link_against_natpy("driver_requests_test")
     project_run_test = _link_against_natpy("project_run_test")
+    int_range_test = _link_against_natpy("int_range_test")
     terminal_test = _compile_and_link_cpp_test("terminal_test", terminal_sources + [_src("diagnostics", "render.cpp")] + json_sources)
     incremental_test = _compile_and_link_cpp_test("incremental_test", [_src("driver", "incremental.cpp")] + json_sources)
     compile_cache_test = _compile_and_link_cpp_test(
@@ -1469,6 +1473,8 @@ def main() -> None:
             ("natpy_runtime_containers_test", repo_root / "tests" / "unit" / "runtime_containers_test.cpp"),
             # What the runtime does with any object: text, exceptions, type tables, tuples, threads.
             ("natpy_runtime_objects_test", repo_root / "tests" / "unit" / "runtime_objects_test.cpp"),
+            # Coroutines and their driver (runtime/include/natpy_rt/async.h).
+            ("natpy_async_test", repo_root / "tests" / "unit" / "async_test.cpp"),
             # The stdlib's glue to the platform: refused system calls and malformed text.
             ("natpy_runtime_native_test", repo_root / "tests" / "unit" / "runtime_native_test.cpp"),
             # The no-GC storage of a list of handles (runtime/include/natpy_rt/detail/ref_list_storage.h).
@@ -1508,6 +1514,7 @@ def main() -> None:
         ("natpy_bundle_search_test", bundle_search_test),
         ("natpy_driver_bundles_test", driver_bundles_test),
         ("natpy_driver_layout_test", driver_layout_test),
+        ("natpy_int_range_test", int_range_test),
         ("natpy_driver_requests_test", driver_requests_test),
         ("natpy_project_run_test", project_run_test),
         ("natpy_incremental_test", incremental_test),

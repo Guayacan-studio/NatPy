@@ -94,7 +94,9 @@ namespace {
 //  45: ResolvedParam::default_type_args; a default that depends on a type parameter has a cell too.
 //  46: DecoratorSchema::bare_return.
 //  47: DataclassInfo::match_args and ClassInterface::match_args (pattern-matching.md §6).
-constexpr uint64_t kNtpiFormatVersion = 47;
+//  48: ResolvedFunction::is_async and is_async_generator (async.md §3).
+//  49: ResolvedInterface::final_ints (primitives.md §2.6).
+constexpr uint64_t kNtpiFormatVersion = 49;
 
 // A netstring-token writer: every atomic value is emitted as
 // "<byte-length>:<bytes>", so no delimiter character anywhere in a name,
@@ -504,6 +506,8 @@ void write_function(Writer& w, const ResolvedFunction& f) {
     write_store_summary(w, f.store_effects);           // format 31+
     w.boolean(f.is_final);  // format 5+ (cross-module @final-method enforcement)
     w.boolean(f.is_generator);
+    w.boolean(f.is_async);            // format 48+
+    w.boolean(f.is_async_generator);  // format 48+
     write_opt_resolved_type(w, f.element_type);
     w.vec(f.type_params, [](Writer& w2, const ResolvedTypeParam& p) { write_type_param(w2, p); });
     write_span(w, f.span);
@@ -541,6 +545,8 @@ ResolvedFunction read_function(Reader& r) {
     f.store_effects = read_store_summary(r);                                 // format 31+
     f.is_final = r.boolean();  // format 5+
     f.is_generator = r.boolean();
+    f.is_async = r.boolean();            // format 48+
+    f.is_async_generator = r.boolean();  // format 48+
     f.element_type = read_opt_resolved_type(r);
     f.type_params = r.vec<ResolvedTypeParam>([](Reader& r2) { return read_type_param(r2); });
     f.span = read_span(r);
@@ -881,6 +887,7 @@ std::string serialize_interface_payload(const ResolvedInterface& iface, bool wit
         w2.boolean(lit.is_bool);
     });
     w.map(iface.constexpr_final_var_text, [](Writer& w2, const std::string& text) { w2.str(text); });
+    w.map(iface.final_ints, [](Writer& w2, int64_t value) { w2.i64(value); });
     w.vec(iface.protocol_tests, [](Writer& w2, const ProtocolTest& t) {
         write_type_id(w2, t.protocol);
         write_type_id(w2, t.operand);
@@ -947,6 +954,7 @@ std::optional<ResolvedInterface> deserialize_interface(std::string_view data,
         return lit;
     });
     iface.constexpr_final_var_text = r.map<std::string>([](Reader& r2) { return r2.str(); });
+    iface.final_ints = r.map<int64_t>([](Reader& r2) { return r2.i64(); });
     iface.protocol_tests = r.vec<ProtocolTest>([](Reader& r2) {
         ProtocolTest t;
         t.protocol = read_type_id(r2);

@@ -947,6 +947,11 @@ private:
             if (!borrows(n)) release_of(n.type, e);
             return e;
         }
+        case TypedNodeKind::Await: {
+            Eff own;
+            own.mark_top("await");  // other tasks run meanwhile
+            return walk_children_held(n, own);
+        }
         case TypedNodeKind::EmitCpp:
         case TypedNodeKind::EmitCppExpr:
             if (!natpy::frontend::glue_of(n.ast).stores) {

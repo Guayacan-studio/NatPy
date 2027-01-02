@@ -14,11 +14,13 @@
 #include <sstream>
 #include <vector>
 
+#include "coroutine_bodies.h"
 #include "cpp_text.h"
 #include "emit_header.h"
 #include "emit_runtime_owner.h"
 #include "../analysis/interface_lookup.h"
 #include "../analysis/noexcept_inference.h"
+#include "../frontend/desugar_async.h"
 #include "../frontend/glue_call.h"
 #include "evaluation_order.h"
 #include "header_deps.h"
@@ -268,7 +270,7 @@ bool is_container_ctor_call(const AstNode& call_ast) {
 // generator's body raises into its coroutine promise, not out of the creating call.
 void check_noexcept_definition(const std::string& module, const std::string& key, const ResolvedFunction& rf,
                                const std::string& definition) {
-    if (!emits_noexcept(rf) || rf.is_generator) return;
+    if (!emits_noexcept(rf) || rf.suspends()) return;
     if (std::optional<std::string> what = noexcept_definition_violation(definition)) {
         throw NoexceptViolation(module + "::" + key + " is emitted noexcept but its emitted body may throw (`" +
                                 *what + "` outside any try statement; noexcept-inference.md §8)");
@@ -727,6 +729,7 @@ public:
         std::ostringstream defs_text;
         for (const auto& [qname, body] : typed_.functions) {
             emit_function_def(defs_text, qname, body);
+            if (resolved_function(qname).is_async) emit_function_def(defs_text, with_coro_prefix(qname), body);
         }
         // Decorated public functions have no entry in `typed_.functions` (S5
         // stores only the hidden impl `<name>__natpy_impl_0`, function-
@@ -1117,6 +1120,8 @@ public:
     // emit_stmt's Return case can lower a bare `return` to `co_return;`
     // instead of an ordinary `return;`.
     bool current_function_is_generator_ = false;
+    // The body of an `async def`, a generator or not (async.md §3).
+    bool current_function_is_coroutine_ = false;
     // Names of walrus targets whose NamedExpr occurrence renders as a real C++ assignment expression (`(name =
     // value)`) rather than a bare read -- flagged by hoist_statement_walrus_targets right before the statement
     // containing it is emitted, reset per function body (begin_function_body). A name stays flagged for the rest of
@@ -1229,6 +1234,11 @@ public:
         return node.annotations.list_index_in_range ||
                (node.annotations.list_index_guarded && guarded_hoists_.count(lb) != 0);
     }
+    // Whether `n`, an operation of an index, is emitted where the guard that bounds its result holds.
+    bool guard_bounds(const TypedNode& n) const {
+        const auto* h = hoisted_list(n.annotations.hoist_key);
+        return h != nullptr && guarded_hoists_.count(h->first) != 0;
+    }
     const std::pair<std::string, std::string>* hoisted_list(const std::string& name) const {
         for (auto it = hoisted_lists_.rbegin(); it != hoisted_lists_.rend(); ++it) {
             if (it->first == name) return &it->second;
@@ -1277,6 +1287,8 @@ public:
     // Expressions written without hoists, and operands not given up, because their lowering cannot (render_with_operands).
     std::set<const TypedNode*> unordered_;
     std::set<const TypedNode*> read_twice_;
+    // Expressions whose C++ has its operands where no `co_await` may be (awaits_out_of_place): those that await go ahead.
+    std::set<const TypedNode*> awaits_ahead_;
     // The statements of the expression being rendered itself, after its operands'.
     Prelude* own_prelude_ = nullptr;
     // Whether they end up in a lambda of that expression alone.
@@ -1358,19 +1370,9 @@ public:
     // whose values stay in `[0, bound)` (range_index_bound): name -> that bound. `T[i]` of a fixed tuple with at
     // least `bound` slots needs no index check (emit_subscript).
     std::map<std::string, int64_t> bounded_loop_index_;
-    // The variables of the range loops being emitted that nothing else assigns.
-    KnownInts known_ints_;
-    // Makes `name` a variable of values `range` (nullopt: any) until the end of the scope.
-    struct KnownIntScope {
-        KnownInts& known;
-        KnownInts outer;
-        KnownIntScope(KnownInts& k, const std::string& name, const std::optional<IntRange>& range) : known(k), outer(k) {
-            known.erase(name);
-            if (range.has_value()) known.emplace(name, *range);
-        }
-        explicit KnownIntScope(KnownInts& k) : known(k), outer(std::exchange(k, {})) {}
-        ~KnownIntScope() { known = std::move(outer); }
-    };
+    // An expression is being written ahead of where the program evaluates it, so what its locals hold there says nothing.
+    bool ahead_of_its_place_ = false;
+    IntRange values_of(const TypedNode& n) const { return ahead_of_its_place_ ? IntRange{} : int_range(n); }
     std::optional<std::set<std::string>> own_constexpr_final_vars_;
     // Where each function-scoped local is declared (local_decl_plan.h), filled per body as it is emitted.
     natpy::codegen::LocalDeclPlan local_decl_plan_;
@@ -2010,6 +2012,11 @@ public:
         out << ret << " " << function_name << "(" << render_params_defs(rf.params, with_defaults, kw_struct_type) << ")";
         if (emits_noexcept(rf)) out << " noexcept";
         out << " {\n";
+        if (rf.is_async && !rf.is_coroutine_body) {
+            emit_coroutine_object(out, rf, cpp_safe_identifier(kCoroPrefix + rf.name) + rf.cpp_suffix,
+                                  !kw_struct_type.empty(), body_indent);
+            return;
+        }
         push_scope();
         for (const ResolvedParam& p : rf.params) {
             mark_declared(p.name);
@@ -2030,15 +2037,16 @@ public:
         std::string saved_ret_cpp = current_return_cpp_type_;
         bool saved_is_generator = current_function_is_generator_;
         std::string saved_receiver_name = receiver_name_;
-        current_return_cpp_type_ = rf.returns_none ? std::string() : ret;
-        current_function_is_generator_ = rf.is_generator;
+        current_return_cpp_type_ = body_return_cpp_type(rf, ret);
+        current_function_is_generator_ = rf.yield_type().has_value();
+        const bool saved_is_coroutine = std::exchange(current_function_is_coroutine_, rf.is_coroutine_body);
         receiver_name_ = body.receiver_name;  // empty: a free function has no receiver
         if (rf.name.ends_with("__natpy_wrapper")) forwarded_result_ = rf.return_type.id;
         begin_function_body(body.body);
         begin_return_slot(out, body_indent, body.body, current_return_cpp_type_);
-        emit_block_stmts(out, body.body, body_indent);
-        emit_stub_body_raise(out, rf, body.body, body_indent);
+        emit_body_stmts(out, rf, body.body, body_indent);
         emit_body_end_reset(out);
+        current_function_is_coroutine_ = saved_is_coroutine;
         forwarded_result_.reset();
         current_return_cpp_type_ = saved_ret_cpp;
         receiver_name_ = saved_receiver_name;
@@ -2462,18 +2470,80 @@ public:
         return value != nullptr && value->is_string() ? value->as_string() : "";
     }
 
+    // The C++ name `rf` is defined under, which must agree with emit_header.cpp's declaration-side renaming.
+    std::string method_definition_name(const ClassInterface& ci, const ResolvedFunction& rf) {
+        const std::string cpp_name = cpp_method_name(rf.name, ci.is_value_type);
+        return dispatched_body_cpp_name(ci, rf,
+                                        generator_hides_base_method(ci, rf, ctx_)
+                                            ? generator_override_cpp_name(cpp_name)
+                                            : covariant_cpp_name(cpp_name, covariant_slot(ci, rf, ctx_, own_.dotted_name).depth),
+                                        ctx_);
+    }
+
+    // ---- async def (async.md §3) ----
+
+    static const ResolvedFunction& coroutine_body_of(const ClassInterface& ci, const ResolvedFunction& rf) {
+        const std::string name = kCoroPrefix + rf.name;
+        const auto at = std::find_if(ci.methods.begin(), ci.methods.end(), [&](const ResolvedFunction& m) { return m.name == name; });
+        return required_entry(at, ci.methods.end(), "coroutine body of", rf.name);
+    }
+
+    // The rest of `rf`, the function a call of an `async def` runs: it makes the object that holds the coroutine `body`.
+    void emit_coroutine_object(std::ostream& out, const ResolvedFunction& rf, const std::string& body, bool bundled, int body_indent) {
+        std::string call = body;
+        if (!rf.type_params.empty()) {
+            call += "<";
+            for (const natpy::sema::ResolvedTypeParam& tp : rf.type_params) {
+                if (call.back() != '<') call += ", ";
+                if (type_param_used_as_type_descriptor(tp.name, &rf.params)) call += tp.name + "__desc, ";
+                call += tp.name;
+            }
+            call += ">";
+        }
+        call += "(NatPy::rt::CoroStart::Later";
+        for (const ResolvedParam& p : rf.params) {
+            if (bundled && p.kind == natpy::frontend::ParamKind::KeywordOnly) continue;
+            call += ", std::move(" + cpp_safe_identifier(p.name) + ")";
+        }
+        if (bundled) call += ", std::move(" + kwonly_arg_name() + ")";
+        out << ind(body_indent) << "return NatPy::rt::natpy_make_ref<" << base_type_name(rf.return_type.id) << ">(" << call << "));\n"
+            << ind(body_indent - 1) << "}\n\n";
+    }
+
+    // The C++ type of what the `return` statements of `rf` give, `ret` being the function's own; "" for None.
+    std::string body_return_cpp_type(const ResolvedFunction& rf, const std::string& ret) {
+        if (rf.body_returns_none() && !rf.is_generator) return "";
+        return rf.is_async ? cpp_storage_type(*rf.element_type, own_.dotted_name, &ctx_) : ret;
+    }
+
+    static constexpr const char* kCoReturnNone = "co_return NatPy::builtins::_NoneType{};\n";
+
+    // The statements of a function's body, and the end C++ needs after them.
+    void emit_body_stmts(std::ostream& out, const ResolvedFunction& rf, const TypedNode& block, int indent) {
+        if (!rf.is_coroutine_body) {
+            emit_block_stmts(out, block, indent);
+            emit_stub_body_raise(out, rf, block, indent);
+            return;
+        }
+        std::ostringstream text;
+        emit_block_stmts(text, block, indent);
+        emit_stub_body_raise(text, rf, block, indent);
+        out << coroutine_text(text.str(), rf.body_returns_none() && !rf.is_async_generator, indent);
+    }
+
+    // `body` as that of a C++ coroutine, which C++ knows by the keywords in it.
+    std::string coroutine_text(std::string body, bool returns_none, int indent) {
+        if (returns_none) body += ind(indent) + kCoReturnNone;
+        return body.find("co_") == std::string::npos ? ind(indent) + "co_await std::suspend_never{};\n" + body : body;
+    }
+
     void emit_method(std::ostream& out, const ClassInterface& ci, const ResolvedFunction& rf,
                       const TypedFunctionBody& body, bool qualify = true, int body_indent = 1,
                       bool add_override = false, bool declaration_only = false) {
         MemberScope member_scope(member_scope_class_, &ci);
         GenericFunctionScope generic_scope(in_generic_function_, !rf.type_params.empty());
-        std::string cpp_name = cpp_method_name(rf.name, ci.is_value_type);
-        // Must agree with emit_header.cpp's declaration-side renaming, or
-        // the out-of-line definition below won't match any declared member.
         const CovariantSlot slot = covariant_slot(ci, rf, ctx_, own_.dotted_name);
-        cpp_name = generator_hides_base_method(ci, rf, ctx_) ? generator_override_cpp_name(cpp_name)
-                                                             : covariant_cpp_name(cpp_name, slot.depth);
-        cpp_name = dispatched_body_cpp_name(ci, rf, cpp_name, ctx_);
+        std::string cpp_name = method_definition_name(ci, rf);
         std::string ret = render_return_type(rf, own_.dotted_name, &ctx_);
         if (rf.is_lru_cached) {
             emit_lru_wrapper(out, rf, ret, ci.name + "::" + cpp_name, cpp_name + "__natpy_lru_impl", /*is_method=*/true,
@@ -2519,8 +2589,14 @@ public:
             return;
         }
         out << " {\n";
+        if (rf.is_async && !rf.is_coroutine_body) {
+            // Qualified: `Base.f(obj)` makes the coroutine of exactly `Base`.
+            emit_coroutine_object(out, rf, ci.name + "::" + method_definition_name(ci, coroutine_body_of(ci, rf)),
+                                  !kw_struct_type.empty(), body_indent);
+            return;
+        }
         // A generator of a value type outlives the object it is called on, so it walks a copy the coroutine holds.
-        const bool over_copy = rf.is_generator && ci.is_value_type && !rf.is_static && !rf.is_classmethod;
+        const bool over_copy = rf.suspends() && ci.is_value_type && !rf.is_static && !rf.is_classmethod;
         std::ostringstream copied;
         std::ostream& method = out;
         if (over_copy) {
@@ -2560,16 +2636,17 @@ public:
         std::string saved_receiver_name = receiver_name_;
         const ClassInterface* saved_receiver_class = receiver_class_for_construction_;
         const ClassInterface* saved_method_owner = current_method_owner_class_;
-        current_return_cpp_type_ = rf.returns_none ? std::string() : ret;
-        current_function_is_generator_ = rf.is_generator;
+        current_return_cpp_type_ = body_return_cpp_type(rf, ret);
+        current_function_is_generator_ = rf.yield_type().has_value();
+        const bool saved_is_coroutine = std::exchange(current_function_is_coroutine_, rf.is_coroutine_body);
         receiver_name_ = body.receiver_name;
         receiver_class_for_construction_ = rf.is_classmethod ? &ci : nullptr;
         current_method_owner_class_ = &ci;
         begin_function_body(body.body);
         begin_return_slot(out, body_indent, body.body, current_return_cpp_type_);
-        emit_block_stmts(out, body.body, body_indent);
-        emit_stub_body_raise(out, rf, body.body, body_indent);
+        emit_body_stmts(out, rf, body.body, body_indent);
         emit_body_end_reset(out);
+        current_function_is_coroutine_ = saved_is_coroutine;
         receiver_class_for_construction_ = saved_receiver_class;
         current_method_owner_class_ = saved_method_owner;
         current_return_cpp_type_ = saved_ret_cpp;
@@ -3057,6 +3134,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     }
                     returned_ = nullptr;
                     discarded_value_node_ = nullptr;
+                    if (current_function_is_coroutine_ && current_return_cpp_type_.empty()) {
+                        out << ind(indent) << *std::exchange(value, std::nullopt) << ";\n";
+                    }
                 }
                 emit_leave(out, indent, LeaveKind::Return, value);
                 break;
@@ -4610,6 +4690,15 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         // `assert x, msg` evaluates `msg` only to raise AssertionError(msg).
         const Led cond = led(test, Lifetime::Block, [&] { return emit_negated_condition(test); });
         BuiltinExceptionConstruction ctor{"NatPy::rt::AssertionError"};
+        if (contains_await(node.children[1])) {  // no part of a function that raises out of line
+            const TypedNode& message = node.children[1];
+            write_led(out, indent, cond.prelude, [&](int at) {
+                out << ind(at) << "if (" << cond.text << ") {\n";
+                const std::string text = lead(out, at + 1, message, Lifetime::Block, [&] { return emit_expr(message); });
+                out << ind(at + 1) << "NatPy::rt::natpy_raise_new<" << ctor.cls << ">(" << text << ");\n" << ind(at) << "}\n";
+            });
+            return;
+        }
         const std::string raise = builtin_exception_raise_text(ctor, node.children, 1);
         write_led(out, indent, cond.prelude, [&](int at) { out << ind(at) << "if (" << cond.text << ") { " << raise << "; }\n"; });
     }
@@ -4860,12 +4949,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         } else {
             bounded_loop_index_.erase(tname);
         }
-        {
-            const KnownIntScope counted(known_ints_, tname, target_counts && literal_step.has_value()
-                                                                ? std::optional(range_variable(iter_node, *literal_step, known_ints_))
-                                                                : std::nullopt);
-            emit_block_stmts(out, body_block, indent + 1);
-        }
+        emit_block_stmts(out, body_block, indent + 1);
         bounded_loop_index_ = std::move(outer_bounds);
         pop_scope();
         out << ind(indent) << "}\n";
@@ -4952,7 +5036,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         std::string test;
         std::vector<std::string> items;
         const std::string at = "__li";
-        if (source.counts) items.push_back(start.empty() || start == "0" ? at : "(" + start + " + " + at + ")");
+        if (source.counts && (start.empty() || start == "0")) {
+            items.push_back(at);
+        } else if (source.counts) {
+            const bool fits = int_range_of("Add", values_of(*source.start), {0, kMaxLength}).has_value();
+            items.push_back(fits ? "(" + start + " + " + at + ")" : "NatPy::rt::natpy_iadd(" + start + ", " + at + ")");
+        }
         for (const std::string& name : names) {
             test += (test.empty() ? "" : " && ") + std::string("__li < NatPy::rt::natpy_len(") + name + ")";
             items.push_back(name + "->getitem(" + at + ")");
@@ -5263,7 +5352,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         for (const natpy::ir::IndexBoxGuard& g : node.annotations.region_box_guards) {
             const auto* h = hoisted_list(g.hoist);
             if (h == nullptr) continue;
+            ahead_of_its_place_ = true;
             std::optional<std::string> test = box_guard_text(g, "static_cast<int64_t>(" + h->second + ")");
+            ahead_of_its_place_ = false;
             if (!test.has_value()) {
                 unguardable.insert(h->first);
                 continue;
@@ -5848,6 +5939,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     }
 
     enum class LeaveKind { Return, Break, Continue };
+    const char* return_keyword() const { return current_function_is_coroutine_ ? "co_return" : "return"; }
 
     // A `return`/`break`/`continue`. Leaving a protected `finally` region it jumps to that frame's label (a
     // return's value is evaluated and copied into the slot first); the frame's dispatch re-enters here with the
@@ -5876,11 +5968,11 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 if (current_function_is_generator_) {
                     out << ind(indent) << "co_return;\n";
                 } else if (from_slot && has_return_slot_) {
-                    out << ind(indent) << "return __natpy_ret.take();\n";
+                    out << ind(indent) << return_keyword() << " __natpy_ret.take();\n";
                 } else if (from_slot || !value.has_value()) {
-                    out << ind(indent) << "return;\n";
+                    out << ind(indent) << (current_function_is_coroutine_ ? kCoReturnNone : "return;\n");
                 } else {
-                    out << ind(indent) << "return " << *value << ";\n";
+                    out << ind(indent) << return_keyword() << " " << *value << ";\n";
                 }
                 break;
             case LeaveKind::Break:
@@ -5991,7 +6083,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         out << ind(indent) << "}\n";
 
         out << ind(indent) << "if (" << exc << (signal.empty() ? "" : " || " + signal) << ") {\n";
-        out << ind(indent + 1) << "NatPy::rt::NatpyHandlingScope __natpy_handling" << id << "(" << exc << ");\n";
+        out << ind(indent + 1) << (current_function_is_coroutine_ ? "NatPy::rt::AsyncHandlingScope" : "NatPy::rt::NatpyHandlingScope")
+            << " __natpy_handling" << id << "(" << exc << ");\n";
         bool first = true;
         bool exhaustive = false;
         for (size_t h = 0; h < handlers.size() && !exhaustive; ++h, ++idx) {
@@ -6005,13 +6098,17 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             // `except BaseException` / `except GeneratorExit` see the close signal too (a bare `except:` already
             // matches everything).
             const bool sees_signal = !signal.empty() && handler_catches_close(handler);
-            exhaustive = types.empty() || (names_root && (signal.empty() || sees_signal));
+            const bool passes_cancel = names_root && handler.has(natpy::frontend::kPassesCancelField);
+            exhaustive = types.empty() || (names_root && !passes_cancel && (signal.empty() || sees_signal));
             out << (first ? ind(indent + 1) : " else ");
             if (!exhaustive) {
                 out << "if (";
                 if (sees_signal) out << signal << " || ";
                 if (names_root) {
                     out << exc;
+                    if (passes_cancel) {
+                        out << " && !NatPy::rt::natpy_isa<NatPy::_async::CancelledError>(" << exc << ".get())";
+                    }
                 } else {
                     for (size_t t = 0; t < types.size(); ++t) {
                         out << (t == 0 ? "" : " || ") << "NatPy::rt::natpy_isa<" << types[t] << ">(" << exc
@@ -6079,7 +6176,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const TypedNode& exc = node.children[0];
         // `raise Builtin(args...)` [`from cause`]: lowered out of line from the call's own arguments, decided on the
         // typed node (builtin_exception_construction), never on the text the expression would have rendered.
-        if (const BuiltinExceptionConstruction* ctor = builtin_exception_construction(exc)) {
+        if (const BuiltinExceptionConstruction* ctor = contains_await(node) ? nullptr : builtin_exception_construction(exc)) {
             if (node.children.size() == 1) {
                 out << ind(indent) << builtin_exception_raise_text(*ctor, exc.children, 0) << ";\n";
             } else {
@@ -6460,7 +6557,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             (node.annotations.is_next_call && node.children[0].kind == TypedNodeKind::ListComp) ||
             !arguments_before_items(node).empty();
         if (!orders_itself && unordered_.count(&node) == 0 && !forced_call_receiver_text_.has_value()) {
-            group.operands = evaluation_order().operands(node);
+            group.operands = evaluation_order().operands(node, awaits_ahead_.count(&node) != 0);
         }
         for (Operand& o : group.operands) {
             if (o.temporary == Operand::Temporary::Given && read_twice_.count(o.node) != 0) o.temporary = Operand::Temporary::Held;
@@ -6496,6 +6593,16 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             avoided.erase(cause);
             return text;
         }
+        const bool awaits_in_place = awaits_ahead_.count(&node) == 0 && std::any_of(group.operands.begin(), group.operands.end(), [](const Operand& o) {
+            return !o.hoist() && contains_await(*o.node);
+        });
+        // A statement of its own is in no lambda of this expression.
+        if (awaits_in_place && awaits_out_of_place(text)) {
+            awaits_ahead_.insert(&node);
+            text = render_with_operands(node, into, render);
+            awaits_ahead_.erase(&node);
+            return text;
+        }
         Prelude all;
         for (size_t i = 0; i < n; ++i) {
             all.append(std::move(group.preludes[i]));
@@ -6507,7 +6614,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             into->append(std::move(all));
             return text;
         }
-        return all.empty() ? text : in_lambda(all, text);
+        return all.empty() ? text : in_lambda(all, text, rendered_type(node));
     }
 
     // Declares the local of hoisted operand `i`. One held by value is initialized in place by a value-producing operand and
@@ -6541,20 +6648,44 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return name == "int" || name == "float" || name == "bool" || name == "str" || name == "bytes";
     }
 
-    std::string in_lambda(const Prelude& prelude, const std::string& value) {
+    // `type`: what the value is, for a lambda that awaits, whose C++ type cannot be deduced.
+    std::string in_lambda(const Prelude& prelude, const std::string& value, const std::string& type) {
         const bool lines = prelude.statements.size() > 3 ||
                            std::any_of(prelude.statements.begin(), prelude.statements.end(),
                                        [](const std::string& s) { return s.find('\n') != std::string::npos; });
+        std::string head = "[&] {";
+        std::string leave = "return ";
+        std::string tail = "}()";
+        if (awaits(value) || std::any_of(prelude.statements.begin(), prelude.statements.end(), awaits)) {
+            head = "(co_await [&](NatPy::rt::CoroStart) -> NatPy::rt::CoroutineImpl<" + type + "> {";
+            leave = "co_return ";
+            tail = "}(NatPy::rt::CoroStart::NowBorrowed))";
+        }
         if (!lines) {
-            std::string out = "[&] { ";
+            std::string out = head + " ";
             for (const std::string& s : prelude.statements) out += s + " ";
-            return out + "return " + value + "; }()";
+            return out + leave + value + "; " + tail;
         }
         std::ostringstream oss;
-        oss << "[&] {\n";
+        oss << head << "\n";
         write_prelude(oss, prelude, 1);
-        oss << ind(1) << "return " << value << ";\n}()";
+        oss << ind(1) << leave << value << ";\n" << tail;
         return oss.str();
+    }
+    static bool awaits(const std::string& cpp) { return cpp.find("co_await ") != std::string::npos; }
+
+    // The C++ type of what emit_operand gives for `node`.
+    std::string rendered_type(const TypedNode& node) {
+        const std::vector<Conversion>& steps = node.annotations.conversions.steps();
+        for (auto step = steps.rbegin(); converts(node) && step != steps.rend(); ++step) {
+            if (step->to.has_value()) return storage_of(step->to);
+            if (step->kind == ConversionKind::Box) {
+                ResolvedType object{TypeId{"", "object", {}}, TypeCategory::Reference, /*nullable=*/false, /*is_none_marker=*/false};
+                object.set_nullable(node.type->nullable);  // a None is never boxed
+                return storage_of(object);
+            }
+        }
+        return storage_of(node.type);
     }
 
     // `block`'s lines, each ended, one level deeper than written; a `#line` stays at the margin.
@@ -6593,13 +6724,13 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // `value`, the first thing a statement evaluates, as `render` renders it (through emit_expr), and what must run before
     // the statement.
     template <typename Render>
-    Led led(const TypedNode& value, Lifetime lifetime, Render render) {
+    Led led(const TypedNode& value, Lifetime lifetime, Render render, bool condition = false) {
         Led out;
         led_[&value] = &out.prelude;
         out.text = render();
         led_.erase(&value);
         if (lifetime == Lifetime::Quiet && out.prelude.holds) {
-            out.text = in_lambda(out.prelude, out.text);
+            out.text = in_lambda(out.prelude, out.text, condition ? "bool" : rendered_type(value));
             out.prelude = {};
             built_as_.erase(&value);  // what the lambda declares is its own, not the declared local
         }
@@ -6607,8 +6738,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     }
     // The same, writing the prelude to `out`.
     template <typename Render>
-    std::string lead(std::ostream& out, int indent, const TypedNode& value, Lifetime lifetime, Render render) {
-        Led l = led(value, lifetime, render);
+    std::string lead(std::ostream& out, int indent, const TypedNode& value, Lifetime lifetime, Render render,
+                     bool condition = false) {
+        Led l = led(value, lifetime, render, condition);
         write_prelude(out, l.prelude, indent);
         restate_line(out, l.prelude);
         if (l.text.find('\n') == std::string::npos) return l.text;
@@ -6627,7 +6759,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const std::optional<std::string>& hint = test.annotations.cython_native_call;
         const bool hinted = hint == "likely" || hint == "unlikely";
         const TypedNode& tested = hinted ? test.children[0] : test;
-        Led out = led(tested, Lifetime::Quiet, [&] { return emit_condition(tested); });
+        Led out = led(tested, Lifetime::Quiet, [&] { return emit_condition(tested); }, /*condition=*/true);
         out.text = "(" + out.text + ") " + (hinted ? "[[" + *hint + "]] " : "");
         return out;
     }
@@ -6872,6 +7004,66 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return std::string("NatPy::rt::natpy_downcast_") + (nullable ? "nullable_ref<" : "ref<") + target + ">(" + text + ")";
     }
 
+    // `await x`. A call of an `async def` starts its body here, with no object around it; any other awaitable gives up the
+    // coroutine it holds, or runs its `__await__` (async.md §4).
+    std::string emit_await(const TypedNode& node) {
+        const TypedNode& operand = node.children[0];
+        if (operand.annotations.awaited_directly && !operand.children.empty() && is_async_generator(operand.children[0]) &&
+            operand.ast->node("func").string_field("attr") == "_advance") {
+            return "(co_await " + next_item(operand.children[0], emit_receiver_expr(operand.children[0])) + ")";
+        }
+        std::string text;
+        bool by_shape = false;
+        if (operand.annotations.awaited_directly) {
+            const auto outer = std::exchange(awaited_call_, AwaitedCall{&operand, awaited_start(operand)});
+            text = emit_expr(operand);
+            by_shape = std::exchange(awaited_call_, outer).by_shape;
+        } else {
+            text = emit_expr(operand);
+            const TypeId& id = operand.type->id;
+            const std::string object = text == "this" ? "this" : "(" + text + ")";
+            text = object + (id.module == natpy::frontend::kAsyncModule && id.name == "_Coroutine"
+                                 ? "->_natpy_take()"
+                                 : "->" + std::string(kCoroPrefix) + "__await__(NatPy::rt::CoroStart::Now)");
+        }
+        text = "(co_await " + text + ")";
+        if (by_shape) return as_declared(node, text);
+        return reads_void_result(node) ? void_result_value(text) : text;
+    }
+
+    static bool is_async_generator(const TypedNode& items) {
+        return is_class(items.type, natpy::frontend::kAsyncModule, "_AsyncGenerator");
+    }
+    // What to await for the next item of an `async for` over `items`, which `text` holds: an async generator's own step, with
+    // no coroutine around it.
+    static std::string next_item(const TypedNode& items, const std::string& text) {
+        return text + (is_async_generator(items) ? "->_natpy_next()"
+                                                 : "->" + std::string(kCoroPrefix) + "_advance(NatPy::rt::CoroStart::NowBorrowed)");
+    }
+
+    // The awaited call being rendered, and the CoroStart its coroutine gets.
+    struct AwaitedCall {
+        const TypedNode* call = nullptr;
+        const char* start = "";
+        bool by_shape = false;  // the class that a Protocol bound stands for declares it: what it gives may be another type
+    };
+    AwaitedCall awaited_call_;
+
+    // The receiver of `await obj.m()` is held by this frame while it waits when it is `self` or a local; any other, the
+    // coroutine keeps.
+    const char* awaited_start(const TypedNode& call) const {
+        const AstNode* func = call.ast->child("func");
+        const bool member = is_kind(func, "Attribute") && !call.children.empty() && call.children[0].ast == func->child("value");
+        const std::string receiver = member ? name_read(func->child("value")) : "";
+        const bool held = (is_kind(func, "Attribute") && is_super_zero_arg_call_ast(func->child("value"))) ||
+                          (!receiver.empty() && (receiver == receiver_name_ ||
+                                                 (is_declared(receiver) && own_.variables.count(receiver) == 0)));
+        return held ? "NatPy::rt::CoroStart::NowBorrowed" : "NatPy::rt::CoroStart::Now";
+    }
+
+    // What the name of the function `call` calls starts with: nothing, unless an `await` calls its body.
+    std::string called_body(const TypedNode& call) const { return awaited_call_.call == &call ? kCoroPrefix : ""; }
+
     std::string emit_expr_inner(const TypedNode& node) {
         switch (node.kind) {
             case TypedNodeKind::Constant:
@@ -6930,6 +7122,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 }
                 return call_text;
             }
+            case TypedNodeKind::Await:
+                return emit_await(node);
             case TypedNodeKind::EmitCppExpr:
                 return emit_glue_value(node);
             case TypedNodeKind::Subscript:
@@ -7189,7 +7383,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         const ResolvedFunction* fn;
         std::string prefix;
         std::string name;
-        std::string qualified() const { return prefix + cpp_safe_identifier(name); }
+        std::string qualified(const std::string& body = "") const { return prefix + cpp_safe_identifier(body + name); }
     };
 
     // The free function `id` names, this module's or an imported one (`own_.symbol_table` says from where).
@@ -8008,11 +8202,12 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         return declaring.size() > 1 || !declaring.at(0)->type_params.empty();
     }
 
-    // Whether the C++ expression of an `int` is an `int64_t`: a literal's, and what is computed from only literals and
-    // bools, is an `int`.
+    // Whether the C++ expression of an `int` is surely an `int64_t`: a literal may lose its width (plain_int_literal), and
+    // what is computed from only literals and bools with it, but for Python's own arithmetic (emit_arithmetic).
     static bool is_int64_in_cpp(const TypedNode& n) {
         if (n.kind == TypedNodeKind::Constant || !is_named(n.type, "int")) return false;
         if (n.kind != TypedNodeKind::UnaryOp && n.kind != TypedNodeKind::BinOp && n.kind != TypedNodeKind::IfExp) return true;
+        if (n.kind == TypedNodeKind::BinOp && n.annotations.arithmetic == Arithmetic::Int) return true;
         return std::any_of(n.children.begin(), n.children.end(), is_int64_in_cpp);
     }
 
@@ -8168,11 +8363,16 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 return "static_cast<bool>(" + lhs + " " + binop_symbol(op) + " " + rhs + ")";
             case Arithmetic::Int: {
                 if (op == "LShift" || op == "RShift" || additive) {
-                    const IntRange a = int_range(l, known_ints_);
-                    const IntRange b = int_range(r, known_ints_);
-                    // One operand at least is an `int64_t` in C++: a `bool` or a plain literal computes as `int`.
-                    if (int_range_of(op, a, b).has_value() && (is_int64_in_cpp(l) || is_int64_in_cpp(r))) {
-                        return "(" + plain_int_literal(lhs) + " " + binop_symbol(op) + " " + plain_int_literal(rhs) + ")";
+                    if (int_range_of(op, values_of(l), values_of(r)).has_value() || guard_bounds(node)) {
+                        // One operand at least is an `int64_t` in C++, a literal by its spelling if need be: a `bool` and a
+                        // plain literal compute as `int`.
+                        const std::string a = plain_int_literal(lhs);
+                        const std::string b = plain_int_literal(rhs);
+                        const bool wide = (a == lhs && is_int64_in_cpp(l)) || (b == rhs && is_int64_in_cpp(r));
+                        const std::string sym = " " + binop_symbol(op) + " ";
+                        if (wide) return "(" + a + sym + b + ")";
+                        if (a != lhs) return "(" + lhs + sym + b + ")";
+                        if (b != rhs) return "(" + a + sym + rhs + ")";
                     }
                     if (additive) return call("i" + name(), plain_int_literal(lhs), plain_int_literal(rhs));
                     return "(NatPy::rt::natpy_py_int_shift{static_cast<int64_t>(" + lhs + ")} " + binop_symbol(op) + " " +
@@ -8404,6 +8604,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         std::string sym = is_or ? " || " : " && ";
 
         std::string out = "(";
+        std::string holds;  // the local that has what the chain gave so far
         for (size_t i = 0; i < node.children.size(); ++i) {
             if (!is_or && i + 1 < node.children.size() && decided_pattern_test(node.children[i]) == true) continue;
             if (out.size() > 1) out += sym;
@@ -8431,8 +8632,25 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             const TypedNode& operand = node.children[i];
             const bool none = is_none(operand.type);
             if (none) discarded_value_node_ = &operand;
-            out += natpy::sema::binds_in_pattern(*operand.ast) ? emit_pattern_bind(operand) : truthy_expr(emit_expr(operand), operand.type);
+            Prelude first;  // statements of an operand that waits: in an `if` around them, where the chain can have one
+            const bool apart = i > 0 && !own_prelude_in_lambda_ && contains_await(operand);
+            if (apart) led_[&operand] = &first;
+            std::string text = natpy::sema::binds_in_pattern(*operand.ast) ? emit_pattern_bind(operand) : truthy_expr(emit_expr(operand), operand.type);
             if (none) discarded_value_node_ = nullptr;
+            if (!first.empty()) {
+                if (holds.empty() || out != "(" + holds + sym) {
+                    holds = fresh_temp_name("__holds");
+                    own_prelude_->add("bool " + holds + " = " + out.substr(0, out.size() - sym.size()) + ");");
+                }
+                std::ostringstream block;
+                block << "if (" << (is_or ? "!" : "") << holds << ") {\n";
+                write_prelude(block, first, 1);
+                block << ind(1) << holds << " = " << text << ";\n}";
+                own_prelude_->add(block.str());
+                out = "(";
+                text = holds;
+            }
+            out += text;
         }
         out += ")";
         return out;
@@ -8612,8 +8830,10 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                 if (i == 0) {
                     own_prelude_->add(decl, !released_quietly(operand.type));
                 } else {
-                    open += "[&]() -> " + storage_type + " { " + decl + " return ";
-                    close = "; }()" + close;
+                    const bool waits = std::any_of(node.children.begin() + static_cast<std::ptrdiff_t>(i), node.children.end(), contains_await);
+                    open += waits ? "(co_await [&](NatPy::rt::CoroStart) -> NatPy::rt::CoroutineImpl<" + storage_type + "> { " + decl + " co_return "
+                                  : "[&]() -> " + storage_type + " { " + decl + " return ";
+                    close = (waits ? "; }(NatPy::rt::CoroStart::NowBorrowed))" : "; }()") + close;
                 }
             }
             const std::string truthy = truthy_expr(local, operand.type);
@@ -8709,7 +8929,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
             }
             const std::string plain = plain_int_literal(operand);
             if (plain != operand && plain[0] != '-') return render_int_literal(-std::stoll(plain));
-            if (int_range(node.children[0], known_ints_).lo != std::numeric_limits<int64_t>::min()) return "(-" + operand + ")";
+            if (values_of(node.children[0]).lo != std::numeric_limits<int64_t>::min() || guard_bounds(node)) return "(-" + operand + ")";
             return "NatPy::rt::natpy_ineg(" + operand + ")";
         }
         if (opkind == "USub") return "(-" + operand + ")";
@@ -8890,7 +9110,7 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
     // integer up to 2**53, and past that `i` cannot round down to a smaller `f`.
     bool converts_exactly(const TypedNode& i, const TypedNode& f) {
         constexpr int64_t kExact = int64_t{1} << 53;
-        const IntRange range = int_range(i, known_ints_);
+        const IntRange range = values_of(i);
         if (range.lo >= -kExact && range.hi <= kExact) return true;
         const AstValue* v = f.kind == TypedNodeKind::Constant ? f.ast->get("value") : nullptr;
         return v != nullptr && std::fabs(v->as_double()) < static_cast<double>(kExact);
@@ -9888,7 +10108,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     << ind(indent) << "}\n";
                 return;
             }
-            out << ind(indent) << "for (const auto& __e : " << range << ") {\n"
+            // `std::vector<bool>` gives a proxy, which no template takes for a `bool`.
+            const bool bits = container && is_builtin(n.type, {"list"}) && n.type->id.args[0] == TypeId{"", "bool", {}};
+            out << ind(indent) << (bits ? "for (const bool __e : " : "for (const auto& __e : ") << range << ") {\n"
                 << ind(indent + 1) << body << "\n" << ind(indent) << "}\n";
             return;
         }
@@ -10202,13 +10424,13 @@ private:
     std::string render_bound_args(const TypedNode& node, const std::map<const AstNode*, const TypedNode*>& by_ast,
                                    const std::vector<ResolvedParam>& params, const KwBundle& kwonly_struct_type = {},
                                    const std::string* dataclass_default_qualifier = nullptr) {
-        std::string args;
+        std::string args = awaited_call_.call == &node ? awaited_call_.start : "";
         if (!node.annotations.call_binding.has_value()) return args;
         const CallBindingPlan& plan = *node.annotations.call_binding;
         // The keyword-only bundle struct follows every positional parameter: a keyword-only argument given by the call
         // comes after them all, so `plan.emitted_count` leaves none of them out.
         const bool gives_bundle = !kwonly_struct_type.empty() && needs_kwonly_bundle(plan, params);
-        bool first = true;
+        bool first = args.empty();
         for (size_t i = 0; i < plan.emitted_count; ++i) {
             const ResolvedParam& param = params.at(i);
             if (!kwonly_struct_type.empty() && param.kind == natpy::frontend::ParamKind::KeywordOnly) {
@@ -10715,7 +10937,7 @@ private:
                 const std::vector<ResolvedParam> params =
                     substitute_params(fn.params, fn.type_params, concrete_ids, ctx_);
                 const std::string prefix = module_namespace(module) + "::";
-                return prefix + cpp_safe_identifier(attr) + "<" + render_tmpl_args(&fn.params, fn.type_params) + ">(" +
+                return prefix + cpp_safe_identifier(called_body(node) + attr) + "<" + render_tmpl_args(&fn.params, fn.type_params) + ">(" +
                        render_bound_args(node, by_ast, params, kwonly_call_struct_type(&fn, nullptr, prefix)) + ")";
             }
             if (!has_recv) {
@@ -10727,7 +10949,7 @@ private:
                 const ResolvedFunction* method = &method_of(*owner, attr);
                 return render_class_name(cid) + render_generic_args(cid, own_.dotted_name, &ctx_) +
                        "::" + (mentions_type_param(cid) ? "template " : "") +
-                       cpp_method_name(attr, owner->is_value_type) + "<" +
+                       cpp_method_name(called_body(node) + attr, owner->is_value_type) + "<" +
                        render_tmpl_args(&method->params, method->type_params) + ">(" +
                        method_args(node, by_ast, *method, *owner, cid, &concrete_ids) + ")";
             }
@@ -10746,11 +10968,11 @@ private:
                 const std::string object = named ? receiver_text + (ci->is_value_type ? "." : "->") : "this->";
                 return object + bare_reference_inner_type(*recv_type, own_.dotted_name, &ctx_) +
                        "::" + (dependent ? "template " : "") +
-                       dispatched_body_cpp_name(*ci, *m, cpp_method_name(attr, false), ctx_) + "<" +
+                       dispatched_body_cpp_name(*ci, *m, cpp_method_name(called_body(node) + attr, false), ctx_) + "<" +
                        render_tmpl_args(&m->params, m->type_params) + ">(" +
                        method_args(node, by_ast, *m, *ci, recv_type->id, &concrete_ids) + ")";
             }
-            std::string cpp_name = cpp_method_name(attr, ci->is_value_type);
+            std::string cpp_name = cpp_method_name(called_body(node) + attr, ci->is_value_type);
             std::string dot_or_arrow = (receiver_text == "this") ? "->" : (is_value(recv_type) ? "." : "->");
             std::string tmpl_args = render_tmpl_args(&m->params, m->type_params);
             // A receiver whose own type still mentions a type
@@ -10777,7 +10999,7 @@ private:
         const ResolvedFunction& fn = *callee.fn;
         const std::vector<ResolvedParam> subst_params =
             substitute_params(fn.params, fn.type_params, concrete_ids, ctx_);
-        return callee.qualified() + "<" + render_tmpl_args(&fn.params, fn.type_params) + ">(" +
+        return callee.qualified(called_body(node)) + "<" + render_tmpl_args(&fn.params, fn.type_params) + ">(" +
                render_bound_args(node, by_ast, subst_params, kwonly_call_struct_type(&fn, nullptr, callee.prefix)) +
                ")";
     }
@@ -10788,7 +11010,7 @@ private:
         const ResolvedType& recv_type = required(node.children[0].type, "type of a called object");
         const ClassInterface* ci = &class_of(recv_type.id);
         const ResolvedFunction* m = bound_signature(&method_of(*ci, "__call__"), node);
-        std::string cpp_name = cpp_method_name("__call__", ci->is_value_type);
+        std::string cpp_name = cpp_method_name(called_body(node) + "__call__", ci->is_value_type);
         // `this` is always a real C++ pointer, even inside a
         // @value_type class's own methods (a value type's `self`
         // is never spelled `NatPy::rt::Ref<T>`/`.` inside its own body the way
@@ -11866,8 +12088,8 @@ private:
                 // become `self.pack()`. An unqualified one still resolves inside a class template body when it is
                 // declared later in the header.
                 const bool hidden = found->prefix.empty() && own_function_call_needs_qualification(fname);
-                return (hidden ? module_namespace(own_.dotted_name) + "::" : std::string()) + found->qualified() +
-                       callee->cpp_suffix + "(" +
+                return (hidden ? module_namespace(own_.dotted_name) + "::" : std::string()) +
+                       found->qualified(called_body(node)) + callee->cpp_suffix + "(" +
                        render_bound_args(node, by_ast, callee->params,
                                          kwonly_call_struct_type(callee, nullptr, found->prefix)) +
                        ")";
@@ -11989,8 +12211,9 @@ private:
                         receiver_prefix = "(" + recv + ")->";
                     }
                 }
-                std::string cpp_name = base_ci != nullptr ? cpp_method_name(attr, base_ci->is_value_type) : attr;
-                if (base_ci != nullptr) cpp_name = covariant_call_name(*base_ci, attr, cpp_name, ctx_, own_.dotted_name);
+                const std::string called = called_body(node) + attr;
+                std::string cpp_name = base_ci != nullptr ? cpp_method_name(called, base_ci->is_value_type) : attr;
+                if (base_ci != nullptr) cpp_name = covariant_call_name(*base_ci, called, cpp_name, ctx_, own_.dotted_name);
                 // A slice key reaches the container's native slice operation (typed_ir.h's
                 // native_item_call) -- see the matching override at the other native_item_call
                 // site below.
@@ -12103,7 +12326,7 @@ private:
             const auto static_call = [&](const TypeId& cid, const std::string& cls) {
                 const ClassInterface& ci = class_of(cid);
                 const ResolvedFunction* m = bound_signature(&method_of(ci, attr), node);
-                return cls + "::" + cpp_method_name(attr, ci.is_value_type) + "(" + method_args(node, by_ast, *m, ci, cid) + ")";
+                return cls + "::" + cpp_method_name(called_body(node) + attr, ci.is_value_type) + "(" + method_args(node, by_ast, *m, ci, cid) + ")";
             };
             if (node.annotations.static_call_class.has_value()) {
                 const TypeId& cid = *node.annotations.static_call_class;
@@ -12125,7 +12348,7 @@ private:
                     const std::string called = node.annotations.builtin_variant.value_or(attr);
                     const ResolvedFunction* callee = bound_signature(&function_in(module, called), node);
                     const std::string prefix = module_namespace(module) + "::";
-                    return prefix + cpp_safe_identifier(called) + callee->cpp_suffix + "(" +
+                    return prefix + cpp_safe_identifier(called_body(node) + called) + callee->cpp_suffix + "(" +
                            render_bound_args(node, by_ast, callee->params,
                                              kwonly_call_struct_type(callee, nullptr, prefix)) +
                            ")";
@@ -12156,13 +12379,18 @@ private:
             if (ci == nullptr) {
                 const bool bound = node.annotations.callee.has_value();  // by a type parameter's bound
                 const std::string call =
-                    (bound ? receiver_text : emit_receiver_expr(node.children[0])) + "->" + attr + "(" +
+                    (bound ? receiver_text : emit_receiver_expr(node.children[0])) + "->" + called_body(node) + attr + "(" +
                     (bound ? render_type_param_call_args(node, by_ast) : render_raw_args(node, by_ast)) + ")";
+                if (awaited_call_.call == &node) {
+                    awaited_call_.by_shape = true;
+                    return call;
+                }
                 return bound ? as_declared(node, call) : call;
             }
             const ResolvedFunction* m = bound_signature(find_method_recursive(*ci, attr, ctx_), node);
             std::string cpp_name =
-                covariant_call_name(*ci, attr, cpp_method_name(attr, ci->is_value_type), ctx_, own_.dotted_name);
+                covariant_call_name(*ci, called_body(node) + attr, cpp_method_name(called_body(node) + attr, ci->is_value_type), ctx_,
+                                    own_.dotted_name);
             // `cls.other_classmethod(...)`/`cls.some_static(...)` (also
             // reachable as `self.other_classmethod(...)`): `cls`/`self`
             // are typed identically to a plain instance of the
@@ -12321,7 +12549,6 @@ private:
     // params -- this also lets the def call itself or be called with
     // ordinary (non-Callable-inferred) argument types.
     void emit_nested_functiondef(std::ostream& out, const TypedNode& node, int indent) {
-        const KnownIntScope parameters(known_ints_);
         std::string name = node.ast->string_field("name").value_or("");
 
         std::vector<std::pair<std::string, std::string>> params;  // (cpp_type, name)
@@ -12372,7 +12599,13 @@ private:
         // the namespace-scope module variable instead of declaring a local that shadows it.
         const auto& closure = required(node.annotations.closure, "captures of nested def", name);
         for (const std::string& gname : closure.global_names) mark_global(gname);
-        const std::string saved_ret_cpp = std::exchange(current_return_cpp_type_, returns_none ? std::string() : ret_type);
+        // A nested `async def`: this closure makes the coroutine object, and the one inside it is the coroutine.
+        const bool is_async = node.ast->has(natpy::frontend::kIsAsyncField);
+        const bool result_is_none = is_async && returns->id.args[0] == TypeId{"builtins", "_NoneType", {}};
+        const std::string result_type =
+            is_async ? cpp_storage_type(classify_nested_type_id(returns->id.args[0], ctx_), own_.dotted_name, &ctx_) : ret_type;
+        const std::string saved_ret_cpp =
+            std::exchange(current_return_cpp_type_, returns_none || result_is_none ? std::string() : result_type);
         // A nested def is never itself a generator (sema/checker.cpp's
         // check_nested_functiondef rejects that at compile time -- see its
         // own comment) -- reset generator-emission state defensively for
@@ -12382,6 +12615,7 @@ private:
         // are plain data members, not re-derived per node).
         bool saved_is_generator = current_function_is_generator_;
         current_function_is_generator_ = false;
+        const bool saved_is_coroutine = std::exchange(current_function_is_coroutine_, is_async);
         const int saved_protected_yield_depth = protected_yield_depth_;
         protected_yield_depth_ = 0;
         std::vector<FinallyFrame> saved_finally_stack = std::move(finally_stack_);
@@ -12396,6 +12630,18 @@ private:
         pop_scope();
         std::string body_text = body.str();
         const SelfCapture self = own_self_in_closure(node, body_text);
+        if (is_async) {
+            std::string taken = "NatPy::rt::CoroStart";
+            std::string given = "NatPy::rt::CoroStart::Later, std::move(__natpy_body)";
+            for (const auto& [pname, ptype] : node.annotations.nested_def_params) {
+                taken += ", " + cpp_storage_type(*ptype, own_.dotted_name, &ctx_) + " " + cpp_safe_identifier(pname);
+                given += ", std::move(" + cpp_safe_identifier(pname) + ")";
+            }
+            body_text = ind(indent + 1) + "auto __natpy_body = [=" + (self.mutable_copy ? self.capture : "") + "](" + taken + ") mutable -> " +
+                        "NatPy::rt::CoroutineImpl<" + result_type + "> {\n" + coroutine_text(body_text, result_is_none, indent + 1) +
+                        ind(indent + 1) + "};\n" + ind(indent + 1) + "return NatPy::rt::natpy_make_ref<" +
+                        base_type_name(returns->id) + ">(NatPy::rt::natpy_run_closure(" + given + "));\n";
+        }
         out << "[=" << self.capture << "](" << comma_list(declared) << ")" << (self.mutable_copy ? " mutable" : "")
             << " -> " << ret_type << " {\n"
             << body_text << ind(indent) << "}";
@@ -12405,6 +12651,7 @@ private:
         has_return_slot_ = saved_has_slot;
         current_return_cpp_type_ = saved_ret_cpp;
         current_function_is_generator_ = saved_is_generator;
+        current_function_is_coroutine_ = saved_is_coroutine;
         pop_scope();
         out << ";\n";
     }
@@ -12687,8 +12934,10 @@ private:
             return;
         }
         const AstNode& gen = generators[gen_idx].as_node();
-        const TypedNode& iter_typed = node.children[child_idx++];
-        const TypedNode& target_typed = node.children[child_idx++];
+        const bool is_async = gen.int_field("is_async").value_or(0) != 0;
+        const TypedNode& iter_typed = is_async ? node.children[child_idx].children[0] : node.children[child_idx];
+        const TypedNode& target_typed = node.children[child_idx + 1];
+        child_idx += 2;
         const bool frozen = may_freeze && gen_idx < 32 && ((node.annotations.frozen_clauses >> gen_idx) & 1) != 0;
         // Nothing can release what a frozen clause iterates: a field is read where it is.
         auto read_in_place = [&](const TypedNode& source) {
@@ -12748,15 +12997,6 @@ private:
         std::vector<std::string> items;
         auto emit_body = [&](std::ostream& o, int body_indent) {
             push_scope();
-            // The clause's names hide the enclosing ones.
-            const std::optional<int64_t> step =
-                iter_typed.annotations.is_range_ctor_call ? literal_range_step(iter_typed) : std::nullopt;
-            const KnownInts outer_ints = known_ints_;
-            std::optional<KnownIntScope> unpacked;
-            if (!target_is_name) unpacked.emplace(known_ints_);
-            const KnownIntScope counted(known_ints_, tname, step.has_value()
-                                                                ? std::optional(range_variable(iter_typed, *step, outer_ints))
-                                                                : std::nullopt);
             if (!dict_in_place) mark_declared(tname);
             if (indexed.has_value()) {
                 bind_items(o, body_indent, *target_ast, target_typed, items, /*fresh_names=*/true);
@@ -12769,7 +13009,7 @@ private:
             int cur_indent = body_indent;
             for (size_t i = 0; i < num_ifs; ++i) {
                 const TypedNode& cond = node.children[child_idx++];
-                const std::string test = lead(o, cur_indent, cond, Lifetime::Quiet, [&] { return emit_condition(cond); });
+                const std::string test = lead(o, cur_indent, cond, Lifetime::Quiet, [&] { return emit_condition(cond); }, /*condition=*/true);
                 o << ind(cur_indent) << "if (" << test << ") {\n";
                 ++cur_indent;
             }
@@ -12782,6 +13022,15 @@ private:
             pop_scope();
         };
 
+        if (is_async) {
+            const std::string from = fresh_temp_name("__aiter");
+            out << ind(indent) << "{\n" << ind(indent + 1) << "auto " << from << " = " << iter_text << ";\n";
+            out << ind(indent + 1) << "while (co_await " << next_item(iter_typed, from) << ") {\n";
+            out << ind(indent + 2) << "auto " << tname_cpp << " = " << from << "->_value();\n";
+            emit_body(out, indent + 2);
+            out << ind(indent + 1) << "}\n" << ind(indent) << "}\n";
+            return;
+        }
         if (indexed.has_value()) {
             write_indexed_loop(out, indent, *indexed, *node.ast, [&](int at, const std::vector<std::string>& read) {
                 items = read;
@@ -13258,8 +13507,10 @@ private:
                 };
             };
             // The loop's own `return` gives the call's value, so nothing may convert it on the way out.
-            if ((own_prelude_in_lambda_ && node.annotations.conversions.empty()) || returned_ == &node) {
-                own_prelude_->add(loops("", decided("return " + decides + ";")));
+            // A lambda that awaits is a coroutine, which the loop cannot know yet.
+            if ((own_prelude_in_lambda_ && node.annotations.conversions.empty() && !current_function_is_coroutine_) ||
+                returned_ == &node) {
+                own_prelude_->add(loops("", decided(std::string(return_keyword()) + " " + decides + ";")));
                 return otherwise;
             }
             if (comp->ast->list("generators").size() > 1) {
@@ -13438,7 +13689,6 @@ private:
         untyped_params_.insert(param_names.begin(), param_names.end());
         std::string body_text;
         {
-            const KnownIntScope parameters(known_ints_);
             const TypedNode& result = node.children[0];
             // A walrus binds a local of the lambda's own, whatever an enclosing name of the same spelling is.
             std::ostringstream locals;
@@ -13769,7 +14019,7 @@ private:
 
 namespace {
 const TypedFunctionBody& body_of(const TypedModule& typed, const std::string& qname) {
-    return required_value(typed.functions, qname, "typed body of", qname);
+    return required_value(typed.functions, without_coro_prefix(qname), "typed body of", qname);
 }
 }  // namespace
 std::string emit_source(const TypedModule& typed, const ResolvedInterface& own_interface, const ModuleOutline& outline,

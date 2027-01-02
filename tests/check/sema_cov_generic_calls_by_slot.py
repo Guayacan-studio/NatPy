@@ -252,7 +252,7 @@ def tnn[T](a: T) -> dict[T, T | None]:
 
 
 def tll_ncb2_cn(cn: Callable[[int], None]) -> None:
-    y = tll(ncb2(cn))  # ERR argument may be None: '_NoneType | None' passed to non-nullable parameter 'x' of type 'list[list[T]]' (narrow it with 'is not None' first, or declare the parameter nullable)  # ERR incompatible type: '_NoneType' is not assignable to 'list[list[T]]'
+    y = tll(ncb2(cn))  # ERR argument may be None: 'None' passed to non-nullable parameter 'x' of type 'list[list[T]]' (narrow it with 'is not None' first, or declare the parameter nullable)  # ERR incompatible type: 'None' is not assignable to 'list[list[T]]'
 
 
 def wrap_tuple_1_empty_list() -> None:
@@ -384,7 +384,7 @@ def return_set_tn(tn: tuple[int, None]) -> set[int | None]:
 
 
 def return_set_none[T]() -> T:
-    return set([None])  # ERR incompatible type: 'set[_NoneType]' is not assignable to 'T'
+    return set([None])  # ERR incompatible type: 'set[None]' is not assignable to 'T'
 
 
 def return_0_star_cu(cu: cython.int) -> type[C] | None:

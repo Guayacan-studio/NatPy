@@ -8,9 +8,11 @@
 # staged copy and the content fingerprint. It asserts this list against what is
 # actually on disk and fails loudly on any mismatch, so a rename/add/remove
 # that forgets to update this file is caught at build time.
+_async.py
 abc.py
 argparse.py
 array.py
+asyncio.py
 atexit.py
 base64.py
 binascii.py

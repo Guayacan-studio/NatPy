@@ -71,8 +71,9 @@ public:
     EvalEffect effect(const natpy::ir::TypedNode& n, const std::set<std::string>& rebound) const;
 
     // The operands `node` evaluates first and unconditionally, with what to do about each; empty when it has none or
-    // its shape is not one this knows.
-    std::vector<Operand> operands(const natpy::ir::TypedNode& node) const;
+    // its shape is not one this knows. `awaits_ahead`: every operand that awaits goes into a local, the last one to run
+    // too, since the C++ of `node` puts its operands where no `co_await` can stand.
+    std::vector<Operand> operands(const natpy::ir::TypedNode& node, bool awaits_ahead) const;
 
 private:
     std::vector<const natpy::ir::TypedNode*> slots(const natpy::ir::TypedNode& node) const;
@@ -105,6 +106,9 @@ bool reads_length(const natpy::ir::TypedNode& call);
 bool is_super_zero_arg_call_ast(const natpy::frontend::AstNode* expr);
 
 // Whether a container display carries a PEP 448 `*src`/`**src` entry (checker.cpp's Unpack nodes, collections.md §10).
+// Whether evaluating `n` awaits.
+bool contains_await(const natpy::ir::TypedNode& n);
+
 bool display_has_unpack(const natpy::ir::TypedNode& node);
 
 // The strings `a`, `b`, `c`, ... of `a + b + c + ...`, which is built in one go; empty when `n` is no sum of plain `str`s.

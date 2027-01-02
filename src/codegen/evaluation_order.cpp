@@ -75,6 +75,11 @@ std::vector<const TypedNode*> str_sum_leaves(const TypedNode& n) {
     return leaves;
 }
 
+bool contains_await(const TypedNode& n) {
+    return n.kind == TypedNodeKind::Await ||
+           (n.kind != TypedNodeKind::Lambda && std::any_of(n.children.begin(), n.children.end(), contains_await));
+}
+
 // The function `node` calls, as CalleeRef::key names it; "" when the checker recorded none.
 static std::string callee_key(const TypedNode& node) {
     return node.annotations.callee.has_value() ? node.annotations.callee->key : "";
@@ -411,6 +416,7 @@ std::vector<const TypedNode*> EvaluationOrder::slots(const TypedNode& node) cons
             return slots;
         case TypedNodeKind::Attribute:
         case TypedNodeKind::UnaryOp:
+        case TypedNodeKind::Await:
         case TypedNodeKind::NamedExpr:
         case TypedNodeKind::BoolOp:
         case TypedNodeKind::IfExp:
@@ -506,7 +512,7 @@ Operand::Temporary EvaluationOrder::temporary(const TypedNode& n, bool rebinds) 
                                                                                        : Operand::Temporary::Held;
 }
 
-std::vector<Operand> EvaluationOrder::operands(const TypedNode& node) const {
+std::vector<Operand> EvaluationOrder::operands(const TypedNode& node, bool awaits_ahead) const {
     const std::vector<const TypedNode*> in_order = slots(node);
     if (in_order.empty()) return {};
     std::set<std::string> rebound;
@@ -529,8 +535,12 @@ std::vector<Operand> EvaluationOrder::operands(const TypedNode& node) const {
         }
     }
 
-    bool hoists = !cpp_sequences(node) && order_shows(each);
-    if (hoists && receiver_is_sequenced(node)) {
+    // Whatever ran before a wait is in a local: another task may change what it read.
+    std::vector<bool> awaits;
+    for (const TypedNode* s : in_order) awaits.push_back(contains_await(*s));
+    const bool any_await = node.kind != TypedNodeKind::Await && std::find(awaits.begin(), awaits.end(), true) != awaits.end();
+    bool hoists = any_await || (!cpp_sequences(node) && order_shows(each));
+    if (hoists && !any_await && receiver_is_sequenced(node)) {
         hoists = order_shows({each.begin() + 1, each.end()}) ||
                  std::any_of(in_order.begin() + 1, in_order.end(), [](const TypedNode* s) { return builds_in_statements(*s); });
     }
@@ -543,7 +553,7 @@ std::vector<Operand> EvaluationOrder::operands(const TypedNode& node) const {
     for (size_t i = 0; i < in_order.size(); ++i) {
         Operand o;
         o.node = in_order[i];
-        if (hoists && !each[i].inert() && i != last) o.temporary = temporary(*o.node, !rebound.empty());
+        if (hoists && !each[i].inert() && (i != last || awaits_ahead)) o.temporary = temporary(*o.node, !rebound.empty());
         o.leads = true;
         for (size_t j = 0; j < i; ++j) {
             const bool both_read = each[i].effect != EvalEffect::Effectful && each[j].effect != EvalEffect::Effectful &&

@@ -165,7 +165,7 @@ def loops_into_narrower_slots[T](a: Iterable[C], b: T, c: C, n: None, u: T | Non
         pass
     for b in [1]:  # ERR the loop stores 'int' into 'b', which already holds 'T' -- use another name
         pass
-    for c in [None]:  # ERR the loop stores '_NoneType' into 'c', which already holds 'C' -- use another name
+    for c in [None]:  # ERR the loop stores 'None' into 'c', which already holds 'C' -- use another name
         pass
     for c in missing:  # ERR name 'missing' is not defined
         pass
@@ -193,7 +193,7 @@ def tuples_of_none[T](t: tuple[None, None], x: T, xs: list[T], n: int, m: None, 
         pass
     for i in t:
         pass
-    for n in t:  # ERR the loop stores '_NoneType' into 'n', which already holds 'int' -- use another name
+    for n in t:  # ERR the loop stores 'None' into 'n', which already holds 'int' -- use another name
         pass
 
 

@@ -171,6 +171,11 @@ as covariant (read-only through indexing/iteration, `tuple.md`), and
 its own, so `walk_type` special-cases it directly rather than going through
 the generic per-slot lookup.
 
+What an `async def` of a `T` gives is a `T` for whoever awaits it, so the coroutine in its return position is covariant. The two
+classes that hold a C++ coroutine, a call's own and an async generator's, never convert to another instantiation of themselves,
+only to one of their bases (`Coroutine[T]`, `AsyncIterator[T]`, ...): an `await` takes the coroutine out of the object, and a view
+has none. A view's own coroutine awaits the inner method's and converts what it gives.
+
 A method cannot declare a type parameter named like one of its class (`def get[T](self) -> T:` inside a class that has
 its own `T`): C++ has no such shadowing, and it is a compile error. A method's own, differently named parameter never
 contributes to the class's inference (§3.1). `_Sequence[T]`'s own `index`/`count` are the stdlib's instance: both declare their own method-level `[U]` (`index[U](self, value: U,

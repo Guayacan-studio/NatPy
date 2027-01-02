@@ -55,6 +55,28 @@ void test_outermost_lambdas_lose_the_default() {
     NATPY_CHECK_EQ(strip_capture_default("[&x] { return x; }()"), std::string("[&x] { return x; }()"));
 }
 
+void test_awaits_out_of_place() {
+    using natpy::codegen::awaits_out_of_place;
+    const std::string coroutine = "[&](NatPy::rt::CoroStart) -> NatPy::rt::CoroutineImpl<int64_t> { co_return ";
+    NATPY_CHECK(!awaits_out_of_place("f([&] { return 1; }())"));
+    NATPY_CHECK(!awaits_out_of_place("(co_await f()) + [&] { return 1; }()"));
+    NATPY_CHECK(awaits_out_of_place("1 + [&] { if (x) { return (co_await f()); } return 0; }()"));
+    NATPY_CHECK(!awaits_out_of_place("(co_await " + coroutine + "(co_await f()); }(s))"));
+    NATPY_CHECK(!awaits_out_of_place(coroutine + "[&] { return 1; }() + (co_await f()); }"));
+    NATPY_CHECK(awaits_out_of_place("[&] { return (co_await " + coroutine + "1; }(s)); }()"));
+    NATPY_CHECK(awaits_out_of_place("[x = T{1}, y = xs[0]](auto p) { return (co_await f(p)); }"));
+    // The values of a list; not a block of a coroutine.
+    NATPY_CHECK(awaits_out_of_place("T{(co_await f())}"));
+    NATPY_CHECK(awaits_out_of_place("g({{\"k\", 1}, {\"l\", (co_await f())}})"));
+    NATPY_CHECK(awaits_out_of_place("b->plus(1, {.c = (co_await f())})"));
+    NATPY_CHECK(!awaits_out_of_place("g({1, 2}, (co_await f()))"));
+    NATPY_CHECK(!awaits_out_of_place("{ (co_await f()); }"));
+    NATPY_CHECK(!awaits_out_of_place(coroutine + "0; if (x) { (co_await f()); } else { (co_await g()); } { (co_await h()); } }(s)"));
+    // The arguments of a lambda called in place, and text, are outside its body.
+    NATPY_CHECK(!awaits_out_of_place("[&](int64_t a) { return T{a}; }((co_await f()))"));
+    NATPY_CHECK(!awaits_out_of_place("(co_await f()) + [&] { return \"co_await \"; }()"));
+}
+
 void test_nested_lambdas_keep_the_default() {
     NATPY_CHECK_EQ(
         strip_capture_default("f([&] { for (int i = 0; i < 3; ++i) g([&]() -> auto { return i; }()); return 0; }())"),
@@ -211,6 +233,7 @@ int main() {
     test_blanking();
     test_directives_are_not_code();
     test_outermost_lambdas_lose_the_default();
+    test_awaits_out_of_place();
     test_nested_lambdas_keep_the_default();
     test_brackets_that_open_no_lambda();
     test_literals_and_comments_are_not_code();

@@ -165,7 +165,7 @@ excluded from the language.
 | `a // b` (floor division) | `NatPy::rt::natpy_ifloordiv(a, b)` / `natpy_ffloordiv(a, b)` (either `float`) | `int64_t` / `double` |
 | `a % b` (floor-based modulo) | `NatPy::rt::natpy_imod(a, b)` / `natpy_fmod(a, b)` (either `float`) | `int64_t` / `double` |
 | `a ** b` | `NatPy::rt::natpy_int_pow(a, b)` / `natpy_float_pow(a, b)` (either `float`) | `int64_t` / `double` |
-| `a + b`, `a - b`, `a * b`, `-a` (all `int`) | `a + b`, ... where the operands' shapes bound the result to 64 bits (`src/codegen/int_range.h`), else `NatPy::rt::natpy_iadd(a, b)`, `natpy_isub`, `natpy_imul`, `natpy_ineg`: wrap past 64 bits, never undefined behavior | `int64_t` |
+| `a + b`, `a - b`, `a * b`, `-a` (all `int`) | `a + b`, ... where what the operands can hold bounds the result to 64 bits ([operator-ir.md §4](../04-compiler-internals/operator-ir.md#4-what-an-int-can-hold)), else `NatPy::rt::natpy_iadd(a, b)`, `natpy_isub`, `natpy_imul`, `natpy_ineg`: wrap past 64 bits, never undefined behavior | `int64_t` |
 | the same on `float` | `a + b`, `a - b`, `a * b`, `-a` | `double` |
 | `divmod(a, b)` (both `int`) | `NatPy::rt::natpy_idivmod(a, b)` | `std::tuple<int64_t, int64_t>` |
 | `divmod(a, b)` (either `float`) | `NatPy::rt::natpy_fdivmod(a, b)` | `std::tuple<double, double>` |
@@ -247,6 +247,19 @@ excN = natpy_translate_foreign(); }` (a foreign C++ exception becomes the NatPy 
 | bare `raise` in `finally` | `if (exc) std::rethrow_exception(exc); else <enclosing context>` |
 | `yield`/`yield from` in an `except:`/`finally:` body (generator) | compile error -- rejected at check time (control-flow.md §3a) |
 | `yield` in the `try:` body of a `finally` / bare-`except:` try | `co_yield NatPy::rt::natpy_protected_yield(e)` (resumed with `GeneratorExitSignal` on close) |
+
+### `async` / `await` ([async.md](../03-semantics/async.md))
+
+| Python | C++ |
+|---|---|
+| `async def f(x: int) -> T` | `Ref<_Coroutine<T>> f(int64_t x)`, which makes the object, and `CoroutineImpl<T> __natpy_coro_f(CoroStart, int64_t x)`, the body |
+| `async def g() -> AsyncIterator[T]` with a `yield` | the same with `_AsyncGenerator<T>` and `AsyncGeneratorImpl<T>` |
+| `return e` / `yield e` in one | `co_return e;` / `co_yield e;` |
+| `await f(x)` | `(co_await __natpy_coro_f(CoroStart::Now, x))`; `o.m(x)` on a receiver that outlives it: `CoroStart::NowBorrowed` |
+| `await c`, any other awaitable | `(co_await c->__natpy_coro___await__(CoroStart::Now))`, `co_await` of the coroutine that a `_Coroutine<T>` holds |
+| `async with E as x:` | the `with` of `__aenter__` / `__aexit__`, each awaited |
+| `async for x in E:` | `while (co_await it->...) { ... }` over `_natpy_next()` of an async generator, or `__anext__` through `_Pulled` |
+| `asyncio.gather(a, b)` | `gather(...)` for one result type, `_gather2(...)` for several |
 
 ## 7. Modules reference
 

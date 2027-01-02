@@ -412,7 +412,8 @@ fixtures it must update. `--max-stage` stops every fixture at an earlier stage (
 
 The fixtures hold what someone thought of writing. `tests/fuzz/fuzz_programs.py` writes programs nobody thought of:
 `program_generator.py` builds random modules that are well typed by construction (classes with inheritance and operators,
-dataclasses, value types, `T | None`, `object`, narrowing, closures, containers, exceptions), whose cases print what they
+dataclasses, value types, `T | None`, `object`, narrowing, closures, containers, exceptions, and in half of them coroutines, tasks
+and async generators), whose cases print what they
 compute. Each runs under CPython and then as natpy compiled it, on both memory backends. A finding is a program natpy
 rejects, one whose C++ does not compile, one that crashes, or one that prints something else.
 
@@ -752,6 +753,7 @@ wiring):
 | `natpy_project_run_test` | project mode with the test program as its own child natpy: how an invocation selects a project, the children's environment (`cmd.exe` and `vcvarsall.bat` included, through stand-ins), the check of the installed libraries and recipes, failing children and unwritable places, wheel groups, `--list-variants`, the umbrella, `--emit-vcxproj`, git versions and `--list-docs` |
 | `natpy_driver_bundles_test` | a bundle's manifest, flavors and link compatibility, loading and merging bundles, deploying their run-time files |
 | `natpy_driver_layout_test` | where natpy finds its runtime, stdlib and caches in an install prefix, a macOS app, a virtual environment and a build tree, for every platform |
+| `natpy_int_range_test` | the range `src/codegen/int_range.cpp` gives each int operator against every result of operands within theirs, at the 64-bit limits too ([operator-ir.md §4](operator-ir.md#4-what-an-int-can-hold)) |
 | `natpy_driver_requests_test` | module discovery, the refusals of a command line and of the entry function, the settings a build shares, `--host-flags`, and the Visual Studio configuration of a build |
 | `natpy_driver_toolchain_test` | how each platform's toolchain, archiver, linker and compile-cache wrapper are found and what their command lines are, for every host platform |
 | `natpy_lock_check_test` | `natpy --check-lock` ([wheel-distribution.md §7](wheel-distribution.md#7-consumer-setup-with-uv)): `check_lock` over `uv.lock` texts — the `natpy-compiler`, `natpy-stdlib` and `natpy-stdlib-*` entries against the compiler (1.10 equals 1.10.0), every resolution fork, the development-compiler fallback to the locked `natpy-compiler`, an umbrella's payloads, TOML errors and the shapes it ignores |

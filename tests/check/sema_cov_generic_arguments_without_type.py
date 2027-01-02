@@ -46,7 +46,8 @@ def case_bounded_type_t_ident() -> None:
 
 
 def case_generic_named_t_none_z_none() -> None:
-    y = generic_named_t_none(z=None)  # ERR cannot infer the type of this expression: nothing says what its elements are -- annotate the variable it goes into, or give its empty display a type
+    y = generic_named_t_none(z=None)  # a None says what it is, as in `*args`
+    assert len(y) == 0
 
 
 def __main__() -> int:

@@ -96,6 +96,9 @@ enum class ParamPassing {
 // (nullability.md §3's routing: nullable value type stays Value category
 // with `nullable=true` -> std::optional<T>; nullable reference/interface
 // stays its category with `nullable=true` -> NullableRef<T>).
+// The core type of the first parameter of a coroutine body, NatPy::rt::CoroStart (codegen/coroutine_bodies.h).
+inline constexpr const char* kCoroStartType = "__natpy_CoroStart";
+
 struct ResolvedType {
     TypeId id;
     TypeCategory category = TypeCategory::Reference;

@@ -270,7 +270,7 @@ def check_file(natpy: str, path: Path) -> list[str]:
 
 def accepted_part(path: Path) -> str:
     """The module without the functions that hold a marker."""
-    parts = re.split(r"\n{3}(?=def )", path.read_text(encoding="utf-8").rstrip("\n"))
+    parts = re.split(r"\n{3}(?=(?:async )?def )", path.read_text(encoding="utf-8").rstrip("\n"))
     return "\n\n\n".join(part for part in parts if not MARKERS.search(part)) + "\n"
 
 

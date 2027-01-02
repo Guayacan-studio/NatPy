@@ -1946,6 +1946,15 @@ struct FrozenRegions {
         return true;
     }
 
+    // `index` is covered by a box guard of `hoist`: so is each operation in it. Each is affine in the loop variables (a
+    // product varies on one side only), so its extremes are at the corners, where the guard computes it too. Only the
+    // index's own nodes: a local's right-hand side also runs where an empty inner loop makes the guard hold untested.
+    static void mark_guarded_arithmetic(TypedNode& index, const std::string& hoist) {
+        if (index.kind != natpy::ir::TypedNodeKind::BinOp && index.kind != natpy::ir::TypedNodeKind::UnaryOp) return;
+        index.annotations.hoist_key = hoist;
+        for (TypedNode& c : index.children) mark_guarded_arithmetic(c, hoist);
+    }
+
     // A subscript whose storage a region hoists: a list local (Phase 3c), a sequence of Phase 3f. A store inside a region
     // is one LoopBodyScan accepted, a plain data element (plain_elem_store).
     void mark_subscript(TypedNode& tn) {
@@ -1965,6 +1974,7 @@ struct FrozenRegions {
         if (tn.ast->node("value").kind() == "Name") prove_index(tn, key, region);
         if (!tn.annotations.list_index_in_range && !tn.annotations.list_index_guarded) {
             tn.annotations.list_index_guarded = box_guard(tn.ast->node("slice"), key, region);
+            if (tn.annotations.list_index_guarded) mark_guarded_arithmetic(tn.children[1], key);
         }
     }
 
@@ -2099,7 +2109,7 @@ void compute_loop_safe(std::map<std::string, TypedModule>& typed_modules, Interf
     for (auto& [module_name, tm] : typed_modules) {
         for (auto& [qname, tfb] : tm.functions) {
             ResolvedFunction& rf = function_of(interfaces, tm.dotted_name + "::" + qname);
-            rf.loop_safe = !rf.is_generator && !rf.is_abstract && !rf.is_lru_cached && rf.type_params.empty() &&
+            rf.loop_safe = !rf.suspends() && !rf.is_abstract && !rf.is_lru_cached && rf.type_params.empty() &&
                            rf.name != "__init__" && rf.name != "__del__" &&
                            (rf.returns_none || value_ok(rf.return_type)) &&
                            std::all_of(rf.params.begin(), rf.params.end(), [&](const natpy::sema::ResolvedParam& p) {
@@ -2641,7 +2651,7 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
             std::vector<std::pair<std::string, TypedNode*>> param_reads;
             int moves = insert_moves(cfg, live, tfb, types, patterns.borrows(), moved_vars, param_reads);
             std::unordered_set<std::string> cursor_sources;
-            int cursors = insert_cursors(cfg, types, narrowed, moved_vars, rf.is_generator, cursor_sources);
+            int cursors = insert_cursors(cfg, types, narrowed, moved_vars, rf.suspends(), cursor_sources);
             for (auto& [param, read] : param_reads) {
                 if (cursor_sources.count(param) == 0) param_moves.push_back({read, tm.dotted_name, qname, param});
             }
@@ -2656,7 +2666,7 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
             // Phase 5: a read of a frame-bound local through a NullableRef may dereference it without the
             // retaining `unwrap()` (see mark_deref_borrow_reads). A generator keeps its locals in the coroutine
             // frame and a suspension inside the full-expression would outlive the raw pointer, so it is out.
-            if (!rf.is_generator) {
+            if (!rf.suspends()) {
                 std::unordered_set<std::string> walrus;
                 for (const TypedNode& stmt : tfb.body.children) {
                     collect_walrus_targets(*stmt.ast, walrus);
@@ -2683,7 +2693,7 @@ void run_refcount_elision(std::map<std::string, TypedModule>& typed_modules,
             // An overload's parameters are one C++ overload's of several sharing a
             // name; borrowing is keyed by name, so every overload stays Owned.
             // A generator's frame outlives the call that created it: a borrowed `T*` would dangle.
-            if (rf.is_overload || rf.is_generator || !is_eligible_fn(rf, owner, interfaces) ||
+            if (rf.is_overload || rf.suspends() || !is_eligible_fn(rf, owner, interfaces) ||
                 address_taken->methods.count(key) != 0 ||
                 (owner == nullptr && address_taken->free_functions.count(qname) != 0)) {
                 continue;

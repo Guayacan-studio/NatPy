@@ -12,6 +12,7 @@
 #include "../sema/redefinitions.h"
 #include "../cli/config.h"
 #include "../codegen/noexcept_check.h"
+#include "../frontend/desugar_async.h"
 #include "../frontend/glue_call.h"
 #include "interface_lookup.h"
 
@@ -643,6 +644,7 @@ private:
                 catch_all = true;
                 continue;
             }
+            if (handler.has(natpy::frontend::kPassesCancelField)) continue;
             catch_all |= names_exception(*type);
             if (type->kind() == "Tuple") {
                 for (const AstNode& member : type->nodes("elts")) catch_all |= names_exception(member);
@@ -732,6 +734,10 @@ private:
             return e;
         case TypedNodeKind::Yield:
             children_into(n, e);
+            return e;
+        case TypedNodeKind::Await:
+            children_into(n, e);
+            e.raise("await@" + span_text(n));  // cancelled where it waits, if nothing else
             return e;
         case TypedNodeKind::FunctionDef:
             // Creating a closure evaluates its defaults (the children after the body); the body runs when it is
@@ -1063,11 +1069,11 @@ private:
                 prologue_defaults = prologue_defaults || (p.has_default && (p.should_hoist_default ||
                                                                             p.kind == natpy::frontend::ParamKind::KeywordOnly));
             }
-            if (rf->is_generator) {
+            if (rf->suspends()) {
                 Fact gen = body_fact;
                 if (prologue_defaults) gen.local.deps.insert({DepKind::Defaults, key});
                 facts_[{DepKind::Gen, key}] = gen;
-                body_fact = Fact{};  // creating a generator runs nothing
+                body_fact = Fact{};  // creating a generator or a coroutine runs nothing
             } else if (prologue_defaults) {
                 body_fact.local.deps.insert({DepKind::Defaults, key});
             }
@@ -1080,7 +1086,7 @@ private:
             if (rf->noexcept_spec == NoexceptSpec::On) {
                 body_fact.pinned = true;
                 body_fact.value = true;
-                if (rf->is_generator) {
+                if (rf->suspends()) {
                     facts_[{DepKind::Gen, key}].pinned = true;
                     facts_[{DepKind::Gen, key}].value = true;
                 }
@@ -1145,11 +1151,11 @@ private:
             if (dep.kind == DepKind::Defaults) rf.defaults_nothrow = fact.value;
             if (dep.kind == DepKind::Gen) rf.gen_body_nothrow = fact.value;
         }
-        // A generator's creating call runs nothing of its body.
+        // The call that creates a generator or a coroutine runs nothing of its body.
         for (auto& [qname, body] : typed.functions) {
             (void)body;
             ResolvedFunction& rf = function_of(interfaces_, module_ + "::" + qname);
-            if (rf.is_generator) rf.nothrow = !rf.is_abstract;
+            if (rf.suspends()) rf.nothrow = !rf.is_abstract;
         }
 
         // For S5.5's exception edges; without inference S5.5 keeps its own coarse rule.

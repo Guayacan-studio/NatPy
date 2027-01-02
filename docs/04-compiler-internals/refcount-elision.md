@@ -131,7 +131,9 @@ invoked (`(lambda: ...)()`, never bound to a name), (2) bound to a local
 whose every other use is the callee position of a `Call` (never returned,
 stored, passed as an argument, or captured by an escaping closure), or (3)
 the `key=` argument of the builtin `sorted` / `min` / `max` or of `sort` on a
-`list` (a user method named `sort` may keep its key). `map` and `filter` are
+`list` (a user method named `sort` may keep its key). A call of a nested
+`async def` gives a coroutine that holds the closure, so (2) needs every such call
+to be awaited on the spot. `map` and `filter` are
 lazy: the iterator they return keeps the callable, so their closures escape. The
 CFG builder then walks the closure's body in the enclosing block instead of
 emitting `ClosureCapture` reads — role-aware for a `Lambda` (so
@@ -207,8 +209,8 @@ escape), and every read of which is a bare `->`
 dereference (roles `MethodReceiver` / `AttrBase` / `SubscriptBase` / `IterSource`) or an operand of `is` / `is not`
 (`Identity`), which compares the pointer. S6b
 emits `T* c = p.get();` (or `T* c = this;` for `self`) — no handle, no
-counter traffic; every `c->...` read is unchanged. Disabled in generator
-bodies (a borrow into the coroutine frame can dangle after suspension).
+counter traffic; every `c->...` read is unchanged. Disabled in the
+bodies of generators and `async def`s (a borrow into the coroutine frame can dangle after suspension).
 
 When the parameter is *not* reused, Phase 2's `std::move` into the local
 wins instead — equally good.
@@ -561,7 +563,8 @@ NatPy::rt::natpy_index_box_ok<2>(static_cast<int64_t>(__ln_pixels), {INT64_C(0),
 ```
 
 evaluating the index at the `2^K` corners with overflow detection (`natpy_ck`, `loops.h`), proves every index the
-loops can reach in `[0, len)` with no wrap: the wrapping arithmetic the loop computes then equals the exact one. A
+loops can reach in `[0, len)` with no wrap: the wrapping arithmetic the loop computes then equals the exact one, and the
+index's own operations are written as C++'s (`__lb_x[((r - 1) * w + c)]`, [operator-ir.md §4](operator-ir.md#4-what-an-int-can-hold)). A
 loop that never runs reaches no point (true). Up to 8 guards per region, 3 variables per guard. The guards join the
 Phase 3d constants in the region's single test (`region_box_guards`); the copy where they hold reads the guarded
 indexes unchecked, the other copy is the checked loop. A failed guard therefore never raises: the checked copy

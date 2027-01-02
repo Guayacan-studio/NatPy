@@ -333,8 +333,11 @@ End a `match` that must take every value with `case _: assert_never(x)` (`from t
 compile while a value is left. A `list` or `dict` pattern needs a subject typed as one, so test an `object` with
 `isinstance(x, list[int])` first.
 
+`async` / `await` work as in Python, with `asyncio`'s tasks, groups, timeouts, queues and locks
+([async.md](03-semantics/async.md)). `gather` of results of different types gives a tuple.
+
 A subset of the standard library is available: `abc`, `argparse`, `array`,
-`atexit`, `collections`, `copy`, `csv`, `dataclasses`, `datetime`, `enum`,
+`asyncio`, `atexit`, `collections`, `copy`, `csv`, `dataclasses`, `datetime`, `enum`,
 `functools`, `gc`, `html`, `io`, `itertools`, `json`, `logging`, `math`, `os`,
 `pathlib`, `pickle`, `platform`, `random`, `re`, `signal`, `stat`, `string`,
 `struct`, `sys`, `threading`, `time`, `types`, `typing`, `unittest`, `uuid`,
@@ -346,7 +349,8 @@ NatPy libraries can (§4).
 - The builtin `input()` is a compile error, and so is the builtin `open()`: write `from io import open` for
   text files (the usual `open(path, "r", encoding=...)`, usable in a `with`), `io.open_binary(path, "rb")`
   for binary ones, or `pathlib.Path.open()`.
-- `async` / `await` are compile errors.
+- `asyncio` has no sockets, streams, subprocesses or signals, and there is no `except*` and no asynchronous generator
+  expression ([async.md](03-semantics/async.md)).
 - `typing.NamedTuple`, `typing.TypedDict` and `collections.namedtuple`
   (use a frozen `@dataclass`, or a plain `tuple[...]`).
 - `enum.Flag` / `enum.IntFlag`, and enum members that hold objects or tuples

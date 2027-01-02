@@ -431,6 +431,7 @@ struct ConstexprFinalDecl {
     std::string name;
     std::string initializer;  // as the module's own header spells it, naming earlier constants
     std::string text;  // the same without names of this module, for an importer (constexpr_final_var_text)
+    std::optional<int64_t> value;  // of an `int` or a `bool`
 };
 std::vector<ConstexprFinalDecl> constexpr_final_module_decls(
     const natpy::frontend::ModuleOutline& outline, const natpy::sema::ResolvedInterface& iface,

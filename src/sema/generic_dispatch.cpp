@@ -66,6 +66,7 @@ bool converts_from_erased(const TypeId& id, const std::string& param) {
 
 std::optional<std::string> undispatchable(const ResolvedFunction& m, const ClassLookup& lookup) {
     if (m.is_generator) return "it is a generator";
+    if (m.is_async) return "it is an 'async def'";
     for (const ResolvedTypeParam& tp : m.type_params) {
         const ClassInterface* bound = tp.bound.has_value() && !enum_bound_of(tp).has_value() ? lookup(tp.bound->id) : nullptr;
         if (!tp.constraints.empty() || enum_bound_of(tp).has_value() ||

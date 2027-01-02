@@ -171,6 +171,7 @@ NatPy/
 │   │   ├── json.{h,cpp}         #   the JSON reader of the AST dump
 │   │   ├── ast.{h,cpp}          #   thin views over the resulting AST
 │   │   ├── unsupported_syntax.{h,cpp} # rejects syntax NatPy has no lowering for (right after S1)
+│   │   ├── desugar_async.{h,cpp} #  `async def`, `async for` and `async with` in plain terms (async.md §2)
 │   │   ├── desugar_del / desugar_enum_cls / desugar_literal / desugar_method_alias / desugar_tstring / desugar_with / desugar_yield_from.{h,cpp}
 │   │   │                        #   AST-level lowerings of t-strings, `with` and `yield from`
 │   │   ├── canonical_markers.{h,cpp} # compiler decorators and dataclasses.field resolved through the imports
@@ -209,6 +210,7 @@ NatPy/
 │   │   ├── pattern_locals.h # the locals that hold what a pattern reads, for S5.5 to S6
 │   │   ├── conversion_verify.{h,cpp} # every value reaches its slot's type (conversion-ir.md §4)
 │   │   ├── operand_use.{h,cpp}  #   S5.9, what an expression does with its operands (ownership-ir.md)
+│   │   ├── local_ints.{h,cpp}   #   S5.10, what int locals hold where they are read (operator-ir.md §4)
 │   │   ├── ownership_verify.{h,cpp} # moves, borrows and uses agree (ownership-ir.md §7)
 │   │   └── noexcept_inference.{h,cpp} # S5.7 (noexcept-inference.md)
 │   ├── ir/                      # typed IR (S5 output, S6 input)

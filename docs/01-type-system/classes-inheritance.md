@@ -756,7 +756,8 @@ a bound-method value and `super().make()`. A chain of narrowings numbers its slo
 repeats its base's narrow type overrides the same hidden slot. The forwarder is declared in the class and
 defined in the module's `.cpp`, because the narrow class may be declared after the owner in the header and
 the `Ref<Sub>` to `Ref<Base>` (or `NullableRef`) conversion needs both complete; an `X | None` return and an
-interface or ABC base work the same way. A property getter narrows like a method. A generic
+interface or ABC base work the same way. A property getter narrows like a method. So does an `async def`, by what its `await` gives
+([async.md](../03-semantics/async.md) §3). A generic
 base's return type is taken as the subclass instantiates it: over `G[int]`, `def p(self) -> int` narrows a
 `-> T | None`. Scope: non-generic classes,
 instance methods with no `@overload` (generic arguments are covered

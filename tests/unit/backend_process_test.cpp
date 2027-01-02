@@ -1416,14 +1416,24 @@ void test_windows_edges(const fs::path& work) {
     NATPY_CHECK_EQ(executable_path_from_argv0("natpy-nowhere"), (fs::current_path() / "natpy-nowhere").string());
     set_test_env("PATH", path.c_str());
 
-    // cmd reads no response file, so its long command line goes as it is; what cmd makes of one is its own affair.
-    NATPY_CHECK(!contains_text(run_process({"cmd", "/d", "/c", "echo " + std::string(29000, 'x')}).output, ".rsp"));
+    // What cmd makes of a long command line is its own affair, but it may start an interactive shell, which reads its
+    // standard input to the end: the one of this test may never end.
+    const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    const HANDLE no_input =
+        CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    NATPY_REQUIRE(no_input != INVALID_HANDLE_VALUE);
+    SetStdHandle(STD_INPUT_HANDLE, no_input);
+    const ProcessResult shell = run_process({"cmd", "/d", "/c", "echo " + std::string(29000, 'x')});
+    SetStdHandle(STD_INPUT_HANDLE, input);
+    CloseHandle(no_input);
+    NATPY_CHECK(!contains_text(shell.output, ".rsp"));
 
     // A response file that cannot be written: the command line goes as it is, too long for Windows.
     std::vector<fs::path> taken;
     for (int i = 0; i < 64; ++i) {
         taken.push_back(fs::temp_directory_path() /
                         ("natpy_rsp_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(i) + ".rsp"));
+        fs::remove(taken.back());  // what a failed command left, of this process or of an earlier one with its id
         fs::create_directory(taken.back());
     }
     const ProcessResult refused = run_process(child_command("args", {std::string(40000, 'x')}));

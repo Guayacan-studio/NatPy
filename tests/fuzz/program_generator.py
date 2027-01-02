@@ -313,6 +313,70 @@ def run(k: int, f: Callable[[], None]) -> None:
 '''
 
 
+ASYNC_PRELUDE = '''import asyncio
+from collections.abc import AsyncIterator, Awaitable, Coroutine
+from typing import Any
+
+
+class Actx:
+    name: str
+    turns: int
+
+    def __init__(self, name: str, turns: int) -> None:
+        self.name = name
+        self.turns = turns
+
+    async def __aenter__(self) -> str:
+        print("aenter", self.name)
+        await turns(self.turns)
+        return self.name
+
+    async def __aexit__(self, kind: object, value: object, trace: object) -> None:
+        await turns(self.turns)
+        print("aexit", self.name, value is None)
+
+
+async def turns(n: int) -> None:
+    for _ in range(n):
+        await asyncio.sleep(0)
+
+
+async def at_once[T](v: T) -> T:
+    return v
+
+
+async def later[T](n: int, v: T) -> T:
+    await turns(n)
+    return v
+
+
+async def atr[T](k: int, n: int, v: T) -> T:
+    print("atr", k)
+    await turns(n)
+    print("atr", k, v)
+    return v
+
+
+async def waited[T](c: Awaitable[T]) -> T:
+    return await c
+
+
+async def each[T](n: int, xs: Sequence[T]) -> AsyncIterator[T]:
+    for x in xs:
+        await turns(n)
+        yield x
+
+
+async def alone(case: Coroutine[Any, Any, None]) -> None:
+    """Runs `case` and then what it left running, so that nothing is cancelled in the order of a set."""
+    try:
+        await case
+    finally:
+        while len(asyncio.all_tasks()) > 1:
+            await asyncio.sleep(0)
+'''
+
+
 class Generator:
     def __init__(self, seed: int, cases: int) -> None:
         self.r = random.Random(seed)
@@ -322,6 +386,10 @@ class Generator:
         self.producers: list[tuple[str, list[tuple[str, Type, bool, bool]], Type]] = []  # generators, by item type
         self.cases = cases
         self.traces = 0
+        self.asynchronous = self.chance(0.5)  # whether the module uses async at all
+        self.coroutine = False  # inside an `async def`
+        self.coroutines: list[tuple[str, list[tuple[str, Type, bool, bool]], Type]] = []
+        self.streams: list[tuple[str, list[tuple[str, Type, bool, bool]], Type]] = []  # async generators, by item type
         self.enclosed = 0  # > 0 inside a lambda or a comprehension, where a walrus would bind elsewhere
 
     # --- choices ---------------------------------------------------------------------------------------------------
@@ -428,12 +496,70 @@ class Generator:
             return self.r.choice(names)
         if d <= 0:
             return self.leaf(t, env)
+        if self.coroutine and not self.enclosed and t[0] != "fn" and self.chance(0.15):
+            return f"(await {self.awaitable(t, env, d - 1)})"
         r = self.r.random()
         if r < 0.30:
             e = self.generic(t, env, d - 1)
             if e:
                 return e
         return getattr(self, "e_" + t[0])(t, env, d - 1)
+
+    def awaitable(self, t: Type, env: Env, d: int) -> str:
+        """A coroutine that gives a `t`."""
+        found = [f for f in self.coroutines if f[2] == t]
+        if found and self.chance(0.6):
+            return self.call(self.r.choice(found), env, d)
+        r = self.r.randrange(4)
+        if r == 0:
+            return f"at_once({self.expr(t, env, d)})"
+        if r == 1 and self.printable(t):
+            self.traces += 1
+            return f"atr({self.traces}, {self.r.randint(0, 2)}, {self.expr(t, env, d)})"
+        if r == 2 and d > 0:
+            return f"waited({self.awaitable(t, env, d - 1)})"
+        return f"later({self.r.randint(0, 2)}, {self.expr(t, env, d)})"
+
+    def suspending(self, env: Env, d: int) -> list[str]:
+        """The statements only an `async def` may have."""
+        r = self.r.randrange(7)
+        if r == 0 and d > 0:
+            v, inner = self.fresh("n"), env.inner()
+            inner.add(v, STR)
+            return [f"async with Actx({self.expr(STR, env, 1)}, {self.r.randint(0, 2)}) as {v}:",
+                    *self.indent(self.block(inner, d - 1, 2))]
+        if r in (1, 2) and d > 0:
+            t = self.type(1)
+            found = [f for f in self.streams if f[2] == t]
+            items = self.call(self.r.choice(found), env, 1) if found else \
+                f"each({self.r.randint(0, 2)}, {self.expr(lst(t), env, 2)})"
+            self.widen(env)
+            v, inner = self.fresh("i"), env.inner(True)
+            inner.add(v, t, True)
+            return [f"async for {v} in {items}:", *self.indent(self.block(inner, d - 1, 2))]
+        if r == 3:
+            t = self.type(1)
+            v, x = self.fresh("v"), self.fresh("x")
+            items = f"each({self.r.randint(0, 1)}, {self.expr(lst(t), env, 2)})"
+            env.add(v, lst(t), True)
+            return [f"{v} = [{x} async for {x} in {items}]", self.printed(lst(t), v)]
+        if r == 4:  # of one type: a list; of several: a tuple
+            kinds = [self.type(1) for _ in range(2)]
+            names = [self.fresh("v") for _ in kinds]
+            out = [f"{names[0]}, {names[1]} = await asyncio.gather({', '.join(self.awaitable(t, env, 2) for t in kinds)})"]
+            for v, t in zip(names, kinds):
+                env.add(v, t, True)
+                out.append(self.printed(t, v))
+            return out
+        if r == 5:  # cancelled while it waits, or done by then
+            t, v = self.type(1), self.fresh("t")
+            return [f"{v} = asyncio.create_task({self.awaitable(t, env, 1)})", f"await turns({self.r.randint(0, 2)})",
+                    f"print({v}.cancel())", "try:", f"    await {v}", "except asyncio.CancelledError:",
+                    f"    print({v}.cancelled())"]
+        t, task, v = self.type(1), self.fresh("t"), self.fresh("v")
+        out = [f"{task} = asyncio.create_task({self.awaitable(t, env, 2)})", *self.stmt(env, 0), f"{v} = await {task}"]
+        env.add(v, t, True)
+        return [*out, self.printed(t, v)]
 
     def leaf(self, t: Type, env: Env) -> str:
         r, k = self.r, t[0]
@@ -871,6 +997,8 @@ class Generator:
         return "pass"
 
     def stmt(self, env: Env, d: int) -> list[str]:
+        if self.coroutine and not self.enclosed and self.chance(0.2):
+            return self.suspending(env, d)
         if self.chance(0.12) and env.vars:
             return self.rare(env, d)
         r = self.r.randrange(24)
@@ -1395,11 +1523,30 @@ class Generator:
         for p, t, _, _ in params:
             env.add(p, t, self.chance(0.5))
         res = self.type()
-        out = [f"def {name}({', '.join(sig)}) -> {spell(res)}:", f"    print({name!r})"]
+        kind = "async def" if self.coroutine else "def"
+        out = [f"{kind} {name}({', '.join(sig)}) -> {spell(res)}:", f"    print({name!r})"]
         out += self.indent(self.block(env, 1, self.r.randint(1, 3)))
         out += [f"    return {self.s(res, env, 2)}", "", ""]
-        self.functions.append((name, params, res))
+        (self.coroutines if self.coroutine else self.functions).append((name, params, res))
         return out
+
+    def make_stream(self) -> list[str]:
+        """An async generator function."""
+        name, env, params = self.fresh("s"), Env([]), []
+        for _ in range(self.r.randint(0, 2)):
+            params.append((self.fresh("p"), self.type(1), False, False))
+            env.add(params[-1][0], params[-1][1])
+        t = self.type(1)
+        v = self.fresh("i")
+        body = [f"print({name!r})", *self.block(env, 1, 1), f"yield {self.s(t, env, 2)}"]
+        self.widen(env)
+        inner = env.inner(True)
+        inner.add(v, INT, True)
+        body += [f"for {v} in range({self.r.randint(0, 3)}):",
+                 *self.indent([*self.block(inner, 0, 1), f"yield {self.s(t, inner, 2)}"])]
+        sig = ", ".join(f"{p}: {spell(u)}" for p, u, _, _ in params)
+        self.streams.append((name, params, t))
+        return [f"async def {name}({sig}) -> AsyncIterator[{spell(t)}]:", *self.indent(body), "", ""]
 
     def make_producer(self) -> list[str]:
         """A generator function."""
@@ -1424,15 +1571,31 @@ class Generator:
         return [f"def {name}({sig}) -> Iterator[{spell(t)}]:", *self.indent(body), "", ""]
 
     def module(self) -> str:
-        out = [PRELUDE, ""]
+        head, body = PRELUDE.split("\n\n\n", 1)
+        out = [head, ASYNC_PRELUDE if self.asynchronous else "", "", body, ""]
         for i in range(self.r.randint(2, 5)):
             out += self.make_class(i)
         for _ in range(self.r.randint(2, 5)):
             out += self.make_function()
             if self.chance(0.5):
                 out += self.make_producer()
+        concurrent = set()
+        if self.asynchronous:
+            self.coroutine = True
+            for _ in range(self.r.randint(2, 4)):
+                out += self.make_function()
+                if self.chance(0.5):
+                    out += self.make_stream()
+            self.coroutine = False
+            concurrent = {i for i in range(self.cases) if self.chance(0.5)}
         for i in range(self.cases):
             env = Env([])
+            if i in concurrent:
+                self.coroutine = True
+                out += [f"async def case_{i}() -> None:", *self.indent(self.block(env, 2, self.r.randint(3, 7))), "", ""]
+                self.coroutine = False
+                continue
             out += [f"def case_{i}() -> None:", *self.indent(self.block(env, 2, self.r.randint(3, 7))), "", ""]
-        out += ["def __main__() -> int:", *(f"    run({i}, case_{i})" for i in range(self.cases)), "    return 0", ""]
+        out += ["def __main__() -> int:", *(f"    run({i}, {f'lambda: asyncio.run(alone(case_{i}()))' if i in concurrent else f'case_{i}'})"
+                                              for i in range(self.cases)), "    return 0", ""]
         return "\n".join(out)

@@ -20,6 +20,10 @@ std::string blank_all_but_code(const std::string& code);
 // read the outer lambda's locals (an evaluation-order lambda in a comprehension's element reading its loop variable).
 std::string strip_capture_default(std::string text);
 
+// Whether `text` has a `co_await` where C++ takes none, in the body of a lambda that is no coroutine, or among the values of
+// a braced list, where MSVC's compiler crashes if they have destructors.
+bool awaits_out_of_place(const std::string& text);
+
 // Rewrites every use of `this` in `text`, a rendered closure body, to go through `handle`, a captured `Ref` to the
 // same object. Returns whether there was one.
 bool retarget_this(std::string& text, const std::string& handle);

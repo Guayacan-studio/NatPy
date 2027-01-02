@@ -1,7 +1,9 @@
 #include "type_mapping.h"
 
+#include "coroutine_bodies.h"
 #include "cpp_text.h"
 #include "int_range.h"
+#include "../frontend/desugar_async.h"
 
 #include <algorithm>
 
@@ -42,6 +44,17 @@ std::pair<std::string, std::string> class_public_name(const std::string& module,
     if (module == "builtins") {
         auto it = kPublicNames.find(name);
         if (it != kPublicNames.end()) return it->second;
+    }
+    static const std::map<std::string, std::pair<std::string, std::string>> kAsyncNames = {
+        {"_Coroutine", {"coroutine", "builtins"}},
+        {"_AsyncGenerator", {"async_generator", "builtins"}},
+        {"BaseExceptionGroup", {"BaseExceptionGroup", "builtins"}},
+        {"ExceptionGroup", {"ExceptionGroup", "builtins"}},
+        {"StopAsyncIteration", {"StopAsyncIteration", "builtins"}},
+        {"CancelledError", {"CancelledError", "asyncio.exceptions"}},
+    };
+    if (module == natpy::frontend::kAsyncModule) {
+        if (const auto it = kAsyncNames.find(name); it != kAsyncNames.end()) return it->second;
     }
     return {name, module};
 }
@@ -506,6 +519,7 @@ std::string cpp_storage_type(const ResolvedType& type, const std::string& curren
     // A value whose only type is `None` (`x = None` with nothing else assigned, `None or None`) is
     // held as an always-null `object | None`: that is what it prints, compares and boxes as.
     if (type.is_none_marker) return "NatPy::rt::NullableRef<NatPy::rt::object>";
+    if (is_core_type(type.id, natpy::sema::kCoroStartType)) return "NatPy::rt::CoroStart";
     if (std::optional<ResolvedType> erased = erase_enum_resolved_type(type, ctx)) {
         return cpp_storage_type(*erased, current_module, ctx);
     }
@@ -615,6 +629,7 @@ std::string cpp_param_type(const ResolvedType& type, const std::string& current_
         return cpp_param_type(*erased, current_module, ctx);
     }
     if (type.is_type_param) return cpp_storage_type(type, current_module, ctx);  // see cpp_storage_type's matching comment
+    if (is_core_type(type.id, natpy::sema::kCoroStartType)) return cpp_storage_type(type, current_module, ctx);
     // A numeric scalar and a pointer, the types of the `cython` module itself, pass by value.
     if (type.is_native_cpp && (!native_scalar_cpp_type(type).empty() || type.id.module == "cython")) {
         return cpp_storage_type(type, current_module, ctx);
@@ -1045,14 +1060,6 @@ std::optional<int64_t> exact(const char* op, int64_t l, int64_t r) {
     return v.has_value() ? std::optional<int64_t>(v->lo) : std::nullopt;
 }
 
-// `base ** exp`, or nullopt when it leaves int64_t, as any base but 0, 1 and -1 does within 63 steps.
-std::optional<int64_t> exact_power(int64_t base, int64_t exp) {
-    if (exp > 2 && base >= -1 && base <= 1) exp = 2 - exp % 2;
-    std::optional<int64_t> result = 1;
-    for (; exp > 0 && result.has_value(); --exp) result = exact("Mult", *result, base);
-    return result;
-}
-
 std::optional<int64_t> int_binop(const std::string& op, int64_t l, int64_t r) {
     if (op == "Add" || op == "Sub" || op == "Mult") return exact(op.c_str(), l, r);
     if (op == "BitOr") return l | r;
@@ -1208,13 +1215,14 @@ std::vector<ConstexprFinalDecl> constexpr_final_module_decls(
             const std::optional<ConstValue> v = constant_value(*value, fold);
             if (!v.has_value()) continue;
             auto [in_header, text] = both([&] { return render_constexpr_initializer(*value, fold); });
-            decls.push_back({name, std::move(in_header), std::move(text)});
+            decls.push_back({name, std::move(in_header), std::move(text),
+                             type.id.name == "float" ? std::nullopt : std::optional(v->i)});
             fold.values.emplace(name, type.id.name == "float" ? ConstValue::of_float(v->as_double())
                                       : type.id.name == "int" ? ConstValue::of_int(v->i)
                                                               : *v);
         } else if (is_constexpr_tuple_final_type(type) && is_constexpr_tuple_initializer(*value, type.id, fold)) {
             auto [in_header, text] = both([&] { return render_constexpr_tuple_initializer(*value, type.id, fold); });
-            decls.push_back({name, std::move(in_header), std::move(text)});
+            decls.push_back({name, std::move(in_header), std::move(text), std::nullopt});
         }
     }
     return decls;
@@ -1264,6 +1272,7 @@ std::vector<const natpy::sema::ResolvedParam*> collect_keyword_only_params(
 }
 
 std::string kwonly_struct_name(const std::string& function_or_method_name) {
+    if (is_coroutine_body_name(function_or_method_name)) return kwonly_struct_name(without_coro_prefix(function_or_method_name));
     return function_or_method_name + "__KwOnly";
 }
 
