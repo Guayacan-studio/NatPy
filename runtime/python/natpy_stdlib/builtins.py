@@ -680,22 +680,32 @@ class str(_Sequence[str], _PathLike):
     }
     """)
 
-    # The one string of one byte `value`, made with all the others the first time any is asked for. Defined in this module's
-    # .cpp, so that a process has one table however many images it has; never destroyed, as a literal is not.
+    # A shared string of one byte `value`. Each thread takes them from one of a few tables, in turn: threads that share a
+    # string write to its count, or to its collector state, and would wait for each other's cache lines. A table is made the
+    # first time a thread needs it, and never destroyed, as a literal is not. Defined in this module's .cpp, so that a
+    # process has the same tables however many images it has.
     @staticmethod
     @__noexcept__
     def _natpy_byte(value: int) -> str:
         __emit_cpp__("""
-        static const auto* const table = [] {
-            auto* made = new std::vector<NatPy::rt::Ref<str>>();
-            made->reserve(256);
-            for (int c = 0; c < 256; ++c) {
-                NatPy::rt::StringStorage text(std::string(1, static_cast<char>(c)), 1);
-                made->push_back(NatPy::rt::natpy_make_ref<str>(std::move(text)));
-            }
-            return made;
-        }();
-        return (*table)[static_cast<size_t>(value)];
+        static std::array<std::once_flag, 16> made;
+        static constinit std::array<const std::vector<NatPy::rt::Ref<str>>*, 16> tables{};
+        static constinit std::atomic<size_t> threads{0};
+        static constinit thread_local const NatPy::rt::Ref<str>* mine = nullptr;
+        if (mine == nullptr) [[unlikely]] {
+            const size_t at = threads.fetch_add(1, std::memory_order_relaxed) % tables.size();
+            std::call_once(made[at], [at] {
+                auto* table = new std::vector<NatPy::rt::Ref<str>>();
+                table->reserve(256);
+                for (int c = 0; c < 256; ++c) {
+                    NatPy::rt::StringStorage text(std::string(1, static_cast<char>(c)), 1);
+                    table->push_back(NatPy::rt::natpy_make_ref<str>(std::move(text)));
+                }
+                tables[at] = table;
+            });
+            mine = tables[at]->data();
+        }
+        return mine[value];
         """)
 
     @__noexcept__

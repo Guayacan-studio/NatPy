@@ -225,10 +225,11 @@ trade-off, so it is worth stating precisely:
   (the 255/256-codepoint boundary, stride boundaries, invalid and truncated UTF-8, concurrent first
   access).
 - **A string of one byte is shared.** `s[i]`, `for c in s` (and every other iteration of a string), a slice or a piece of a
-  `split`, `strip` or `partition` that comes to one byte, `chr(n)` and `str(n)` of a one-digit `int` give the same object
-  each time, as in CPython (`str::natpy_character`). The 256 of them are made together the first time one is asked for, and
-  never destroyed (`str::_natpy_byte`, defined once, in `builtins`' own `.cpp`). Programs must not rely on it: the identity
-  of equal strings is unspecified. With `--no-gc`, threads that share a character share its reference count too.
+  `split`, `strip` or `partition` that comes to one byte, `chr(n)` and `str(n)` of a one-digit `int` give the thread
+  the same object each time (`str::natpy_character`). The 256 of them are made together the first time a thread asks for one,
+  and never destroyed (`str::_natpy_byte`, defined once, in `builtins`' own `.cpp`). There are up to 16 tables, which threads
+  take in turn: threads that shared a string would contend for its reference count. Programs must not rely on any of it: the
+  identity of equal strings is unspecified.
 - Methods written over slices (`find`, `rfind`, `count`, `replace`, ...) are O(n * m) by
   construction -- one slice per candidate position -- whatever the encoding; prefer
   `in`/`split`/`startswith` where they fit.
