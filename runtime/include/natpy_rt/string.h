@@ -264,6 +264,9 @@ public:
     explicit StringStorage(StaticStr s) : data_(s.bytes, s.nbytes), ncodepoints_(s.ncodepoints) {}
     StringStorage(const StringStorage& other)
         : object(), data_(other.data_), ncodepoints_(other.ncodepoints_) {}
+    // Takes the bytes of a string that was only built to make this one; `other` is left empty.
+    StringStorage(StringStorage&& other) noexcept
+        : object(), data_(std::move(other.data_)), ncodepoints_(std::exchange(other.ncodepoints_, 0)) {}
     StringStorage& operator=(const StringStorage&) = delete;
     ~StringStorage() { delete offsets_.load(std::memory_order_relaxed); }
 
