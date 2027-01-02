@@ -1,14 +1,19 @@
 // What a fused `min`/`max`/`join` over a comprehension accumulates into (control-flow.md §4a): the loop feeds
-// each element here instead of storing it in a list first.
+// each element here instead of storing it in a list first. And the builtins that fold a `list`, with no iterator.
 #pragma once
 
+#include <cstddef>
 #include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
+#include "collections.h"
+#include "dunder_concepts.h"
 #include "exceptions.h"
+#include "numeric.h"
 #include "object.h"
 #include "string.h"
 
@@ -78,5 +83,100 @@ private:
     size_t points_ = 0;
     bool empty_ = true;
 };
+
+// --- `sum`, `min`, `max`, `any` and `all` of a `list` ---
+//
+// Numbers and strings are read where they lie, since nothing that folds them runs code of the program's. A `__lt__`,
+// a `__bool__` or a key may change the list: its other items are read live, by index, as the list's iterator does.
+// `given` is a `List`.
+
+template <typename T>
+inline constexpr bool natpy_folds_in_place_v = std::is_arithmetic_v<T> || std::is_same_v<T, Ref<builtins::str>>;
+
+template <typename List, typename P>
+typename List::natpy_item natpy_list_sum(P* given, typename List::natpy_item total) {
+    const List& items = *natpy_unchecked_cast<List>(given);
+    const auto at = items.natpy_cbegin();
+    const size_t n = items.len();
+    for (size_t i = 0; i < n; ++i) total = natpy_arith_add(total, at[i]);
+    return total;
+}
+
+// `candidate` is to be kept instead of `best`, the first of its equals: it is greater (`Most`) or less.
+template <bool Most, typename T>
+bool natpy_better(const T& candidate, const T& best) {
+    if constexpr (Most) return natpy_less(best, candidate);
+    else return natpy_less(candidate, best);
+}
+
+// The greatest (`Most`) or least item of a list that has one.
+template <bool Most, typename List, typename P>
+typename List::natpy_item natpy_list_best(P* given) {
+    using T = typename List::natpy_item;
+    const List& items = *natpy_unchecked_cast<List>(given);
+    if constexpr (std::is_arithmetic_v<T>) {
+        const auto at = items.natpy_cbegin();
+        const size_t n = items.len();
+        T best = at[0];
+        for (size_t i = 1; i < n; ++i) {
+            const T item = at[i];
+            if (natpy_better<Most>(item, best)) best = item;
+        }
+        return best;
+    } else if constexpr (natpy_folds_in_place_v<T>) {
+        const T* const at = &*items.natpy_cbegin();
+        const T* best = at;
+        for (const T* item = at + 1; item != at + items.len(); ++item) {
+            if (natpy_better<Most>(*item, *best)) best = item;
+        }
+        return *best;
+    } else {
+        T best = items.natpy_item_at(0);
+        for (size_t i = 1; i < items.len(); ++i) {
+            T item = items.natpy_item_at(i);
+            if (natpy_better<Most>(item, best)) best = std::move(item);
+        }
+        return best;
+    }
+}
+
+// The same by what `key` gives for each item, called once for each, in order.
+template <bool Most, typename List, typename U, typename P, typename Key>
+typename List::natpy_item natpy_list_best_by(P* given, const Key& key) {
+    using T = typename List::natpy_item;
+    const List& items = *natpy_unchecked_cast<List>(given);
+    T best = items.natpy_item_at(0);
+    U best_key = key(best);
+    for (size_t i = 1; i < items.len(); ++i) {
+        T item = items.natpy_item_at(i);
+        U item_key = key(item);
+        if (natpy_better<Most>(item_key, best_key)) {
+            best = std::move(item);
+            best_key = std::move(item_key);
+        }
+    }
+    return best;
+}
+
+// Whether the truth of some item is `Truth`.
+template <bool Truth, typename List, typename P>
+bool natpy_list_has(P* given) {
+    using T = typename List::natpy_item;
+    const List& items = *natpy_unchecked_cast<List>(given);
+    if constexpr (natpy_folds_in_place_v<T>) {
+        const auto at = items.natpy_cbegin();
+        const size_t n = items.len();
+        for (size_t i = 0; i < n; ++i) {
+            const T& item = at[i];
+            if (natpy_truthy(item) == Truth) return true;
+        }
+    } else {
+        for (size_t i = 0; i < items.len(); ++i) {
+            const T item = items.natpy_item_at(i);
+            if (natpy_truthy(item) == Truth) return true;
+        }
+    }
+    return false;
+}
 
 }  // namespace NatPy::rt

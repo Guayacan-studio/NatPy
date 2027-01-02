@@ -5650,17 +5650,20 @@ def filter[T](fn: Callable[[T], bool], items: _Iterable[T]) -> _Iterable[T]:
 
 
 def sum[T: (int, float)](items: _Iterable[T], start: T = 0) -> T:
+    if isinstance(items, list[T]):
+        return __emit_cpp__[T]("NatPy::rt::natpy_list_sum<list<T>>(items.get(), start)")
     total: T = start
-    if isinstance(items, list[T]):  # no virtual call per element
-        for y in items:
-            total = total + y
-        return total
     for x in items:
         total = total + x
     return total
 
 
 def min[T, U = int](items: _Iterable[T], key: Callable[[T], U] | None = None, default: T | None = None) -> T:
+    if isinstance(items, list[T]) and len(items) > 0:
+        if key is None:
+            return __emit_cpp__[T]("NatPy::rt::natpy_list_best<false, list<T>>(items.get())")
+        return __emit_cpp__[T]("NatPy::rt::natpy_list_best_by<false, list<T>, U>(items.get(), *key)")
+
     it: _Iterator[T] = items.__iter__()
     if not it.__next__():
         if default is None:
@@ -5689,6 +5692,11 @@ def min[T, U = int](items: _Iterable[T], key: Callable[[T], U] | None = None, de
 
 
 def max[T, U = int](items: _Iterable[T], key: Callable[[T], U] | None = None, default: T | None = None) -> T:
+    if isinstance(items, list[T]) and len(items) > 0:
+        if key is None:
+            return __emit_cpp__[T]("NatPy::rt::natpy_list_best<true, list<T>>(items.get())")
+        return __emit_cpp__[T]("NatPy::rt::natpy_list_best_by<true, list<T>, U>(items.get(), *key)")
+
     it: _Iterator[T] = items.__iter__()
     if not it.__next__():
         if default is None:
@@ -5717,6 +5725,8 @@ def max[T, U = int](items: _Iterable[T], key: Callable[[T], U] | None = None, de
 
 
 def any[T](items: _Iterable[T]) -> bool:
+    if isinstance(items, list[T]):
+        return __emit_cpp__[bool]("NatPy::rt::natpy_list_has<true, list<T>>(items.get())")
     for x in items:
         if x:
             return True
@@ -5724,6 +5734,8 @@ def any[T](items: _Iterable[T]) -> bool:
 
 
 def all[T](items: _Iterable[T]) -> bool:
+    if isinstance(items, list[T]):
+        return __emit_cpp__[bool]("!NatPy::rt::natpy_list_has<false, list<T>>(items.get())")
     for x in items:
         if not x:
             return False

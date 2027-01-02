@@ -173,13 +173,10 @@ Behavioral notes:
   §8). A key that is `None` only at run time cannot be seen statically: the
   sort then raises CPython's `TypeError` itself, and only once it holds two
   elements to compare (`NatpyPythonOrderable`, collections.h).
-- **`sum` is `Sequence[int] -> int` only**, not generic over `T`: there is no
-  generic "T's zero" mechanism in this compiler for CPython's `sum([]) == 0`
-  (no numeric type-parameter bound, no `T()` default-construction
-  convention); there is no way to synthesize one for a value-typed `T` via
-  this module's own `cast`/`natpy_unbox<T>` special form (`natpy_unbox<T>` takes a
-  `Ref<object>`, not a raw numeric literal) — see `builtins.py`'s own header
-  comment for the full trace.
+- **`sum` is over `int`s or `float`s**, its constraint set; `sum([])` is that type's zero.
+- **A `list` is read without an iterator** by `sum`, `min`, `max`, `any` and `all`. Numbers and strings are read where they lie. The
+  items of any other list are read by index, and its length again before each one, so a `__lt__`, a `__bool__` or a `key`
+  that changes the list has the effect it has in CPython (`natpy_rt/fold.h`).
 - **`any`/`all` take any iterable** and test each element's Python
   truthiness (`natpy_truthy`, which a type-parameter operand of `if`/`not`
   always routes through): `all(["a", ""])` is `False`.
@@ -278,7 +275,8 @@ backing these functions' iteration: `Iterable[T]`/
 `Sized`/`Mapping[K, V]` are themselves ordinary compiled classes declared in
 `natpy_stdlib/builtins.py` (§abc hierarchy near the top of that file), and
 every function in §3 above just writes a plain `for x in items:` (or, for
-`min`/`max`/`iter`/`reversed`, calls `items.__iter__()` directly) — dispatched
+`min`/`max`/`iter`/`reversed`, calls `items.__iter__()` directly), after the branch
+for a `list` in the five that fold — dispatched
 through the general `Iterable[T]`/`Iterator[T]` protocol (control-flow.md §1),
 the same mechanism any user-defined `Iterable[T]` implementer gets, not a
 container-specific fast path.
