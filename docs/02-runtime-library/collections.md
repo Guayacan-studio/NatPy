@@ -482,6 +482,20 @@ in `builtins.py`.
 (`natpy_add_list`). `list(xs)` takes the storage instead when `xs` is the list's only handle -- a temporary, or a local at
 its last use -- as `tuple(xs)` does ([tuple.md](tuple.md) §6), so `sorted([...])` and `list(sorted(xs))` copy no items.
 
+## 4b. Sorting
+
+`list.sort` and `sorted` are stable, `reverse=True` included: equal items keep their order. What they run of the
+program's, they run as CPython does (`natpy_sort_items`, `natpy_sort_items_by_key`, `collections.h`):
+
+- `key` is called once per item, in order, before any comparison. If it raises, the list is unchanged. The keys wait in a
+  list of their own, which keeps them alive.
+- Only positions move while a `__lt__` may run, and the items once at the end: if a `__lt__` raises, every item is where
+  it was (CPython leaves them in some order).
+- A `key` or `__lt__` that reads the list finds it empty. One that puts something in it makes the sort raise
+  `ValueError("list modified during sort")` at its end; the list then holds its own items, sorted.
+
+How many comparisons run, and of which items, is unspecified in both.
+
 ## 5. Iteration (`for x in list:`)
 
 To make a `list[T]` work with C++ range-based `for`, the runtime library

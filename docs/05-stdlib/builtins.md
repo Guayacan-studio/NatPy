@@ -159,18 +159,9 @@ Behavioral notes:
   `U = int` is used instead (an
   arbitrary placeholder that trivially satisfies `<`; the `key=None` branch
   never actually touches a `U` value at that instantiation, but the
-  branch's `U`-typed code still has to compile). Internally, `sorted`
-  computes each element's key once up front into a parallel `list[U]`
-  (CPython's own one-`key()`-call-per-element approach, not one per
-  comparison) and runs the same stable insertion sort over both lists in
-  lockstep; `reverse=True` flips the shift condition's operand order rather
-  than reversing the finished ascending list, preserving CPython's
-  stability guarantee (equal-key elements keep their original relative
-  order) in both directions. See `builtins.py`'s own `sorted` body comment
-  for the full trace, including why the guard-clause `if key is None: ...
-  return` shape (rather than `if key is not None: ... else: ...`) is
-  required — this compiler's `if`/`else` narrowing only narrows a no-`else`
-  body that always exits, not an `else` branch (nullability.md §4).
+  branch's `U`-typed code still has to compile). `sorted` copies the
+  items into a list and sorts that ([collections.md §4b](../02-runtime-library/collections.md)): the key is called once
+  per item, in order, before any comparison.
 - **What `sorted`/`list.sort` compare must have a `<`.** With no key (or
   `key=None`) they compare the elements; with one, the key's results only, so
   a `@value_type` record with no ordering sorts fine by a field

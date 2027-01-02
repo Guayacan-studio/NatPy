@@ -2312,38 +2312,12 @@ class list[T](_MutableSequence[T]):
         return __emit_cpp__[int]("NatPy::rt::natpy_scan_count<T>(this, value)")
 
     def sort[U = T](self, *, key: Callable[[T], U] | None = None, reverse: bool = False) -> None:
-        # `reverse=True` keeps equal elements in their original order (CPython's reverse, sort, reverse): a stable
-        # sort under the swapped comparison does exactly that. Each branch compiles only for an orderable element
-        # (key) type: the checker rejects the others where it can see them, and a sort that cannot order its
-        # elements raises CPython's TypeError once it has two of them to compare (NatpyPythonOrderable).
-        __emit_cpp__("""
-        if (key) {
-            if constexpr (NatPy::rt::NatpyPythonOrderable<U>) {
-                NatPy::rt::PythonLessWithKey<std::function<U(T)>> less(std::move(*key));
-                if (reverse) {
-                    std::stable_sort(this->_storage.begin(), this->_storage.end(),
-                        [&less](const T& x, const T& y) { return less(y, x); });
-                } else {
-                    std::stable_sort(this->_storage.begin(), this->_storage.end(),
-                        [&less](const T& x, const T& y) { return less(x, y); });
-                }
-            } else if (this->_storage.size() > 1) {
-                NatPy::rt::natpy_throw_unorderable<U>();
-            }
-        } else {
-            if constexpr (NatPy::rt::NatpyPythonOrderable<T>) {
-                if (reverse) {
-                    std::stable_sort(this->_storage.begin(), this->_storage.end(),
-                        [](const T& x, const T& y) { return NatPy::rt::PythonLess{}(y, x); });
-                } else {
-                    std::stable_sort(this->_storage.begin(), this->_storage.end(),
-                        [](const T& x, const T& y) { return NatPy::rt::PythonLess{}(x, y); });
-                }
-            } else if (this->_storage.size() > 1) {
-                NatPy::rt::natpy_throw_unorderable<T>();
-            }
-        }
-        """)
+        # An element or key type with no `<` compiles, for the checker rejects it only where it can see it: such a sort
+        # raises CPython's TypeError once it has two of them to compare.
+        if key is None:
+            __emit_cpp__("NatPy::rt::natpy_sort_items(this->_storage, reverse);")
+        else:
+            __emit_cpp__("NatPy::rt::natpy_sort_items_by_key<U>(this->_storage, *key, reverse);")
 
     @__noexcept__
     def __iter__(self) -> _Iterator[T]:

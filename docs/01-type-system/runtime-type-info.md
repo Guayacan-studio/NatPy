@@ -409,7 +409,7 @@ wraps a `std::function` and records the value's `NatpyCallableIdentity` when it 
 
 `PythonEquator` and `PythonHasher` compare and hash that identity (operators-dunders.md §9), and
 `atexit.unregister` removes by it. A variance conversion between two `Function`s keeps it. A runtime API that still
-takes a `std::function` (threading, `PythonLessWithKey`) accepts a `Function` through `std::function`'s converting
+takes a `std::function` (threading) accepts a `Function` through `std::function`'s converting
 constructor, which drops the identity it does not need.
 
 ## 9. Across images

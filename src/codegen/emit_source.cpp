@@ -10826,18 +10826,6 @@ private:
         }
         std::string list_t = qualified_generic_class_name("list", ctx_) + "<" + elem_cpp + ">";
         if (node.annotations.enum_class_builtin_call == TypedAnnotations::EnumClassBuiltinCall::Sorted) {
-            // Deliberately NOT built as materialize-into-`list[T]`-then-`->sort(...)`, unlike
-            // List/Reversed just below: `list[T].sort`'s compiled body (natpy_stdlib/builtins.py)
-            // is a runtime `if (key) {...} else {std::stable_sort(..., PythonLess{})}` -- BOTH
-            // branches get instantiated (and so must compile) regardless of which one actually
-            // runs, so it requires `T` to support the *default* comparator even when a key is
-            // always given and makes that branch dead code. Every enum's compiled struct EXCEPT
-            // IntEnum's own has no such default `<` (confirmed with a real build: even
-            // `enum_class_iteration__Shade`, a StrEnum, fails to compile through `list[T].sort()`
-            // this way) -- so this call shape sorts directly instead, via `std::stable_sort` +
-            // `NatPy::rt::PythonLessWithKey` (the exact comparator `list[T].sort`'s own `if (key)`
-            // branch already uses), which only ever needs the KEY's result type to be comparable,
-            // never `T` itself.
             size_t next_child = 1;
             std::string key_lambda;
             std::string key_ret_cpp;
@@ -10859,27 +10847,22 @@ private:
                         ? required(key_node.children.back().type, "type of a sort key")
                         : classify_nested_type_id(required(key_node.type, "type of a sort key").id.args.back(), ctx_);
                 key_ret_cpp = storage_of(ret);
-            } else {
-                // The members' own `<`. A plain Enum has none in Python, whose sorted() raises TypeError; S5 accepts it.
-                key_lambda = "[](const " + elem_cpp + "& __e) { return __e; }";
-                key_ret_cpp = elem_cpp;
             }
-            std::string fn_t = "NatPy::rt::Function<" + key_ret_cpp + "(" + elem_cpp + ")>";
-            std::string reverse_text =
-                node.annotations.enum_class_sorted_has_reverse ? emit_expr(node.children[next_child++]) : "";
-            std::ostringstream out;
-            out << "[&] { " << "std::array<" << elem_cpp << ", "
-                << members.size() << "> __natpy_enum_members = {" << enum_members_text(*eci);
-            out << "}; std::stable_sort(__natpy_enum_members.begin(), __natpy_enum_members.end(), "
-                << "NatPy::rt::PythonLessWithKey<" << fn_t << ">(" << fn_t << "(" << key_lambda << ")));";
-            if (node.annotations.enum_class_sorted_has_reverse) {
-                out << " if (" << reverse_text << ") { std::reverse(__natpy_enum_members.begin(), "
-                    << "__natpy_enum_members.end()); }";
-            }
-            out << " auto __natpy_enum_list = NatPy::rt::natpy_make_ref<" << list_t << ">(); "
-                << "for (const auto& __e : __natpy_enum_members) { __natpy_enum_list->append(__e); } "
-                << "return __natpy_enum_list; }()";
-            return out.str();
+            // The members' own `<` without a key. A plain Enum has none in Python, whose sorted() raises TypeError; S5
+            // accepts it.
+            const bool has_key = node.annotations.enum_class_sorted_has_key;
+            const std::string reverse_text =
+                node.annotations.enum_class_sorted_has_reverse ? emit_expr(node.children[next_child]) : "false";
+            const std::string members_list =
+                "NatPy::rt::natpy_display<" + list_t + ">({" + enum_members_text(*eci) + "})";
+            const std::string sorted = qualified_generic_class_name("sorted", ctx_) + "<" + elem_cpp;
+            if (!has_key) return sorted + ">(" + members_list + ", {}, " + reverse_text + ")";
+            const std::string key_text =
+                "NatPy::rt::Function<" + key_ret_cpp + "(" + elem_cpp + ")>(" + key_lambda + ")";
+            const std::string call = sorted + ", " + key_ret_cpp + ">(" + members_list + ", ";
+            if (!node.annotations.enum_class_sorted_has_reverse) return call + key_text + ")";
+            // The key is evaluated before the direction, which C++ leaves open for two arguments.
+            return "[&] { const auto __key = " + key_text + "; return " + call + "__key, " + reverse_text + "); }()";
         }
         bool reverse_order = node.annotations.enum_class_builtin_call == TypedAnnotations::EnumClassBuiltinCall::Reversed;
         std::ostringstream out;
