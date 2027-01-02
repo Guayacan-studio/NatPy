@@ -424,7 +424,8 @@ C++ has no exponentiation operator; `**` and `pow()` lower to runtime helpers
   negative exponent: when it is a negative int *literal* (`2 ** -1`,
   `10 ** -3`) the expression is a `float`, as in CPython and mypy; a negative
   exponent that only shows up at run time raises `ValueError`, since an
-  `int`-typed expression cannot hold CPython's float result.
+  `int`-typed expression cannot hold CPython's float result. A literal exponent
+  of 2 or 3 is one or two checked multiplications (`natpy_int_power`).
 - **A `float` operand** follows `math.pow`'s error rules (`natpy_float_pow`):
   `0.0 ** -1.0` raises `ZeroDivisionError`, a finite overflow raises
   `OverflowError`, and a negative base under a fractional exponent raises
@@ -439,6 +440,7 @@ C++ has no exponentiation operator; `**` and `pow()` lower to runtime helpers
 | User source | Transpiled C++ |
 |---|---|
 | `a ** b` (both `int`) | `NatPy::rt::natpy_int_pow(a, b)` |
+| `a ** 2`, `a ** 3` (`a: int`) | `NatPy::rt::natpy_int_power<2>(a)`, `natpy_int_power<3>(a)` |
 | `a ** -3` (`a: int`) | `NatPy::rt::natpy_float_pow(a, -3)` |
 | `a ** b` (either `float`) | `NatPy::rt::natpy_float_pow(a, b)` |
 | `pow(a, b, m)` | `NatPy::rt::natpy_int_pow_mod(a, b, m)` |

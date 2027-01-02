@@ -164,7 +164,7 @@ excluded from the language.
 | `a / b`  (float division) | `NatPy::rt::natpy_truediv(static_cast<double>(a), static_cast<double>(b))` | `double` |
 | `a // b` (floor division) | `NatPy::rt::natpy_ifloordiv(a, b)` / `natpy_ffloordiv(a, b)` (either `float`) | `int64_t` / `double` |
 | `a % b` (floor-based modulo) | `NatPy::rt::natpy_imod(a, b)` / `natpy_fmod(a, b)` (either `float`) | `int64_t` / `double` |
-| `a ** b` | `NatPy::rt::natpy_int_pow(a, b)` / `natpy_float_pow(a, b)` (either `float`) | `int64_t` / `double` |
+| `a ** b` | `NatPy::rt::natpy_int_pow(a, b)` (`natpy_int_power<2>(a)` for `a ** 2`, and for 3) / `natpy_float_pow(a, b)` (either `float`) | `int64_t` / `double` |
 | `a + b`, `a - b`, `a * b`, `-a` (all `int`) | `a + b`, ... where what the operands can hold bounds the result to 64 bits ([operator-ir.md §4](../04-compiler-internals/operator-ir.md#4-what-an-int-can-hold)), else `NatPy::rt::natpy_iadd(a, b)`, `natpy_isub`, `natpy_imul`, `natpy_ineg`: wrap past 64 bits, never undefined behavior | `int64_t` |
 | the same on `float` | `a + b`, `a - b`, `a * b`, `-a` | `double` |
 | `divmod(a, b)` (both `int`) | `NatPy::rt::natpy_idivmod(a, b)` | `std::tuple<int64_t, int64_t>` |

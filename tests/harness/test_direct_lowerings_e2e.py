@@ -4,7 +4,8 @@
 Emits C++ (`-c`) for fixtures that the harness also runs against CPython on both backends, and asserts:
 
   - `for b in data` over a `bytes` or a `bytearray` runs over its storage, with no iterator (control-flow.md §1);
-  - a list display that a loop, an unpacking or a fold uses up is an array, and none of them makes a list (§4a).
+  - a list display that a loop, an unpacking or a fold uses up is an array, and none of them makes a list (§4a);
+  - `x ** 2` and `x ** 3` are multiplications (operators-dunders.md §5a).
 """
 from __future__ import annotations
 
@@ -73,6 +74,10 @@ def main() -> int:
     want("& pet : std::array<" in body or "__e : std::array<" in body, "objects are read where they lie", body)
     body = fn(cpp, "test_folds")
     want("natpy_sum_of(" in body and "natpy_best_of<true>(" in body and "natpy_one_is<" in body, "folds of arrays", body)
+
+    cpp = emit("int_powers")
+    want("natpy_int_power<2>(" in fn(cpp, "square") and "natpy_int_power<3>(" in fn(cpp, "cube") and
+         "natpy_int_pow(" in fn(cpp, "power"), "only a literal 2 or 3 is unrolled", fn(cpp, "square"))
 
     for f in failures:
         print("FAIL:", f)

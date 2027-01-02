@@ -8416,6 +8416,9 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
                     return "(NatPy::rt::natpy_py_int_shift{static_cast<int64_t>(" + lhs + ")} " + binop_symbol(op) + " " +
                            rhs + ")";
                 }
+                if (const std::optional<int64_t> exp = literal_int_index(*r.ast); op == "Pow" && (exp == 2 || exp == 3)) {
+                    return "NatPy::rt::natpy_int_power<" + std::to_string(*exp) + ">(static_cast<int64_t>(" + lhs + "))";
+                }
                 if (op == "Pow") return call("int_pow", "static_cast<int64_t>(" + lhs + ")", "static_cast<int64_t>(" + rhs + ")");
                 return call("i" + name(), plain_int_literal(lhs), plain_int_literal(rhs));
             }
