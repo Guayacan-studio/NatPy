@@ -85,7 +85,8 @@ def main() -> int:
              f"{lst}->getitem(" not in body and f"{lst}->setitem(" not in body,
              f"{name}: `{lst}` is read once after its binding and indexed through it", body)
     rc = fn(cpp_on, "rotate_and_count")
-    want("__lb_count" not in rc, "rotate_and_count: `count` goes to a call and is not hoisted", rc)
+    want("\n    const auto __lb_count" not in rc and "\n        const auto __lb_count = count->begin();" in rc,
+         "rotate_and_count: `count` goes to a call, so only the loop that updates it hoists it", rc)
     wr = fn(cpp_on, "wraps_and_raises")
     want("natpy_normalize_and_check_index" in wr and "__lb_out" not in wr,
          "wraps_and_raises: indexes stay normalized and checked; the appended `out` is not hoisted", wr)

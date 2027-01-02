@@ -590,9 +590,9 @@ struct LoopBodyScan {
     // subclass with a `__del__`, unless `fresh` says the store releases nothing inside the loop (a local declared
     // afresh there from an element its list keeps alive, a cursor copy into a deferred-ownership local).
     std::function<bool(const AstNode& target, const AstNode& value)> fresh;
-    // Phase 3c regions only: an element store `L[k] = v` this accepts (a plain_data element, an int index) leaves
-    // every list's storage and length as they were and releases nothing, and the region may keep it. Unset, any
-    // subscript store fails the scan. With it set the scan also accepts plain_data_ctor calls.
+    // Phase 3c regions only: an element store `L[k] = v` or `L[k] op= v` this accepts (a plain_data element, an int
+    // index) leaves every list's storage and length as they were and releases nothing, and the region may keep it.
+    // Unset, any subscript store fails the scan. With it set the scan also accepts plain_data_ctor calls.
     std::function<bool(const AstNode& subscript)> elem_store;
     // Phase 3g: a call of a user function proven loop-safe (ResolvedFunction::loop_safe) with inert or plain data
     // arguments changes no list, stores no field and releases nothing that could. Unset, any user call fails.
@@ -856,6 +856,13 @@ struct LoopBodyScan {
         }
     }
 
+    // `a, b = x, y`, neither with a star, which the checker knows to be as many.
+    static bool pairwise(const AstNode& targets, const AstNode& value) {
+        auto starred = [](const AstNode& e) { return e.kind() == "Starred"; };
+        return targets.kind() == "Tuple" && value.kind() == "Tuple" && !any_child(targets, starred) &&
+               !any_child(value, starred);
+    }
+
     void stmts(const AstNode& s, const char* field) {
         for (const AstNode& v : s.nodes(field)) stmt(v);
     }
@@ -867,7 +874,17 @@ struct LoopBodyScan {
             expr(s.node("value"));
         } else if (k == "Assign") {
             expr(s.node("value"));
-            for (const AstNode& t : s.nodes("targets")) target(t, s.node("value"));
+            const AstNode& value = s.node("value");
+            for (const AstNode& t : s.nodes("targets")) {
+                if (!pairwise(t, value)) {
+                    target(t, value);
+                    continue;
+                }
+                // Every item is evaluated before the first store, each of which is one of its own.
+                for (size_t i = 0; i < t.list("elts").size(); ++i) {
+                    target(t.list("elts")[i].as_node(), value.list("elts")[i].as_node());
+                }
+            }
         } else if (k == "AnnAssign") {
             if (s.child("value") == nullptr) return;
             expr(s.node("value"));
@@ -886,7 +903,7 @@ struct LoopBodyScan {
                 if (field == nullptr || !is_inert_value(field->type)) ok = false;
                 expr(t.node("value"));
             } else if (t.kind() == "Subscript") {
-                if (!dict_slot(t)) ok = false;
+                if (!dict_slot(t) && !(elem_store && elem_store(t))) ok = false;
                 expr(t.node("value"));
                 expr(t.node("slice"));
             }

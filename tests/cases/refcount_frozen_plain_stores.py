@@ -6,7 +6,8 @@
 #   when `k` is provably in range, else against the hoisted length with CPython's IndexError). The value is
 #   evaluated before the index; a copy taken before the store keeps its old value; an alias of the list sees each
 #   store. A value type with a `str` field or a user `__init__`, a list of lists, a constructor that takes a
-#   field default, a call that receives the list, an `append`, a rebound list or `L[k] += v` keep `setitem`.
+#   field default, a call that receives the list, an `append` or a rebound list keep `setitem`;
+#   `L[k] += v` stores through the hoisted storage too.
 # exercises: refcount-elision.md, value-vs-reference.md, collections.md
 
 from __future__ import annotations

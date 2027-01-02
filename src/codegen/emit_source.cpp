@@ -4414,7 +4414,8 @@ void emit_block_stmts(std::ostream& out, const TypedNode& block, int indent) {
         if (target_ast->kind() == "Attribute") {
             hoist_receiver(target_node.children[0]);
         } else if (target_ast->kind() == "Subscript") {
-            hoist_receiver(target_node.children[0]);
+            // A region that hoisted the storage reads no receiver (subscript_hoist).
+            if (subscript_hoist(target_node) == nullptr) hoist_receiver(target_node.children[0]);
             // The receiver conversion (box/move/variance -- never a per-dunder overload
             // cast, which only ever applies to a *key*/argument slot) is the same
             // expression re-type-checked, so it is deterministically identical between
